@@ -1,11 +1,17 @@
 #include "src/runtime/android_drm_pixel_source.h"
 #include "src/runtime/pixel_source.h"
 #include "src/runtime/sha256_util.h"
+#include "src/runtime/ubwc_decoder.h"
+#include "src/runtime/screen_stitching_engine.h"
+#include "src/runtime/screen_pipeline.h"
 #include <iostream>
 #include <vector>
 #include <cassert>
 #include <fstream>
 #include <chrono>
+#include <cstring>
+#include <algorithm>
+#include <filesystem>
 
 using namespace emulator::runtime;
 
@@ -134,6 +140,340 @@ int main() {
         std::cout << "    [SKIP] Test 1 binary not found at " << test1_bin_path << "\n";
     }
 
+    // 3c. Phase 7.3: Single-Pixel Ingestion & Spatial Verification (540, 1170)
+    std::cout << "\n[3c] Testing Phase 7.3 Single-Pixel Frame Ingestion (540, 1170)...\n";
+    std::string sp_bin_path = "scratch/live_frame_single_pixel.bin";
+    std::ifstream sp_f(sp_bin_path, std::ios::binary);
+    if (sp_f.is_open()) {
+        std::vector<uint8_t> sp_raw((std::istreambuf_iterator<char>(sp_f)),
+                                    std::istreambuf_iterator<char>());
+        sp_f.close();
+        assert(sp_raw.size() == geom.total_raw_size);
+
+        // De-tile to RGBA
+        std::vector<uint8_t> sp_rgba;
+        bool dec_rgba_ok = AndroidDrmPixelSource::DeTileUbwc(sp_raw.data(), sp_raw.size(), sp_rgba, geom, false);
+        assert(dec_rgba_ok && sp_rgba.size() == expected_vis_size);
+
+        // De-tile to BGRA
+        std::vector<uint8_t> sp_bgra;
+        bool dec_bgra_ok = AndroidDrmPixelSource::DeTileUbwc(sp_raw.data(), sp_raw.size(), sp_bgra, geom, true);
+        assert(dec_bgra_ok && sp_bgra.size() == expected_vis_size);
+
+        // Check target pixel at (540, 1170)
+        size_t target_off = (1170 * geom.visible_width + 540) * 4;
+        std::cout << "    Target pixel (540, 1170) RGBA: ["
+                  << static_cast<int>(sp_rgba[target_off + 0]) << ", "
+                  << static_cast<int>(sp_rgba[target_off + 1]) << ", "
+                  << static_cast<int>(sp_rgba[target_off + 2]) << ", "
+                  << static_cast<int>(sp_rgba[target_off + 3]) << "]\n";
+        assert(sp_rgba[target_off + 0] == 255); // R
+        assert(sp_rgba[target_off + 1] == 0);   // G
+        assert(sp_rgba[target_off + 2] == 0);   // B
+        assert(sp_rgba[target_off + 3] == 255); // A
+
+        assert(sp_bgra[target_off + 0] == 0);   // B
+        assert(sp_bgra[target_off + 1] == 0);   // G
+        assert(sp_bgra[target_off + 2] == 255); // R
+        assert(sp_bgra[target_off + 3] == 255); // A
+
+        // Verify remaining 2,527,199 pixels are untouched (zero)
+        size_t rest_nonzero = 0;
+        for (size_t i = 0; i < sp_rgba.size(); ++i) {
+            if (i >= target_off && i < target_off + 4) continue;
+            if (sp_rgba[i] != 0) rest_nonzero++;
+        }
+        assert(rest_nonzero == 0);
+
+        std::string sp_bgra_sha = ComputeSha256(sp_bgra.data(), sp_bgra.size());
+        std::string sp_rgba_sha = ComputeSha256(sp_rgba.data(), sp_rgba.size());
+        assert(sp_bgra_sha == "c02cc225daef24445ffa88d7434d40df3b082c5f55efe8d6eca09362c347ddcc");
+        assert(sp_rgba_sha == "a9c4b148da32a38b779d7d409422c719ba9fa0c228ec819459b2ce1ec0c84675");
+
+        std::cout << "    [PASS] Single red pixel at (540, 1170) verified in C++! (BGRA SHA: " << sp_bgra_sha << ")\n";
+        std::cout << "    [PASS] All remaining 2,527,199 pixels verified zero-filled.\n";
+    } else {
+        std::cout << "    [SKIP] Single-pixel binary not found at " << sp_bin_path << "\n";
+    }
+
+    // 3d. Adreno 85-Bin ScreenStitchingEngine Invariant & Coverage Audit
+    std::cout << "\n[3d] Testing Adreno 85-Bin ScreenStitchingEngine Watertightness...\n";
+    {
+        adreno::ScreenStitchingEngine stitcher(1088, 2352, 1080, 2340);
+        auto bins = adreno::ScreenStitchingEngine::HardwareBinTable();
+        assert(bins.size() == 85);
+        for (const auto& b : bins) {
+            stitcher.AddBin(b);
+            // Blit clear transparent black tile
+            std::vector<uint8_t> clear_tile(static_cast<size_t>(b.w) * b.h * 4, 0);
+            bool ok = stitcher.BlitTile(b.bin_index, clear_tile);
+            assert(ok);
+        }
+        uint32_t uncovered = 0, overlaps = 0;
+        bool coverage_ok = stitcher.AuditCoverage(uncovered, overlaps);
+        assert(coverage_ok);
+        assert(uncovered == 0);
+        assert(overlaps == 0);
+        std::cout << "    Verified 85 hardware bins: 0 gaps, 0 overlaps across 2,527,200 pixels: OK\n";
+        std::cout << "    [PASS] Adreno 85-bin screen-space grid is watertight.\n";
+    }
+
+    // 3e. Adreno ScreenPipeline Execution & Shaded Fragment Verification
+    std::cout << "\n[3e] Testing ScreenPipeline Draw Stream Replay & Shading Invariants...\n";
+    {
+        adreno::ScreenPipeline pipeline(1080, 2340);
+        const auto& q = pipeline.GetQuad();
+        assert(q.width_px == 452);
+        assert(q.height_px == 149);
+        assert(q.total_covered_pixels == 67348);
+        std::cout << "    Quad bounding box: [" << q.min_pixel_x << ", " << q.max_pixel_x
+                  << "] x [" << q.min_pixel_y << ", " << q.max_pixel_y
+                  << "] = " << q.total_covered_pixels << " pixels: OK\n";
+
+        auto active_bins = pipeline.ClassifyActiveBins();
+        assert(active_bins.size() == 6);
+        std::cout << "    Classified active bins: " << active_bins.size() << " / 85 bins: OK\n";
+
+        adreno::ScreenStitchingEngine stitcher(1088, 2352, 1080, 2340);
+        std::vector<uint8_t> out_rgba;
+        auto stats = pipeline.RenderFullFrame(stitcher, out_rgba);
+        assert(stats.success);
+        assert(stats.active_bins == 6);
+        assert(stats.clear_only_bins == 79);
+        assert(stats.total_covered_pixels == 67348);
+        assert(stats.total_shaded_fragments == 67348);
+        assert(!stats.sha256_visible_frame.empty());
+
+        // Verify non-zero pixels match #8AB4F8 exactly (67,348 pixels)
+        size_t non_zero_px = 0;
+        for (size_t i = 0; i < out_rgba.size(); i += 4) {
+            if (out_rgba[i] != 0 || out_rgba[i+1] != 0 || out_rgba[i+2] != 0 || out_rgba[i+3] != 0) {
+                non_zero_px++;
+                assert(out_rgba[i + 0] == 0x8A); // R
+                assert(out_rgba[i + 1] == 0xB4); // G
+                assert(out_rgba[i + 2] == 0xF8); // B
+                assert(out_rgba[i + 3] == 0xFF); // A
+            }
+        }
+        assert(non_zero_px == 67348);
+        std::cout << "    Rendered full frame RGBA: 67,348 shaded px (#8AB4F8), SHA-256: "
+                  << stats.sha256_visible_frame.substr(0, 16) << "...: OK\n";
+        std::cout << "    [PASS] Adreno ScreenPipeline produces bit-exact authentic rendering.\n";
+    }
+
+    // 3f. AndroidDrmPixelSource with SourceMode::PM4_PIPELINE
+    std::cout << "\n[3f] Testing AndroidDrmPixelSource in SourceMode::PM4_PIPELINE...\n";
+    {
+        auto pm4_source = std::make_unique<AndroidDrmPixelSource>(AndroidDrmPixelSource::SourceMode::PM4_PIPELINE, "", 60.0);
+        bool pm4_init = pm4_source->Initialize();
+        assert(pm4_init);
+        PixelFrame pf;
+        bool acq = pm4_source->AcquireFrame(pf, std::chrono::milliseconds(50));
+        assert(acq && pf.is_valid);
+        assert(pf.width == 1080 && pf.height == 2340);
+        assert(pf.format == PixelFormat::BGRA8888);
+        assert(!pf.sha256.empty());
+        std::cout << "    Acquired PM4 pipeline frame: " << pf.width << "x" << pf.height
+                  << " BGRA (SHA: " << pf.sha256 << "): OK\n";
+        pm4_source->Shutdown();
+        std::cout << "    [PASS] SourceMode::PM4_PIPELINE fully operational.\n";
+    }
+
+    // 3g. AndroidDrmPixelSource with SourceMode::LIVE_QMP_MEMORY & Dirty Probing
+    std::cout << "\n[3g] Testing AndroidDrmPixelSource in SourceMode::LIVE_QMP_MEMORY...\n";
+    {
+        class MockQmpSession : public QmpSession {
+        public:
+            bool Connect(const std::string& host, uint16_t port, int timeout_ms) override {
+                connected_mock_ = true;
+                return true;
+            }
+            void Disconnect() override {
+                connected_mock_ = false;
+            }
+            bool IsConnected() const override {
+                return connected_mock_;
+            }
+            bool PmemSave(uint64_t phys_addr, size_t size, const std::string& filename, int timeout_ms) override {
+                last_phys_addr = phys_addr;
+                last_size = size;
+                last_filename = filename;
+                pmemsave_call_count++;
+                // Copy authentic raw UBWC buffer up to size bytes to target snapshot filename
+                std::ifstream src("scratch/raw_framebuffer_ubwc.bin", std::ios::binary);
+                if (src.is_open()) {
+                    std::vector<char> buf(size);
+                    src.read(buf.data(), static_cast<std::streamsize>(size));
+                    std::streamsize n = src.gcount();
+                    std::ofstream dst(filename, std::ios::binary);
+                    dst.write(buf.data(), n);
+                    return true;
+                }
+                return false;
+            }
+            uint64_t last_phys_addr{0};
+            size_t last_size{0};
+            std::string last_filename;
+            int pmemsave_call_count{0};
+        private:
+            bool connected_mock_{false};
+        };
+
+        auto mock_qmp = std::make_shared<MockQmpSession>();
+        auto qmp_source = std::make_unique<AndroidDrmPixelSource>(AndroidDrmPixelSource::SourceMode::LIVE_QMP_MEMORY, "", 60.0);
+        qmp_source->SetLiveSnapshotPath("scratch/mock_live_qmp.bin");
+        qmp_source->SetQmpSession(mock_qmp, 0x128200000ULL);
+
+        bool qmp_init = qmp_source->Initialize();
+        assert(qmp_init);
+        assert(qmp_source->IsQmpConnected());
+        assert(mock_qmp->last_phys_addr == 0x128200000ULL);
+        assert(mock_qmp->last_size == 10313728);
+
+        PixelFrame qpf1;
+        bool acq1 = qmp_source->AcquireFrame(qpf1, std::chrono::milliseconds(50));
+        assert(acq1 && qpf1.is_valid);
+        assert(qpf1.width == 1080 && qpf1.height == 2340);
+        assert(qpf1.format == PixelFormat::BGRA8888);
+        assert(qpf1.sha256 == "6e3f1fcf0dee8aeecc8b49d14b92c03933e109a143ead8992c5d49f00e2fb01a");
+        std::cout << "    Acquired live QMP frame #1: " << qpf1.width << "x" << qpf1.height
+                  << " BGRA (SHA: " << qpf1.sha256 << "): OK\n";
+
+        // Acquire frame #2: verify dirty probing preserves identical SHA-256
+        PixelFrame qpf2;
+        auto t0 = std::chrono::high_resolution_clock::now();
+        bool acq2 = qmp_source->AcquireFrame(qpf2, std::chrono::milliseconds(50));
+        auto t1 = std::chrono::high_resolution_clock::now();
+        double elapsed_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+        assert(acq2 && qpf2.is_valid);
+        assert(qpf2.sha256 == qpf1.sha256);
+        std::cout << "    Acquired live QMP frame #2 in " << elapsed_ms << " ms (dirty probe cache hit): OK\n";
+
+        qmp_source->Shutdown();
+        assert(!qmp_source->IsQmpConnected());
+        std::filesystem::remove("scratch/mock_live_qmp.bin");
+        std::cout << "    [PASS] SourceMode::LIVE_QMP_MEMORY fully validated with dirty probing.\n";
+    }
+
+    // 3h. Multi-Segment Scatterlist Acquisition & Dual-Region Dirty Probing
+    std::cout << "\n[3h] Testing 39-Segment Scatterlist Gathering & Dual-Region Dirty Probing...\n";
+    {
+        class ScatterMockQmpSession : public QmpSession {
+        public:
+            explicit ScatterMockQmpSession(const std::vector<ScatterlistSegment>& segs)
+                : segs_(segs), guest_ram_backing_(10313728, 0) {}
+
+            bool Connect(const std::string& host, uint16_t port, int timeout_ms) override {
+                connected_ = true;
+                return true;
+            }
+            void Disconnect() override { connected_ = false; }
+            bool IsConnected() const override { return connected_; }
+
+            void LoadBuffer(const std::vector<uint8_t>& raw) {
+                guest_ram_backing_ = raw;
+            }
+
+            void WriteGuestTileAtOffset(size_t buf_offset, const uint8_t* data, size_t len) {
+                std::memcpy(guest_ram_backing_.data() + buf_offset, data, len);
+            }
+
+            bool PmemSave(uint64_t phys_addr, size_t size, const std::string& filename, int timeout_ms) override {
+                calls++;
+                for (const auto& s : segs_) {
+                    if (phys_addr >= s.gpa && phys_addr + size <= s.gpa + s.length) {
+                        size_t delta = static_cast<size_t>(phys_addr - s.gpa);
+                        std::ofstream dst(filename, std::ios::binary);
+                        dst.write(reinterpret_cast<const char*>(guest_ram_backing_.data() + s.buffer_offset + delta),
+                                  static_cast<std::streamsize>(size));
+                        return dst.good();
+                    }
+                }
+                return false; // Reject non-scatterlist contiguous overrun reads
+            }
+
+            int calls{0};
+        private:
+            std::vector<ScatterlistSegment> segs_;
+            std::vector<uint8_t> guest_ram_backing_;
+            bool connected_{false};
+        };
+
+        auto scatter_src = std::make_unique<AndroidDrmPixelSource>(
+            AndroidDrmPixelSource::SourceMode::LIVE_QMP_MEMORY, "scratch/raw_framebuffer_ubwc.bin", 60.0);
+        scatter_src->SetLiveSnapshotPath("scratch/mock_scatter_qmp.bin");
+
+        bool loaded_json = scatter_src->LoadScatterlistJson("scratch/stage1_scatterlist_result.json");
+        assert(loaded_json);
+        const auto& segs = scatter_src->GetScatterlist();
+        assert(segs.size() == 39);
+        assert(segs.front().gpa == 0x128200000ULL && segs.front().length == 2097152 && segs.front().buffer_offset == 0);
+        assert(segs[1].gpa == 0x127c00000ULL && segs[1].length == 2097152 && segs[1].buffer_offset == 2097152);
+        assert(segs.back().gpa == 0x12ed50000ULL && segs.back().length == 4096 && segs.back().buffer_offset == 10309632);
+        std::cout << "    Loaded 39-segment scatterlist from JSON (0x128200000 -> 0x12ed50000): OK\n";
+
+        auto scatter_qmp = std::make_shared<ScatterMockQmpSession>(segs);
+        scatter_src->SetQmpSession(scatter_qmp, segs[0].gpa);
+
+        // Initialize while guest RAM is all zero -> falls back without locking out live updates
+        assert(scatter_src->Initialize());
+        PixelFrame f0;
+        assert(scatter_src->AcquireFrame(f0, std::chrono::milliseconds(50)));
+        assert(f0.sha256 == "6e3f1fcf0dee8aeecc8b49d14b92c03933e109a143ead8992c5d49f00e2fb01a");
+        std::cout << "    Zero-RAM initial fallback verified cleanly: OK\n";
+
+        // Now populate colorful synthetic UBWC buffer across all 39 scattered GPAs
+        std::ifstream syn_f("scratch/test1_synthetic_ubwc_raw.bin", std::ios::binary);
+        assert(syn_f.is_open());
+        std::vector<uint8_t> syn_raw((std::istreambuf_iterator<char>(syn_f)), std::istreambuf_iterator<char>());
+        assert(syn_raw.size() == geom.total_raw_size);
+
+        std::vector<uint8_t> expected_bgra;
+        assert(AndroidDrmPixelSource::DeTileUbwc(syn_raw.data(), syn_raw.size(), expected_bgra, geom, true));
+        std::string expected_syn_bgra_sha = ComputeSha256(expected_bgra.data(), expected_bgra.size());
+
+        scatter_qmp->LoadBuffer(syn_raw);
+        int calls_before_miss = scatter_qmp->calls;
+        PixelFrame f1;
+        assert(scatter_src->AcquireFrame(f1, std::chrono::milliseconds(50)));
+        assert(f1.sha256 == expected_syn_bgra_sha);
+        int miss_calls = scatter_qmp->calls - calls_before_miss;
+        assert(miss_calls == 3 + 39); // 3 dirty probes + 39 scatterlist segments
+        std::cout << "    Scattered 39-segment assembly matched bit-exact SHA (" << miss_calls << " QMP reads): OK\n";
+
+        // Acquire frame #2 with identical memory -> cache hit (probes only, 0 segment copies)
+        int calls_before_hit = scatter_qmp->calls;
+        PixelFrame f2;
+        assert(scatter_src->AcquireFrame(f2, std::chrono::milliseconds(50)));
+        assert(f2.sha256 == f1.sha256);
+        int hit_calls = scatter_qmp->calls - calls_before_hit;
+        assert(hit_calls == 3);
+        std::cout << "    Dirty-probe cache hit verified (" << hit_calls << " small probes, 0 full segment reads): OK\n";
+
+        // Mutate payload at offset 0x13000 (while metadata header [0..1023] stays all-zero!) -> must detect!
+        std::vector<uint8_t> zero_header(geom.meta_header_size, 0);
+        scatter_qmp->WriteGuestTileAtOffset(0, zero_header.data(), zero_header.size());
+        std::vector<uint8_t> yellow_tile(256);
+        for (size_t i = 0; i < 64; ++i) {
+            yellow_tile[i * 4 + 0] = 0xFF; // A
+            yellow_tile[i * 4 + 1] = 0x00; // B
+            yellow_tile[i * 4 + 2] = 0xFF; // G
+            yellow_tile[i * 4 + 3] = 0xFF; // R
+        }
+        scatter_qmp->WriteGuestTileAtOffset(geom.meta_header_size, yellow_tile.data(), yellow_tile.size());
+
+        PixelFrame f3;
+        assert(scatter_src->AcquireFrame(f3, std::chrono::milliseconds(50)));
+        assert(f3.sha256 != f2.sha256);
+        // Pixel (0, 0) in BGRA8888 must be Yellow: B=0x00, G=0xFF, R=0xFF, A=0xFF
+        assert(f3.data[0] == 0x00 && f3.data[1] == 0xFF && f3.data[2] == 0xFF && f3.data[3] == 0xFF);
+        std::cout << "    Dual-region probe detected uncompressed payload write at 0x13000: OK\n";
+
+        scatter_src->Shutdown();
+        std::filesystem::remove("scratch/mock_scatter_qmp.bin");
+        std::cout << "    [PASS] 39-segment scatterlist & dual-region dirty probing verified!\n";
+    }
+
     // 4. IPixelSource Interface Compliance
     std::cout << "\n[4] Testing IPixelSource Lifecycle & Frame Acquisition...\n";
     auto source = std::make_unique<AndroidDrmPixelSource>(AndroidDrmPixelSource::SourceMode::SYNTHETIC_UBWC, "", 60.0);
@@ -165,7 +505,7 @@ int main() {
     std::cout << "    [PASS] IPixelSource contract fully validated.\n";
 
     std::cout << "\n================================================================================\n";
-    std::cout << "STAGE 4 COMPLETE: AndroidDrmPixelSource verified and ready for DisplayPipeline!\n";
+    std::cout << "PHASE 8 INTEGRATION VERIFIED: AndroidDrmPixelSource, QmpSession & Live Memory Ready!\n";
     std::cout << "================================================================================\n";
 
     return 0;

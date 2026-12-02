@@ -7,6 +7,14 @@ add_library(emulator_runtime STATIC
     ramfb_bootanim_pixel_source.cpp
     android_drm_pixel_source.h
     android_drm_pixel_source.cpp
+    ubwc_decoder.h
+    ubwc_decoder.cpp
+    screen_stitching_engine.h
+    screen_stitching_engine.cpp
+    screen_pipeline.h
+    screen_pipeline.cpp
+    qmp_session.h
+    qmp_session.cpp
     display_pipeline.h
     display_pipeline.cpp
     framebuffer_surface.h
@@ -37,5 +45,5 @@ target_link_libraries(emulator_runtime PUBLIC
 )
 
 if(WIN32)
-    target_link_libraries(emulator_runtime PUBLIC gdi32 user32)
+    target_link_libraries(emulator_runtime PUBLIC gdi32 user32 ws2_32)
 endif()

@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -27,7 +28,9 @@
 #include <thread>
 
 #if defined(_WIN32) || defined(_WIN64)
+#include <io.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #endif
 
 using namespace emulator::runtime;
@@ -43,12 +46,23 @@ constexpr size_t FB_BUFFER_SIZE = FB_WIDTH * FB_HEIGHT * 4;
 
 struct EmulatorArgs {
   std::string source_type =
-      "bootanim"; // "bootanim", "test", "ramfb", "drm_ubwc", "ubwc_synth"
+      "bootanim"; // "bootanim", "test", "ramfb", "drm_ubwc", "ubwc_synth", "pm4_pipeline", "live_qmp"
   std::string raw_buffer = "scratch/raw_framebuffer_ubwc.bin";
+  std::string scatterlist_path;
+  bool scatterlist_explicit = false;
   std::string gdb_host = "127.0.0.1";
   uint16_t gdb_port = 1294;
+  std::string qmp_host = "127.0.0.1";
+  uint16_t qmp_port = 4444;
+  uint64_t gpa = 0x128200000ULL;
+  bool gpa_explicit = false;
   bool launch_qemu = true;
-  std::string snapshot = "cp02_rtr_token";
+  bool ephemeral_overlay = true;
+  std::string snapshot;
+  std::string kernel;
+  std::string initrd;
+  std::string dtb;
+  std::string drive;
   std::string bootanim_dir = "C:/qemu_work/bootanim_frames";
 };
 
@@ -60,33 +74,93 @@ static EmulatorArgs ParseArgs(int argc, char *argv[]) {
       args.source_type = arg.substr(9);
     } else if (arg.rfind("--raw-buffer=", 0) == 0) {
       args.raw_buffer = arg.substr(13);
+    } else if (arg.rfind("--scatterlist=", 0) == 0) {
+      args.scatterlist_path = arg.substr(14);
+      args.scatterlist_explicit = true;
     } else if (arg == "--no-qemu") {
       args.launch_qemu = false;
+    } else if (arg == "--no-ephemeral") {
+      args.ephemeral_overlay = false;
     } else if (arg.rfind("--gdb-port=", 0) == 0) {
       args.gdb_port = static_cast<uint16_t>(std::stoi(arg.substr(11)));
     } else if (arg.rfind("--gdb-host=", 0) == 0) {
       args.gdb_host = arg.substr(11);
+    } else if (arg.rfind("--qmp-port=", 0) == 0) {
+      args.qmp_port = static_cast<uint16_t>(std::stoi(arg.substr(11)));
+    } else if (arg.rfind("--qmp-host=", 0) == 0) {
+      args.qmp_host = arg.substr(11);
+    } else if (arg.rfind("--gpa=", 0) == 0) {
+      args.gpa = std::stoull(arg.substr(6), nullptr, 0);
+      args.gpa_explicit = true;
     } else if (arg.rfind("--snapshot=", 0) == 0) {
       args.snapshot = arg.substr(11);
+    } else if (arg.rfind("--kernel=", 0) == 0) {
+      args.kernel = arg.substr(9);
+    } else if (arg.rfind("--initrd=", 0) == 0) {
+      args.initrd = arg.substr(9);
+    } else if (arg.rfind("--dtb=", 0) == 0) {
+      args.dtb = arg.substr(6);
+    } else if (arg.rfind("--drive=", 0) == 0) {
+      args.drive = arg.substr(8);
     } else if (arg.rfind("--bootanim-dir=", 0) == 0) {
       args.bootanim_dir = arg.substr(15);
     } else if (arg == "--help" || arg == "-h") {
       std::cout
           << "Usage: emulator [options]\n"
-          << "  --source=<bootanim|test|ramfb|drm_ubwc|ubwc_synth>  Select "
+          << "  --source=<bootanim|test|ramfb|drm_ubwc|ubwc_synth|pm4_pipeline|live_qmp>  Select "
              "pixel source (default: bootanim)\n"
           << "  --no-qemu                       Do not launch QEMU child "
              "process\n"
+          << "  --no-ephemeral                  Boot --drive directly instead "
+             "of a per-session copy\n"
           << "  --gdb-host=<ip>                 QEMU GDB host (default: "
              "127.0.0.1)\n"
           << "  --gdb-port=<port>               QEMU GDB port (default: 1294)\n"
-          << "  --snapshot=<name>               QEMU snapshot to load "
-             "(default: cp02_rtr_token)\n"
+          << "  --qmp-host=<ip>                 QEMU QMP host (default: 127.0.0.1)\n"
+          << "  --qmp-port=<port>               QEMU QMP port (default: 4444)\n"
+          << "  --gpa=<address>                 Target scanout physical address (default: 0x128200000)\n"
+          << "  --scatterlist=<path|none>       JSON scatter-gather layout for live scanout\n"
+          << "  --snapshot=<name>               QEMU snapshot to load\n"
+          << "  --kernel=<path>                 Guest kernel image path\n"
+          << "  --initrd=<path>                 Guest ramdisk path\n"
+          << "  --dtb=<path>                    Guest device tree blob path\n"
+          << "  --drive=<path>                  Guest storage overlay path\n"
           << "  --bootanim-dir=<dir>            Path to boot animation "
              "frames\n";
       std::exit(0);
     }
   }
+
+  const bool is_drm_mode =
+      (args.source_type == "live_qmp" || args.source_type == "qmp" ||
+       args.source_type == "drm_ubwc" || args.source_type == "pm4_pipeline");
+
+  if (args.snapshot.empty()) {
+    args.snapshot = is_drm_mode ? "cp02_sf_stable" : "cp02_rtr_token";
+  }
+  if (args.kernel.empty()) {
+    args.kernel = is_drm_mode ? "C:\\qemu_work\\kernel_kgsl_d8_8.img"
+                              : "C:\\qemu_work\\kernel.img";
+  }
+  if (args.initrd.empty()) {
+    args.initrd = is_drm_mode
+                      ? "C:\\qemu_work\\boot_ramdisk_dri.gz"
+                      : "C:\\Users\\ABISIN RAJ\\Desktop\\Projects\\CustomAndroidEmulator\\boot_ramdisk.gz";
+  }
+  if (args.dtb.empty()) {
+    args.dtb = is_drm_mode ? "C:\\qemu_work\\virt_hw442.dtb"
+                           : "C:\\qemu_work\\virt_spmi_compact_ion.dtb";
+  }
+  if (args.drive.empty()) {
+    args.drive = is_drm_mode ? "C:\\qemu_work\\emmc_overlay_d8_9_baseline.qcow2"
+                             : "C:\\qemu_work\\emmc_overlay.qcow2";
+  }
+  if (!args.scatterlist_explicit && !args.gpa_explicit &&
+      (args.source_type == "live_qmp" || args.source_type == "qmp") &&
+      std::filesystem::exists("scratch/stage1_scatterlist_result.json")) {
+    args.scatterlist_path = "scratch/stage1_scatterlist_result.json";
+  }
+
   return args;
 }
 
@@ -127,6 +201,9 @@ int main(int argc, char *argv[]) {
     gdb = std::make_unique<GdbSession>();
   }
 
+  std::string ephemeral_drive_path;
+  std::string active_drive = args.drive;
+
   if (args.launch_qemu) {
     // Clean up prior QEMU instances
 #if defined(_WIN32) || defined(_WIN64)
@@ -135,8 +212,40 @@ int main(int argc, char *argv[]) {
 #endif
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
 
-    // Launch QEMU with RAMFB display, eMMC overlay, checkpoint restore, and GDB
-    // server
+    if (args.ephemeral_overlay && std::filesystem::exists(args.drive)) {
+      std::error_code ec;
+      std::filesystem::create_directories("scratch", ec);
+      auto ts_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::steady_clock::now().time_since_epoch())
+                       .count();
+      std::filesystem::path eph = std::filesystem::absolute(
+          std::filesystem::path("scratch") /
+          ("session_overlay_" + std::to_string(ts_ms) + ".qcow2"));
+      std::filesystem::copy_file(
+          args.drive, eph, std::filesystem::copy_options::overwrite_existing,
+          ec);
+      if (!ec) {
+        ephemeral_drive_path = eph.string();
+        std::filesystem::permissions(
+            eph,
+            std::filesystem::perms::owner_write |
+                std::filesystem::perms::group_write |
+                std::filesystem::perms::others_write,
+            std::filesystem::perm_options::add, ec);
+#if defined(_WIN32) || defined(_WIN64)
+        _chmod(ephemeral_drive_path.c_str(), _S_IREAD | _S_IWRITE);
+#endif
+        active_drive = ephemeral_drive_path;
+        std::cout << "[*] Created ephemeral QEMU session overlay: "
+                  << active_drive << "\n";
+      } else {
+        std::cerr << "[!] Failed to clone ephemeral overlay (" << ec.message()
+                  << "); falling back to " << args.drive << "\n";
+      }
+    }
+
+    // Launch QEMU with RAMFB display, eMMC overlay, checkpoint restore, QMP,
+    // and GDB server
     std::string qemu_cmd =
         "start /B \"\" \"C:\\Users\\ABISIN "
         "RAJ\\Desktop\\Projects\\CustomAndroidQEMU\\build\\qemu-system-aarch64."
@@ -145,13 +254,10 @@ int main(int argc, char *argv[]) {
         "RAJ\\Desktop\\Projects\\CustomAndroidQEMU\\pc-bios\" "
         "-M virt,gic-version=3 -cpu cortex-a55 -smp 1 -m 4096 "
         "-device ramfb -display none "
-        "-kernel \"C:\\qemu_work\\kernel.img\" "
-        "-initrd \"C:\\Users\\ABISIN "
-        "RAJ\\Desktop\\Projects\\CustomAndroidEmulator\\boot_ramdisk.gz\" "
-        "-dtb \"C:\\qemu_work\\virt_spmi_compact_ion.dtb\" "
-        "-drive "
-        "\"file=C:\\qemu_work\\emmc_overlay.qcow2,if=sd,format=qcow2,id="
-        "emmc0\" "
+        "-kernel \"" + args.kernel + "\" "
+        "-initrd \"" + args.initrd + "\" "
+        "-dtb \"" + args.dtb + "\" "
+        "-drive \"file=" + active_drive + ",if=sd,format=qcow2,id=emmc0\" "
         "-append \"init=/init nokaslr norandmaps "
         "androidboot.bootdevice=7c4000.sdhci console=ttyAMA0,115200 "
         "printk.devkmsg=on androidboot.debug_level=0x4f4c "
@@ -162,6 +268,8 @@ int main(int argc, char *argv[]) {
         args.snapshot +
         " "
         "-serial \"file:C:\\qemu_work\\sf_console.log\" "
+        "-qmp tcp::" +
+        std::to_string(args.qmp_port) + ",server,nowait "
         "-gdb tcp::" +
         std::to_string(args.gdb_port) + " -S";
 
@@ -232,6 +340,19 @@ int main(int argc, char *argv[]) {
                 "Live Engine)";
     pixel_source = std::make_unique<AndroidDrmPixelSource>(
         AndroidDrmPixelSource::SourceMode::SYNTHETIC_UBWC, "", 60.0);
+  } else if (args.source_type == "pm4_pipeline" || args.source_type == "pipeline") {
+    win_title = "Redmi Note 7 Pro (1080x2340 @ 60Hz - Android 13 - Adreno 85-Bin PM4 Replay)";
+    pixel_source = std::make_unique<AndroidDrmPixelSource>(
+        AndroidDrmPixelSource::SourceMode::PM4_PIPELINE, args.raw_buffer, 60.0);
+  } else if (args.source_type == "live_qmp" || args.source_type == "qmp") {
+    win_title = "Redmi Note 7 Pro (1080x2340 @ 60Hz - Android 13 - Live QMP Scanout)";
+    auto qmp_src = std::make_unique<AndroidDrmPixelSource>(
+        AndroidDrmPixelSource::SourceMode::LIVE_QMP_MEMORY, args.raw_buffer, 60.0);
+    qmp_src->SetQmpEndpoint(args.qmp_host, args.qmp_port, args.gpa);
+    if (!args.scatterlist_path.empty() && args.scatterlist_path != "none") {
+      qmp_src->LoadScatterlistJson(args.scatterlist_path);
+    }
+    pixel_source = std::move(qmp_src);
   } else {
     // "bootanim" or "ramfb"
     auto bootanim = std::make_unique<RamfbBootAnimPixelSource>(
@@ -244,11 +365,12 @@ int main(int argc, char *argv[]) {
 
   uint32_t src_w = pixel_source ? pixel_source->GetDefaultWidth() : FB_WIDTH;
   uint32_t src_h = pixel_source ? pixel_source->GetDefaultHeight() : FB_HEIGHT;
+  uint32_t win_w = 450;
+  uint32_t win_h = static_cast<uint32_t>(450.0 * (double(src_h) / double(src_w)));
 
   // 5. Create Modular DisplayPipeline
   DisplayPipeline pipeline(
-      std::move(pixel_source), win_title, 450,
-      static_cast<uint32_t>(450.0 * (double(src_h) / double(src_w))));
+      std::move(pixel_source), win_title, win_w, win_h);
 
   // Setup Live Interactive Input Routing
   pipeline.SetInputCallback(
@@ -286,9 +408,9 @@ int main(int argc, char *argv[]) {
                "PIPELINE!\n";
   std::cout << "[*] ========================================================\n";
   std::cout << "    • Active Source: " << pipeline.GetSource()->GetName()
-            << " (" << FB_WIDTH << "x" << FB_HEIGHT << " BGRA)\n";
-  std::cout
-      << "    • Viewport: 450x800 Native Win32 Window with Top-Down DIB\n";
+            << " (" << src_w << "x" << src_h << " BGRA)\n";
+  std::cout << "    • Viewport: " << win_w << "x" << win_h
+            << " Native Win32 Window with Top-Down DIB\n";
   std::cout << "    • Click / Drag on Window: Multi-Touch Touchscreen with "
                "Glow Ripple\n";
   std::cout << "    • Escape: Android Back Button\n";
@@ -309,6 +431,19 @@ int main(int argc, char *argv[]) {
 
   if (gdb) {
     gdb->Disconnect();
+  }
+
+#if defined(_WIN32) || defined(_WIN64)
+  if (args.launch_qemu) {
+    system("powershell -Command \"Stop-Process -Name 'qemu-system-aarch64' "
+           "-Force -ErrorAction SilentlyContinue\"");
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  }
+#endif
+
+  if (!ephemeral_drive_path.empty()) {
+    std::error_code ec;
+    std::filesystem::remove(ephemeral_drive_path, ec);
   }
 
   std::cout << ">>> EMULATOR SESSION CLOSED CLEANLY <<<\n";

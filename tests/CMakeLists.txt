@@ -32,4 +32,12 @@ target_link_libraries(test_android_drm_pixel_source PRIVATE
     emulator_runtime
 )
 
+add_executable(test_qmp_session
+    test_qmp_session.cpp
+)
+
+target_link_libraries(test_qmp_session PRIVATE
+    emulator_runtime
+)
+
 
