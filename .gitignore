@@ -193,3 +193,23 @@ trace_graphics_blocker_results.md
 kgsl_device_abi_spec.md
 device_selection_phase14.md
 commit_files_audit.*
+
+# ----------------------------------------------------------------------------
+# Additional build dirs, overlays, captures, and generated phase docs
+# ----------------------------------------------------------------------------
+out/
+cmake-build-*/
+More roms/
+logger/
+*.qcow2
+*.tmp
+*.bak*
+*.orig
+*.ppm
+*.bmp
+*.png
+*.probe_*
+*.seg
+boot_ramdisk.*
+recovery_ramdisk.*
+phase7_*.md
