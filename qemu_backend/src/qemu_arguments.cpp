@@ -9,6 +9,9 @@ QStringList QemuArguments::build(const QemuConfigParameters& params) {
     }
 
     args << "-M" << QString::fromStdString(params.machine);
+    if (params.enableMttcg && !params.smp.empty() && params.smp != "1") {
+        args << "-accel" << "tcg,thread=multi";
+    }
     args << "-cpu" << QString::fromStdString(params.cpu);
     if (!params.smp.empty()) {
         args << "-smp" << QString::fromStdString(params.smp);
@@ -86,6 +89,10 @@ QStringList QemuArguments::build(const QemuConfigParameters& params) {
     // Instant checkpoint resume
     if (!params.loadVmSnapshot.empty()) {
         args << "-loadvm" << QString::fromStdString(params.loadVmSnapshot);
+    }
+
+    if (params.enableQmp) {
+        args << "-qmp" << QString("tcp:127.0.0.1:%1,server,nowait").arg(params.qmpPort);
     }
 
     if (!params.extraArgs.empty()) {

@@ -10,5 +10,8 @@ VmProfile VmProfile::loadByName(const std::string& name) {
     p.machine = data.machine;
     p.memory = data.memory;
     p.nographic = data.nographic;
+    p.graphicsMode = data.graphicsMode;
+    p.cpuCores = data.cpuCores;
+    p.mttcgEnabled = data.mttcgEnabled;
     return p;
 }

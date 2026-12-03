@@ -11,6 +11,9 @@ struct VmProfileData {
     std::string machine = "virt";
     std::string memory = "1024M";
     bool nographic = true;
+    std::string graphicsMode = "swiftshader";
+    int cpuCores = 4;
+    bool mttcgEnabled = true;
 };
 
 class ConfigManager {
@@ -21,6 +24,18 @@ public:
     // Settings
     static std::string getQemuPath();
     static void setQemuPath(const std::string& path);
+
+    static std::string getGraphicsMode();
+    static void setGraphicsMode(const std::string& mode);
+
+    static int getCpuCores();
+    static void setCpuCores(int cores);
+
+    static bool getMttcgEnabled();
+    static void setMttcgEnabled(bool enabled);
+
+    static std::string normalizeGraphicsMode(const std::string& mode);
+    static int normalizeCpuCores(int cores);
 
     // VM Profiles
     static std::vector<VmProfileData> loadProfiles();

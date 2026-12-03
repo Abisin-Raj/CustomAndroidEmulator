@@ -33,6 +33,11 @@ struct QemuConfigParameters {
     // eMMC disk image overlay & BIOS
     std::string biosPath = "C:/Users/ABISIN RAJ/Desktop/Projects/CustomAndroidQEMU/pc-bios";
     std::string smp = "1";
+    bool enableMttcg = false;
+    bool enableQmp = false;
+    int qmpPort = 4444;
+    std::string graphicsMode = "swiftshader";
+    std::string baseDiskPath;
     std::string diskImagePath;
     std::string loadVmSnapshot;
 };

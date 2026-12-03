@@ -9,6 +9,8 @@
 #include <QPushButton>
 #include <QLineEdit>
 #include <QTabWidget>
+#include <QComboBox>
+#include <QCheckBox>
 #include <memory>
 #include "rom_manager/rom_manager.h"
 #include "virtual_machine/vm_manager.h"
@@ -35,6 +37,11 @@ private slots:
     // Custom QEMU Path Browser
     void onBrowseQemuClicked();
 
+    // Switchable Graphics & Multi-Core Hardware Controls
+    void onGraphicsModeChanged(int index);
+    void onCpuCoresChanged(int index);
+    void onMttcgToggled(bool checked);
+
     // VM State Slot Callbacks
     void onVmStateChanged(bool running);
 
@@ -57,6 +64,9 @@ private:
     
     void loadRomsList();
     void resetBootChecklist();
+    void syncHardwareControlsFromConfig();
+    void updateLaunchSummary();
+    void setHardwareControlsEnabled(bool enabled);
 
     std::unique_ptr<RomManager> m_romManager;
     VmManager* m_vmManager = nullptr;
@@ -70,9 +80,14 @@ private:
     // Page 1: Dashboard
     QLabel* m_dashTotalRomsLabel = nullptr;
     QLabel* m_dashSummaryText = nullptr;
+    QLabel* m_dashBootModeLabel = nullptr;
+    QComboBox* m_dashGraphicsCombo = nullptr;
+    QComboBox* m_dashCoresCombo = nullptr;
     QPushButton* m_dashLaunchBtn = nullptr;
     
-    // Page 2: ROMs
+    // Page 2: Display
+    QComboBox* m_displayGraphicsCombo = nullptr;
+    QComboBox* m_displayCoresCombo = nullptr;
     QTableWidget* m_romsTable = nullptr;
     QPushButton* m_launchBtn = nullptr;
     QPushButton* m_removeBtn = nullptr;
@@ -82,6 +97,10 @@ private:
     // Page 3: Settings
     QLineEdit* m_qemuPathLineEdit = nullptr;
     QPushButton* m_browseQemuBtn = nullptr;
+    QComboBox* m_settingsGraphicsCombo = nullptr;
+    QComboBox* m_settingsCoresCombo = nullptr;
+    QCheckBox* m_mttcgCheckBox = nullptr;
+    QLabel* m_settingsBootStrategyLabel = nullptr;
 
     // Page 4: Logs (Split layout)
     QListWidget* m_timelineListWidget = nullptr;

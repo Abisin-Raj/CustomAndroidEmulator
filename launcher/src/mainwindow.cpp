@@ -20,8 +20,32 @@
 #include <QFormLayout>
 #include <QStatusBar>
 #include <QGroupBox>
+#include <QSignalBlocker>
 #include <fstream>
 #include <filesystem>
+
+namespace {
+
+void populateGraphicsCombo(QComboBox* combo) {
+    combo->addItem("SwiftShader (CPU Vulkan / ANGLE)", "swiftshader");
+    combo->addItem("Adreno 612 (KGSL / PM4)", "adreno");
+    combo->addItem("RAMFB Legacy (Simple FB)", "ramfb");
+}
+
+void populateCoresCombo(QComboBox* combo) {
+    combo->addItem("1 Core (Legacy Snapshot)", 1);
+    combo->addItem("2 Cores (PSCI SMP)", 2);
+    combo->addItem("4 Cores (Recommended)", 4);
+    combo->addItem("8 Cores (SM6150 Octa)", 8);
+}
+
+QString graphicsDisplayName(const std::string& mode) {
+    if (mode == "adreno") return "Adreno 612";
+    if (mode == "ramfb") return "RAMFB Legacy";
+    return "SwiftShader";
+}
+
+} // namespace
 
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent) {
@@ -49,6 +73,7 @@ MainWindow::MainWindow(QWidget* parent)
     connect(m_displayViewport, &DisplayViewport::keyEvent, m_vmManager, &VmManager::sendKeyEvent);
 
     setupUi();
+    syncHardwareControlsFromConfig();
     
     m_sidebarList->setCurrentRow(0);
     loadRomsList();
@@ -126,6 +151,20 @@ void MainWindow::setupDisplayPage() {
     headerLayout->addWidget(titleLabel);
     headerLayout->addStretch();
 
+    m_displayGraphicsCombo = new QComboBox(this);
+    populateGraphicsCombo(m_displayGraphicsCombo);
+    m_displayGraphicsCombo->setToolTip("Switchable Graphics Backend");
+    connect(m_displayGraphicsCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &MainWindow::onGraphicsModeChanged);
+    headerLayout->addWidget(m_displayGraphicsCombo);
+
+    m_displayCoresCombo = new QComboBox(this);
+    populateCoresCombo(m_displayCoresCombo);
+    m_displayCoresCombo->setToolTip("Virtual CPU Core Count");
+    connect(m_displayCoresCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &MainWindow::onCpuCoresChanged);
+    headerLayout->addWidget(m_displayCoresCombo);
+
     m_displayLaunchBtn = new QPushButton("▶ Launch Android VM", this);
     m_displayLaunchBtn->setStyleSheet("QPushButton { background-color: #238636; color: white; font-weight: bold; padding: 6px 16px; border-radius: 4px; } QPushButton:hover { background-color: #2ea44f; }");
     connect(m_displayLaunchBtn, &QPushButton::clicked, this, &MainWindow::onLaunchClicked);
@@ -196,7 +235,26 @@ void MainWindow::setupDashboardPage() {
     gridLayout->addWidget(new QLabel("Windows x86_64", this), 2, 1);
 
     gridLayout->addWidget(new QLabel("Virtualization Engine:", this), 3, 0);
-    gridLayout->addWidget(new QLabel("QEMU Emulator Backend (Phase 5 Pipeline Active)", this), 3, 1);
+    gridLayout->addWidget(new QLabel("QEMU Emulator Backend (TCG / MTTCG)", this), 3, 1);
+
+    gridLayout->addWidget(new QLabel("Graphics Backend:", this), 4, 0);
+    m_dashGraphicsCombo = new QComboBox(this);
+    populateGraphicsCombo(m_dashGraphicsCombo);
+    connect(m_dashGraphicsCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &MainWindow::onGraphicsModeChanged);
+    gridLayout->addWidget(m_dashGraphicsCombo, 4, 1);
+
+    gridLayout->addWidget(new QLabel("Virtual CPU Cores:", this), 5, 0);
+    m_dashCoresCombo = new QComboBox(this);
+    populateCoresCombo(m_dashCoresCombo);
+    connect(m_dashCoresCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &MainWindow::onCpuCoresChanged);
+    gridLayout->addWidget(m_dashCoresCombo, 5, 1);
+
+    gridLayout->addWidget(new QLabel("Boot Strategy:", this), 6, 0);
+    m_dashBootModeLabel = new QLabel("", this);
+    m_dashBootModeLabel->setStyleSheet("color: #8b949e;");
+    gridLayout->addWidget(m_dashBootModeLabel, 6, 1);
 
     layout->addWidget(infoGroupBox);
 
@@ -422,16 +480,18 @@ void MainWindow::onVmStateChanged(bool running) {
         m_removeBtn->setEnabled(false);
         m_infoBtn->setEnabled(false);
         m_romsTable->setEnabled(false);
+        setHardwareControlsEnabled(false);
         m_sidebarList->setCurrentRow(1); // Auto-switch to live Display Viewport
     } else {
         m_statusLabel->setText("Status: Ready");
         m_launchBtn->setText("Launch");
-        if (m_dashLaunchBtn) m_dashLaunchBtn->setText("▶ Launch Android ROM in Emulator Display (Fast Resume)");
+        m_romsTable->setEnabled(true);
+        setHardwareControlsEnabled(true);
+        updateLaunchSummary();
         if (m_displayLaunchBtn) {
             m_displayLaunchBtn->setText("▶ Launch Android VM");
             m_displayLaunchBtn->setStyleSheet("QPushButton { background-color: #238636; color: white; font-weight: bold; padding: 6px 16px; border-radius: 4px; } QPushButton:hover { background-color: #2ea44f; }");
         }
-        m_romsTable->setEnabled(true);
         
         // Re-enable tabs
         for (int i = 0; i < m_sidebarList->count(); ++i) {
@@ -724,15 +784,128 @@ void MainWindow::setupSettingsPage() {
 
     QString romsDir = QCoreApplication::applicationDirPath() + "/roms";
     formLayout->addRow("ROMs Storage Path:", new QLabel(romsDir, this));
-    formLayout->addRow("Default RAM Allocation:", new QLabel("1024 MB (Dynamic profile managed)", this));
-    formLayout->addRow("Virtual CPU Cores:", new QLabel("Virtual Board CPU (dynamic match)", this));
-    formLayout->addRow("Emulation Target:", new QLabel("ARM64 (aarch64)", this));
-    formLayout->addRow("Display Mode:", new QLabel("SDL Display (GPU Accelerated)", this));
+    formLayout->addRow("RAM Allocation:", new QLabel("4096 MB (SM6150 Target)", this));
+    formLayout->addRow("Emulation Target:", new QLabel("ARM64 (aarch64 / Cortex-A55)", this));
+
+    m_settingsGraphicsCombo = new QComboBox(this);
+    populateGraphicsCombo(m_settingsGraphicsCombo);
+    connect(m_settingsGraphicsCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &MainWindow::onGraphicsModeChanged);
+    formLayout->addRow("Switchable Graphics:", m_settingsGraphicsCombo);
+
+    m_settingsCoresCombo = new QComboBox(this);
+    populateCoresCombo(m_settingsCoresCombo);
+    connect(m_settingsCoresCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &MainWindow::onCpuCoresChanged);
+    formLayout->addRow("Virtual CPU Cores:", m_settingsCoresCombo);
+
+    m_mttcgCheckBox = new QCheckBox("Enable Multi-Threaded TCG (-accel tcg,thread=multi)", this);
+    connect(m_mttcgCheckBox, &QCheckBox::toggled, this, &MainWindow::onMttcgToggled);
+    formLayout->addRow("CPU Threading:", m_mttcgCheckBox);
+
+    m_settingsBootStrategyLabel = new QLabel("", this);
+    m_settingsBootStrategyLabel->setWordWrap(true);
+    formLayout->addRow("Resolved Boot Strategy:", m_settingsBootStrategyLabel);
 
     layout->addLayout(formLayout);
     layout->addStretch();
     
     m_stackedWidget->addWidget(page);
+}
+
+void MainWindow::onGraphicsModeChanged(int index) {
+    auto* senderCombo = qobject_cast<QComboBox*>(sender());
+    if (!senderCombo || index < 0) return;
+    std::string mode = senderCombo->itemData(index).toString().toStdString();
+    core::ConfigManager::setGraphicsMode(mode);
+    LOG_LAUNCHER_INFO("Graphics mode switched to: {}", mode);
+    syncHardwareControlsFromConfig();
+}
+
+void MainWindow::onCpuCoresChanged(int index) {
+    auto* senderCombo = qobject_cast<QComboBox*>(sender());
+    if (!senderCombo || index < 0) return;
+    int cores = senderCombo->itemData(index).toInt();
+    core::ConfigManager::setCpuCores(cores);
+    LOG_LAUNCHER_INFO("Virtual CPU core count switched to: {}", cores);
+    syncHardwareControlsFromConfig();
+}
+
+void MainWindow::onMttcgToggled(bool checked) {
+    core::ConfigManager::setMttcgEnabled(checked);
+    LOG_LAUNCHER_INFO("Multi-Threaded TCG set to: {}", checked);
+    updateLaunchSummary();
+}
+
+void MainWindow::syncHardwareControlsFromConfig() {
+    const QString mode = QString::fromStdString(core::ConfigManager::getGraphicsMode());
+    const int cores = core::ConfigManager::getCpuCores();
+    const bool mttcg = core::ConfigManager::getMttcgEnabled();
+
+    auto setComboByData = [](QComboBox* combo, const QVariant& val) {
+        if (!combo) return;
+        QSignalBlocker blocker(combo);
+        int idx = combo->findData(val);
+        if (idx >= 0) combo->setCurrentIndex(idx);
+    };
+
+    setComboByData(m_dashGraphicsCombo, mode);
+    setComboByData(m_displayGraphicsCombo, mode);
+    setComboByData(m_settingsGraphicsCombo, mode);
+
+    setComboByData(m_dashCoresCombo, cores);
+    setComboByData(m_displayCoresCombo, cores);
+    setComboByData(m_settingsCoresCombo, cores);
+
+    if (m_mttcgCheckBox) {
+        QSignalBlocker blocker(m_mttcgCheckBox);
+        m_mttcgCheckBox->setChecked(mttcg);
+        m_mttcgCheckBox->setEnabled(cores > 1 && !m_vmManager->isVmRunning());
+    }
+
+    updateLaunchSummary();
+}
+
+void MainWindow::setHardwareControlsEnabled(bool enabled) {
+    if (m_dashGraphicsCombo) m_dashGraphicsCombo->setEnabled(enabled);
+    if (m_displayGraphicsCombo) m_displayGraphicsCombo->setEnabled(enabled);
+    if (m_settingsGraphicsCombo) m_settingsGraphicsCombo->setEnabled(enabled);
+    if (m_dashCoresCombo) m_dashCoresCombo->setEnabled(enabled);
+    if (m_displayCoresCombo) m_displayCoresCombo->setEnabled(enabled);
+    if (m_settingsCoresCombo) m_settingsCoresCombo->setEnabled(enabled);
+    if (m_mttcgCheckBox) m_mttcgCheckBox->setEnabled(enabled && core::ConfigManager::getCpuCores() > 1);
+}
+
+void MainWindow::updateLaunchSummary() {
+    const std::string mode = core::ConfigManager::getGraphicsMode();
+    const int cores = core::ConfigManager::getCpuCores();
+    const bool mttcg = core::ConfigManager::getMttcgEnabled() && cores > 1;
+
+    QString strategy;
+    if (mode == "swiftshader") {
+        const std::string ssOverlay = "C:/qemu_work/emmc_overlay_swiftshader_" + std::to_string(cores) + "core.qcow2";
+        strategy = std::filesystem::exists(ssOverlay)
+            ? QString("SwiftShader Checkpoint (%1 Cores%2)").arg(cores).arg(mttcg ? ", MTTCG" : "")
+            : QString("SwiftShader Cold Boot (%1 Cores%2) -> Ephemeral QCOW2").arg(cores).arg(mttcg ? ", MTTCG" : "");
+    } else if (mode == "adreno") {
+        strategy = (cores == 1)
+            ? "Adreno 612 Fast Resume (1 Core, cp02_sf_stable)"
+            : QString("Adreno 612 Cold Boot (%1 Cores%2)").arg(cores).arg(mttcg ? ", MTTCG" : "");
+    } else {
+        strategy = (cores == 1)
+            ? "RAMFB Legacy Fast Resume (1 Core, cp02_rtr_token)"
+            : QString("RAMFB Legacy Cold Boot (%1 Cores%2)").arg(cores).arg(mttcg ? ", MTTCG" : "");
+    }
+
+    if (m_dashBootModeLabel) m_dashBootModeLabel->setText(strategy);
+    if (m_settingsBootStrategyLabel) m_settingsBootStrategyLabel->setText(strategy);
+    if (m_dashLaunchBtn && !m_vmManager->isVmRunning()) {
+        m_dashLaunchBtn->setText(
+            QString("▶ Launch Android VM [%1 · %2 %3]")
+                .arg(graphicsDisplayName(mode))
+                .arg(cores)
+                .arg(cores == 1 ? "Core" : "Cores"));
+    }
 }
 
 void MainWindow::onBrowseQemuClicked() {

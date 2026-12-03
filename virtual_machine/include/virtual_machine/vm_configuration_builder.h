@@ -4,6 +4,15 @@
 #include <string>
 #include <filesystem>
 
+struct VmLaunchOptions {
+    std::string graphicsMode = "swiftshader"; // "swiftshader", "adreno", "ramfb"
+    int cpuCores = 4;                         // 1, 2, 4, 8
+    bool enableMttcg = true;                  // -accel tcg,thread=multi when cpuCores > 1
+    bool coldBoot = false;                    // Force cold boot instead of -loadvm
+
+    static VmLaunchOptions fromSettings();
+};
+
 class VmConfigurationBuilder {
 public:
     /**
@@ -14,5 +23,13 @@ public:
         const VmProfile& profile,
         const std::string& tempKernelPath,
         const std::string& tempRamdiskPath
+    );
+
+    static QemuConfigParameters build(
+        const std::filesystem::path& romDir,
+        const VmProfile& profile,
+        const std::string& tempKernelPath,
+        const std::string& tempRamdiskPath,
+        const VmLaunchOptions& options
     );
 };
