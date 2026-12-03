@@ -1,6 +1,8 @@
 #include "android_drm_pixel_source.h"
+#include "drm_scanout_tracker.h"
 #include "sha256_util.h"
 #include <fstream>
+#include <nlohmann/json.hpp>
 #include <iostream>
 #include <cstring>
 #include <thread>
@@ -161,6 +163,47 @@ bool AndroidDrmPixelSource::Initialize() {
                 }
             }
         }
+    } else if (mode_ == SourceMode::LIVE_GPU_KGSL) {
+        decoded_frame_buffer_.assign(static_cast<size_t>(geometry_.visible_width) * geometry_.visible_height * 4u, 0);
+        for (size_t i = 3; i < decoded_frame_buffer_.size(); i += 4) {
+            decoded_frame_buffer_[i] = 255;
+        }
+        last_sha256_ = ComputeSha256(decoded_frame_buffer_.data(), decoded_frame_buffer_.size());
+        has_live_gpu_frame_ = false;
+        last_kgsl_ts58_ = 0;
+        last_kgsl_tsA8_ = 0;
+        last_kgsl_srptr_ = 0;
+        last_kgsl_memstore_crc_ = 0;
+        last_kgsl_ib1_gpa_ = 0;
+        last_kgsl_ib1_dw_ = 0;
+        live_gpu_submissions_executed_ = 0;
+
+        gpu_pipeline_ = std::make_shared<adreno::ScreenPipeline>(geometry_.visible_width, geometry_.visible_height);
+        gpu_pipeline_->SetGuestMemReader([this](uint64_t gpa, size_t size, std::vector<uint8_t>& out) -> bool {
+            return this->ReadGuestBytes(gpa, size, live_snapshot_path_ + ".kgsl_mem", out, 500);
+        });
+
+        if (!qmp_session_) {
+            qmp_session_ = std::make_shared<QmpSession>();
+        }
+        if (!qmp_session_->IsConnected()) {
+            for (int r = 0; r < 5; ++r) {
+                if (qmp_session_->Connect(qmp_host_, qmp_port_, 500)) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            }
+        }
+
+        if (qmp_session_->IsConnected()) {
+            std::cout << "[+] AndroidDrmPixelSource: LIVE_GPU_KGSL connected to QEMU QMP at "
+                      << qmp_host_ << ":" << qmp_port_
+                      << " (memstore=0x" << std::hex << kgsl_memstore_gpa_
+                      << ", srptr=0x" << kgsl_srptr_gpa_
+                      << ", RB_0=0x" << kgsl_rb0_gpa_ << std::dec << ")\n";
+            FetchLiveKgslFrame();
+        } else {
+            std::cout << "[!] AndroidDrmPixelSource: LIVE_GPU_KGSL QMP not reachable yet at "
+                      << qmp_host_ << ":" << qmp_port_ << " (will retry during AcquireFrame)\n";
+        }
     }
 
     initialized_.store(true);
@@ -179,6 +222,10 @@ void AndroidDrmPixelSource::Shutdown() {
     std::filesystem::remove(live_snapshot_path_ + ".probe_payload", ec);
     std::filesystem::remove(live_snapshot_path_ + ".probe_seg1", ec);
     std::filesystem::remove(live_snapshot_path_ + ".seg", ec);
+    std::filesystem::remove(live_snapshot_path_ + ".memstore", ec);
+    std::filesystem::remove(live_snapshot_path_ + ".srptr", ec);
+    std::filesystem::remove(live_snapshot_path_ + ".rb0", ec);
+    std::filesystem::remove(live_snapshot_path_ + ".kgsl_mem", ec);
 }
 
 void AndroidDrmPixelSource::SetRawBufferPath(const std::string& path) {
@@ -208,7 +255,58 @@ void AndroidDrmPixelSource::SetQmpSession(std::shared_ptr<QmpSession> session, u
     }
 }
 
+void AndroidDrmPixelSource::SetOutputPixelFormat(PixelFormat format) {
+    std::lock_guard<std::recursive_mutex> lock(state_mutex_);
+    if (output_format_ == format) return;
+    output_format_ = format;
+    has_live_crc_ = false;
+    fallback_loaded_ = false;
+}
+
+void AndroidDrmPixelSource::SetScanoutConfig(const ScanoutConfig& config) {
+    std::lock_guard<std::recursive_mutex> lock(state_mutex_);
+    bool geom_changed =
+        scanout_config_.is_ubwc != config.is_ubwc ||
+        scanout_config_.visible_width != config.visible_width ||
+        scanout_config_.visible_height != config.visible_height ||
+        scanout_config_.aligned_width != config.aligned_width ||
+        scanout_config_.aligned_height != config.aligned_height ||
+        scanout_config_.pitch_bytes != config.pitch_bytes ||
+        scanout_config_.fourcc != config.fourcc;
+    scanout_config_ = config;
+    geometry_.visible_width = config.visible_width;
+    geometry_.visible_height = config.visible_height;
+    geometry_.aligned_width = config.aligned_width;
+    geometry_.aligned_height = config.aligned_height;
+    geometry_.tiles_x = geometry_.aligned_width / geometry_.tile_w;
+    geometry_.tiles_y = geometry_.aligned_height / geometry_.tile_h;
+    geometry_.total_tiles = geometry_.tiles_x * geometry_.tiles_y;
+    geometry_.payload_size = static_cast<size_t>(geometry_.total_tiles) * geometry_.tile_bytes;
+    geometry_.total_raw_size = geometry_.meta_header_size + geometry_.payload_size;
+    if (geom_changed) {
+        has_live_crc_ = false;
+        fallback_loaded_ = false;
+    }
+}
+
+AndroidDrmPixelSource::ScanoutConfig AndroidDrmPixelSource::GetScanoutConfig() const {
+    std::lock_guard<std::recursive_mutex> lock(state_mutex_);
+    return scanout_config_;
+}
+
+void AndroidDrmPixelSource::SetScanoutTracker(std::shared_ptr<DrmScanoutTracker> tracker) {
+    std::lock_guard<std::recursive_mutex> lock(state_mutex_);
+    scanout_tracker_ = std::move(tracker);
+}
+
+void AndroidDrmPixelSource::ClearCachedFrame() {
+    std::lock_guard<std::recursive_mutex> lock(state_mutex_);
+    has_live_crc_ = false;
+    fallback_loaded_ = false;
+}
+
 void AndroidDrmPixelSource::SetScatterlist(const std::vector<ScatterlistSegment>& segments) {
+    std::lock_guard<std::recursive_mutex> lock(state_mutex_);
     scatterlist_ = segments;
     std::sort(scatterlist_.begin(), scatterlist_.end(),
               [](const ScatterlistSegment& a, const ScatterlistSegment& b) {
@@ -218,6 +316,7 @@ void AndroidDrmPixelSource::SetScatterlist(const std::vector<ScatterlistSegment>
         target_gpa_ = scatterlist_[0].gpa;
     }
     has_live_crc_ = false;
+    fallback_loaded_ = false;
 }
 
 bool AndroidDrmPixelSource::LoadScatterlistJson(const std::string& json_path) {
@@ -229,6 +328,74 @@ bool AndroidDrmPixelSource::LoadScatterlistJson(const std::string& json_path) {
     std::string content((std::istreambuf_iterator<char>(file)),
                         std::istreambuf_iterator<char>());
     file.close();
+
+    // Support both Linear ("is_ubwc": false) and UBWC scatterlist JSON descriptors.
+    try {
+        auto j = nlohmann::json::parse(content);
+        if (j.is_object() && j.contains("segments") && j["segments"].is_array()) {
+            ScanoutConfig cfg = GetScanoutConfig();
+            if (j.contains("is_ubwc")) {
+                cfg.is_ubwc = j.value("is_ubwc", cfg.is_ubwc);
+            }
+            if (j.contains("visible_width")) {
+                cfg.visible_width = j.value("visible_width", cfg.visible_width);
+            } else if (j.contains("width")) {
+                cfg.visible_width = j.value("width", cfg.visible_width);
+            }
+            if (j.contains("visible_height")) {
+                cfg.visible_height = j.value("visible_height", cfg.visible_height);
+            } else if (j.contains("height")) {
+                cfg.visible_height = j.value("height", cfg.visible_height);
+            }
+            if (j.contains("aligned_width")) {
+                cfg.aligned_width = j.value("aligned_width", cfg.aligned_width);
+            } else if (!cfg.is_ubwc) {
+                cfg.aligned_width = cfg.visible_width;
+            }
+            if (j.contains("aligned_height")) {
+                cfg.aligned_height = j.value("aligned_height", cfg.aligned_height);
+            } else if (!cfg.is_ubwc) {
+                cfg.aligned_height = cfg.visible_height;
+            }
+            if (j.contains("pitch_bytes")) {
+                cfg.pitch_bytes = j.value("pitch_bytes", cfg.pitch_bytes);
+            } else if (j.contains("pitch")) {
+                cfg.pitch_bytes = j.value("pitch", cfg.pitch_bytes);
+            }
+            if (j.contains("fourcc") && j["fourcc"].is_number_unsigned()) {
+                cfg.fourcc = j["fourcc"].get<uint32_t>();
+            }
+            if (!cfg.is_ubwc) {
+                if (cfg.pitch_bytes == 0) cfg.pitch_bytes = cfg.visible_width * 4;
+                std::vector<ScatterlistSegment> parsed;
+                size_t running_offset = 0;
+                for (const auto& item : j["segments"]) {
+                    ScatterlistSegment seg;
+                    if (item.contains("gpa")) {
+                        if (item["gpa"].is_string()) {
+                            seg.gpa = std::stoull(item["gpa"].get<std::string>(), nullptr, 0);
+                        } else {
+                            seg.gpa = item["gpa"].get<uint64_t>();
+                        }
+                    }
+                    seg.length = item.value("length", size_t{0});
+                    seg.buffer_offset = item.contains("buffer_offset")
+                                            ? item["buffer_offset"].get<size_t>()
+                                            : running_offset;
+                    running_offset = seg.buffer_offset + seg.length;
+                    if (seg.length > 0) {
+                        parsed.push_back(seg);
+                    }
+                }
+                if (parsed.empty()) return false;
+                SetScanoutConfig(cfg);
+                SetScatterlist(parsed);
+                return true;
+            }
+        }
+    } catch (...) {
+        // Fall through to legacy parser for any non-standard formatting
+    }
 
     size_t segs_key = content.find("\"segments\"");
     if (segs_key == std::string::npos) return false;
@@ -332,8 +499,20 @@ uint64_t AndroidDrmPixelSource::ResolveOffsetToGpa(size_t buffer_offset) const {
 }
 
 bool AndroidDrmPixelSource::FetchAndDecodeLiveQmpFrame() {
+    std::lock_guard<std::recursive_mutex> lock(state_mutex_);
     if (!qmp_session_ || !qmp_session_->IsConnected()) {
         return false;
+    }
+
+    if (scanout_tracker_) {
+        if (!scanout_tracker_->IsDiscovered()) {
+            return false;
+        }
+        scanout_tracker_->PollAndConfigureActiveFb(*qmp_session_, *this);
+    }
+
+    if (!scanout_config_.is_ubwc) {
+        return FetchLinearLiveQmpFrame();
     }
 
     // Step 1: Multi-region dirty probing:
@@ -416,9 +595,182 @@ bool AndroidDrmPixelSource::FetchAndDecodeLiveQmpFrame() {
     fallback_loaded_ = false;
 
     DeTileUbwc(cached_raw_buffer_.data(), cached_raw_buffer_.size(),
-               decoded_frame_buffer_, geometry_, true);
+               decoded_frame_buffer_, geometry_, (output_format_ == PixelFormat::BGRA8888));
     last_sha256_ = ComputeSha256(decoded_frame_buffer_.data(), decoded_frame_buffer_.size());
 
+    return true;
+}
+
+bool AndroidDrmPixelSource::ReadLinearScatterBuffer(std::vector<uint8_t>& out_buf) const {
+    const size_t needed = scanout_config_.ExpectedRawBytes();
+    if (needed == 0) return false;
+    out_buf.assign(needed, 0);
+
+    if (scatterlist_.empty()) {
+        const size_t chunk_sz = 2ULL * 1024 * 1024;
+        size_t off = 0;
+        while (off < needed) {
+            size_t to_read = std::min(needed - off, chunk_sz);
+            std::vector<uint8_t> tmp;
+            if (!ReadGuestBytes(target_gpa_ + off, to_read, live_snapshot_path_ + ".seg", tmp, 2000)) {
+                return false;
+            }
+            if (tmp.size() != to_read) return false;
+            std::memcpy(out_buf.data() + off, tmp.data(), to_read);
+            off += to_read;
+        }
+        return true;
+    }
+
+    size_t bytes_filled = 0;
+    std::vector<uint8_t> tmp;
+    for (const auto& seg : scatterlist_) {
+        if (seg.buffer_offset >= needed) continue;
+        size_t to_copy = std::min(seg.length, needed - seg.buffer_offset);
+        if (to_copy == 0) continue;
+        if (!ReadGuestBytes(seg.gpa, to_copy, live_snapshot_path_ + ".seg", tmp, 2000)) {
+            return false;
+        }
+        if (tmp.size() != to_copy) return false;
+        std::memcpy(out_buf.data() + seg.buffer_offset, tmp.data(), to_copy);
+        bytes_filled += to_copy;
+    }
+    return bytes_filled > 0;
+}
+
+bool AndroidDrmPixelSource::ResolveSegmentAtOffset(size_t buffer_offset,
+                                                   uint64_t& out_gpa,
+                                                   size_t& out_remaining) const {
+    if (scatterlist_.empty()) {
+        out_gpa = target_gpa_ + buffer_offset;
+        size_t total = scanout_config_.ExpectedRawBytes();
+        out_remaining = (buffer_offset < total) ? (total - buffer_offset) : 0;
+        return out_remaining > 0;
+    }
+    for (const auto& seg : scatterlist_) {
+        if (buffer_offset >= seg.buffer_offset &&
+            buffer_offset < seg.buffer_offset + seg.length) {
+            size_t delta = buffer_offset - seg.buffer_offset;
+            out_gpa = seg.gpa + delta;
+            out_remaining = seg.length - delta;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool AndroidDrmPixelSource::FetchLinearLiveQmpFrame() {
+    const size_t needed = scanout_config_.ExpectedRawBytes();
+    if (needed == 0) return false;
+
+    const size_t half_row = scanout_config_.pitch_bytes / 2;
+    const size_t center_mid = std::min(needed > 512 ? needed - 512 : size_t{0}, needed / 2 + half_row);
+    const size_t center_bar = std::min(needed > 512 ? needed - 512 : size_t{0}, (needed * 58) / 100 + half_row);
+    const size_t probe_offsets[6] = {
+        0,
+        needed / 4,
+        needed / 2,
+        center_mid,
+        center_bar,
+        needed > 4096 ? needed - 4096 : 0
+    };
+
+    uint32_t crc = 2166136261U;
+    std::vector<uint8_t> probe;
+    for (int i = 0; i < 6; ++i) {
+        size_t off = probe_offsets[i];
+        uint64_t gpa = 0;
+        size_t seg_remaining = 0;
+        if (!ResolveSegmentAtOffset(off, gpa, seg_remaining)) {
+            return false;
+        }
+        size_t sz = std::min<size_t>({size_t{512}, needed - off, seg_remaining});
+        if (sz == 0) continue;
+        if (!ReadGuestBytes(gpa, sz, live_snapshot_path_ + ".probe_meta", probe, 500)) {
+            return false;
+        }
+        for (uint8_t b : probe) {
+            crc ^= b;
+            crc *= 16777619U;
+        }
+    }
+
+    if (has_live_crc_ && crc == last_header_crc_ &&
+        decoded_frame_buffer_.size() == static_cast<size_t>(scanout_config_.visible_width) * scanout_config_.visible_height * 4) {
+        return true;
+    }
+
+    std::vector<uint8_t> raw_linear;
+    if (!ReadLinearScatterBuffer(raw_linear)) {
+        return false;
+    }
+
+    std::vector<uint8_t> converted;
+    if (!ConvertLinearFrame(raw_linear.data(), raw_linear.size(), converted,
+                            scanout_config_.visible_width,
+                            scanout_config_.visible_height,
+                            scanout_config_.pitch_bytes,
+                            scanout_config_.fourcc,
+                            output_format_)) {
+        return false;
+    }
+
+    cached_raw_buffer_ = std::move(raw_linear);
+    decoded_frame_buffer_ = std::move(converted);
+    last_sha256_ = ComputeSha256(decoded_frame_buffer_.data(), decoded_frame_buffer_.size());
+    last_header_crc_ = crc;
+    has_live_crc_ = true;
+    fallback_loaded_ = true;
+    return true;
+}
+
+bool AndroidDrmPixelSource::ConvertLinearFrame(const uint8_t* raw_linear, size_t raw_len,
+                                               std::vector<uint8_t>& out_pixels,
+                                               uint32_t visible_width,
+                                               uint32_t visible_height,
+                                               uint32_t pitch_bytes,
+                                               uint32_t fourcc,
+                                               PixelFormat target_format) {
+    if (!raw_linear || visible_width == 0 || visible_height == 0) return false;
+    if (pitch_bytes < visible_width * 4) return false;
+    size_t required_src = static_cast<size_t>(pitch_bytes) * (visible_height - 1) +
+                          static_cast<size_t>(visible_width) * 4;
+    if (raw_len < required_src) return false;
+
+    out_pixels.resize(static_cast<size_t>(visible_width) * visible_height * 4);
+
+    // DRM_FORMAT_ABGR8888 ('AB24'=0x34324241) / 'XB24' (0x34324258): LE memory [R, G, B, A/X]
+    // DRM_FORMAT_ARGB8888 ('AR24'=0x34325241) / 'XR24' (0x34325258): LE memory [B, G, R, A/X]
+    const bool src_is_bgra = (fourcc == 0x34325241U || fourcc == 0x34325258U);
+    const bool src_is_xrgb = (fourcc == 0x34324258U || fourcc == 0x34325258U);
+    const bool dst_is_bgra = (target_format == PixelFormat::BGRA8888);
+    const bool need_rb_swap = (src_is_bgra != dst_is_bgra);
+
+    for (uint32_t y = 0; y < visible_height; ++y) {
+        const uint8_t* src_row = raw_linear + static_cast<size_t>(y) * pitch_bytes;
+        uint8_t* dst_row = out_pixels.data() + static_cast<size_t>(y) * visible_width * 4;
+        if (!need_rb_swap && !src_is_xrgb) {
+            std::memcpy(dst_row, src_row, static_cast<size_t>(visible_width) * 4);
+        } else {
+            for (uint32_t x = 0; x < visible_width; ++x) {
+                const uint8_t c0 = src_row[x * 4 + 0];
+                const uint8_t c1 = src_row[x * 4 + 1];
+                const uint8_t c2 = src_row[x * 4 + 2];
+                const uint8_t c3 = src_is_xrgb ? 0xFF : src_row[x * 4 + 3];
+                if (need_rb_swap) {
+                    dst_row[x * 4 + 0] = c2;
+                    dst_row[x * 4 + 1] = c1;
+                    dst_row[x * 4 + 2] = c0;
+                    dst_row[x * 4 + 3] = c3;
+                } else {
+                    dst_row[x * 4 + 0] = c0;
+                    dst_row[x * 4 + 1] = c1;
+                    dst_row[x * 4 + 2] = c2;
+                    dst_row[x * 4 + 3] = c3;
+                }
+            }
+        }
+    }
     return true;
 }
 
@@ -447,7 +799,7 @@ bool AndroidDrmPixelSource::AcquireFrame(PixelFrame& out_frame, std::chrono::mil
         std::vector<uint8_t> synthetic_raw;
         GenerateSyntheticUbwcFrame(synthetic_raw, fid);
         DeTileUbwc(synthetic_raw.data(), synthetic_raw.size(),
-                   decoded_frame_buffer_, geometry_, true);
+                   decoded_frame_buffer_, geometry_, (output_format_ == PixelFormat::BGRA8888));
         last_sha256_ = ComputeSha256(decoded_frame_buffer_.data(), decoded_frame_buffer_.size());
     } else if (mode_ == SourceMode::LIVE_QMP_MEMORY) {
         if (qmp_session_ && qmp_session_->IsConnected()) {
@@ -458,11 +810,19 @@ bool AndroidDrmPixelSource::AcquireFrame(PixelFrame& out_frame, std::chrono::mil
                 qmp_session_->Connect(qmp_host_, qmp_port_, 200);
             }
         }
+    } else if (mode_ == SourceMode::LIVE_GPU_KGSL) {
+        if (qmp_session_ && qmp_session_->IsConnected()) {
+            FetchLiveKgslFrame();
+        } else if (fid % 60 == 0) {
+            if (qmp_session_) {
+                qmp_session_->Connect(qmp_host_, qmp_port_, 200);
+            }
+        }
     }
 
     out_frame.width = geometry_.visible_width;
     out_frame.height = geometry_.visible_height;
-    out_frame.format = PixelFormat::BGRA8888;
+    out_frame.format = output_format_;
     out_frame.frame_id = fid;
     out_frame.timestamp_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(now - start_time_).count();
     out_frame.sha256 = last_sha256_;
@@ -470,6 +830,164 @@ bool AndroidDrmPixelSource::AcquireFrame(PixelFrame& out_frame, std::chrono::mil
     out_frame.is_valid = true;
 
     return true;
+}
+
+void AndroidDrmPixelSource::SetKgslAddresses(uint64_t memstore_gpa,
+                                             uint64_t srptr_gpa,
+                                             uint64_t rb0_gpa,
+                                             uint32_t rb0_bytes) {
+    std::lock_guard<std::recursive_mutex> lock(state_mutex_);
+    kgsl_memstore_gpa_ = memstore_gpa;
+    kgsl_srptr_gpa_ = srptr_gpa;
+    kgsl_rb0_gpa_ = rb0_gpa;
+    kgsl_rb0_bytes_ = rb0_bytes;
+}
+
+bool AndroidDrmPixelSource::FetchLiveKgslFrame() {
+    if (!qmp_session_ || !qmp_session_->IsConnected() || !gpu_pipeline_) {
+        return false;
+    }
+
+    std::vector<uint8_t> memstore;
+    if (!ReadGuestBytes(kgsl_memstore_gpa_, 512, live_snapshot_path_ + ".memstore", memstore, 500) ||
+        memstore.size() < 0xB0) {
+        return false;
+    }
+
+    uint32_t ts58 = 0, tsA8 = 0;
+    std::memcpy(&ts58, memstore.data() + 0x58, 4);
+    std::memcpy(&tsA8, memstore.data() + 0xA8, 4);
+    uint32_t mem_crc = 2166136261U;
+    for (uint8_t b : memstore) {
+        mem_crc ^= b;
+        mem_crc *= 16777619U;
+    }
+
+    std::vector<uint8_t> srptr_buf;
+    if (!ReadGuestBytes(kgsl_srptr_gpa_, 16, live_snapshot_path_ + ".srptr", srptr_buf, 500) ||
+        srptr_buf.size() < 4) {
+        return false;
+    }
+    uint32_t srptr = 0;
+    std::memcpy(&srptr, srptr_buf.data(), 4);
+
+    if (has_live_gpu_frame_ &&
+        ts58 == last_kgsl_ts58_ &&
+        tsA8 == last_kgsl_tsA8_ &&
+        srptr == last_kgsl_srptr_ &&
+        mem_crc == last_kgsl_memstore_crc_ &&
+        (frame_counter_ % 30u != 0u)) {
+        return true;
+    }
+
+    std::vector<uint8_t> rb0_buf;
+    if (!ReadGuestBytes(kgsl_rb0_gpa_, kgsl_rb0_bytes_, live_snapshot_path_ + ".rb0", rb0_buf, 500) ||
+        rb0_buf.size() < 16) {
+        return false;
+    }
+
+    const size_t rb_dw = rb0_buf.size() / 4;
+    std::vector<uint32_t> rb_words(rb_dw);
+    std::memcpy(rb_words.data(), rb0_buf.data(), rb_dw * 4);
+
+    struct IbCandidate {
+        size_t rb_idx;
+        uint64_t gpa;
+        uint32_t dwords;
+        size_t dist;
+    };
+    std::vector<IbCandidate> candidates;
+
+    for (size_t i = 0; i + 3 < rb_dw; ++i) {
+        uint32_t hdr = rb_words[i];
+        bool is_ib = (hdr == 0x70BF8003u) ||
+                     ((hdr >> 28) == 7u && ((hdr >> 16) & 0x7Fu) == 63u && (hdr & 0x7FFFu) >= 3u && (hdr & 0x7FFFu) <= 8u);
+        if (!is_ib) continue;
+
+        uint64_t ib_gpa = static_cast<uint64_t>(rb_words[i + 1]) |
+                          (static_cast<uint64_t>(rb_words[i + 2]) << 32);
+        uint32_t ib_dw = rb_words[i + 3];
+        if (ib_gpa >= 0x40000000ULL && ib_gpa < 0x400000000ULL && (ib_gpa & 3ULL) == 0ULL &&
+            ib_dw >= 16u && ib_dw <= 65536u) {
+            size_t dist = (srptr > 0 && srptr <= rb_dw)
+                              ? ((srptr > i) ? (srptr - i) : (rb_dw + srptr - i))
+                              : (rb_dw - i);
+            candidates.push_back({i, ib_gpa, ib_dw, dist});
+        }
+    }
+
+    if (candidates.empty()) {
+        return false;
+    }
+
+    // Prefer the most recently retired render IB (>= 50 dwords); otherwise take most recent >= 16 dwords.
+    const IbCandidate* best = nullptr;
+    for (const auto& c : candidates) {
+        if (c.dwords >= 50u && (!best || c.dist < best->dist)) {
+            best = &c;
+        }
+    }
+    if (!best) {
+        for (const auto& c : candidates) {
+            if (!best || c.dist < best->dist) {
+                best = &c;
+            }
+        }
+    }
+    if (!best) return false;
+
+    if (has_live_gpu_frame_ &&
+        ts58 == last_kgsl_ts58_ &&
+        tsA8 == last_kgsl_tsA8_ &&
+        srptr == last_kgsl_srptr_ &&
+        mem_crc == last_kgsl_memstore_crc_ &&
+        best->gpa == last_kgsl_ib1_gpa_ &&
+        best->dwords == last_kgsl_ib1_dw_) {
+        return true;
+    }
+
+    struct QmpContGuard {
+        QmpSession* session;
+        bool need_cont;
+        ~QmpContGuard() {
+            if (need_cont && session && session->IsConnected()) {
+                session->Cont(1000);
+            }
+        }
+    };
+
+    bool paused = qmp_session_->Stop(1000);
+    std::vector<uint8_t> rendered;
+    adreno::gpu::GpuRenderStats gst;
+    {
+        QmpContGuard guard{qmp_session_.get(), paused};
+        gst = (output_format_ == PixelFormat::BGRA8888)
+                  ? gpu_pipeline_->ExecuteGpuFrameBgra(best->gpa, best->dwords, rendered)
+                  : gpu_pipeline_->ExecuteGpuFrameRgba(best->gpa, best->dwords, rendered);
+    }
+
+    last_kgsl_ts58_ = ts58;
+    last_kgsl_tsA8_ = tsA8;
+    last_kgsl_srptr_ = srptr;
+    last_kgsl_memstore_crc_ = mem_crc;
+    last_kgsl_ib1_gpa_ = best->gpa;
+    last_kgsl_ib1_dw_ = best->dwords;
+
+    const size_t expected_bytes =
+        static_cast<size_t>(geometry_.visible_width) * geometry_.visible_height * 4u;
+    if (gst.rendered_any_draw && gst.pixels_shaded > 0 && rendered.size() == expected_bytes) {
+        std::lock_guard<std::recursive_mutex> lock(state_mutex_);
+        decoded_frame_buffer_ = std::move(rendered);
+        last_sha256_ = ComputeSha256(decoded_frame_buffer_.data(), decoded_frame_buffer_.size());
+        has_live_gpu_frame_ = true;
+        live_gpu_submissions_executed_++;
+        std::cout << "[+] AndroidDrmPixelSource: LIVE_GPU_KGSL executed IB1 @ 0x"
+                  << std::hex << best->gpa << std::dec << " (" << best->dwords
+                  << " dw, draws=" << gst.draw_calls << ", tris=" << gst.triangles_rendered
+                  << ", px=" << gst.pixels_shaded << ", SHA=" << last_sha256_.substr(0, 16) << "...)\n";
+        return true;
+    }
+    return false;
 }
 
 bool AndroidDrmPixelSource::DeTileUbwc(const uint8_t* raw_ubwc, size_t raw_len,

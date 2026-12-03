@@ -63,8 +63,20 @@ void FramebufferSurface::Rotate90() {
     }
 }
 
-void FramebufferSurface::UpdateFrontBuffer(const uint8_t* rgba_data, size_t size, uint64_t frame_id, const std::string& sha256) {
+void FramebufferSurface::UpdateFrontBuffer(const uint8_t* rgba_data, size_t size,
+                                           uint64_t frame_id, const std::string& sha256,
+                                           uint32_t frame_width, uint32_t frame_height) {
     std::lock_guard<std::mutex> lock(buffer_mutex_);
+    if (frame_width > 0 && frame_height > 0 &&
+        (frame_width != width_ || frame_height != height_)) {
+        const size_t new_bytes = static_cast<size_t>(frame_width) * frame_height * 4;
+        if (size >= new_bytes) {
+            width_ = frame_width;
+            height_ = frame_height;
+            front_buffer_.assign(new_bytes, 0);
+            back_buffer_.assign(new_bytes, 0);
+        }
+    }
     size_t copy_size = std::min(size, front_buffer_.size());
     std::memcpy(front_buffer_.data(), rgba_data, copy_size);
     front_frame_id_ = frame_id;
@@ -77,6 +89,17 @@ void FramebufferSurface::UpdateFrontBuffer(const uint8_t* rgba_data, size_t size
 std::vector<uint8_t> FramebufferSurface::GetBackBuffer() const {
     std::lock_guard<std::mutex> lock(buffer_mutex_);
     return back_buffer_;
+}
+
+void FramebufferSurface::GetBackBufferSnapshot(std::vector<uint8_t>& out_buf,
+                                               uint32_t& out_w, uint32_t& out_h,
+                                               uint64_t& out_id, std::string& out_sha) const {
+    std::lock_guard<std::mutex> lock(buffer_mutex_);
+    out_buf = back_buffer_;
+    out_w = width_;
+    out_h = height_;
+    out_id = back_frame_id_;
+    out_sha = back_sha256_;
 }
 
 uint64_t FramebufferSurface::GetBackBufferFrameId() const {

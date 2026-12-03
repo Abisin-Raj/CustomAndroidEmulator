@@ -39,8 +39,13 @@ public:
     void Rotate90();
 
     // Double buffering with provenance tracking
-    void UpdateFrontBuffer(const uint8_t* rgba_data, size_t size, uint64_t frame_id = 0, const std::string& sha256 = "");
+    void UpdateFrontBuffer(const uint8_t* rgba_data, size_t size,
+                           uint64_t frame_id = 0, const std::string& sha256 = "",
+                           uint32_t frame_width = 0, uint32_t frame_height = 0);
     std::vector<uint8_t> GetBackBuffer() const;
+    void GetBackBufferSnapshot(std::vector<uint8_t>& out_buf,
+                               uint32_t& out_w, uint32_t& out_h,
+                               uint64_t& out_id, std::string& out_sha) const;
     uint64_t GetBackBufferFrameId() const;
     std::string GetBackBufferSha256() const;
     void SwapBuffers();

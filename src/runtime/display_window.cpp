@@ -208,11 +208,14 @@ void DisplayWindow::RenderFrame(const FramebufferSurface& surface) {
         return;
     }
 
-    auto buffer = surface.GetBackBuffer();
-    if (buffer.empty()) return;
+    std::vector<uint8_t> buffer;
+    uint32_t buf_w = 0;
+    uint32_t buf_h = 0;
+    uint64_t frame_id = 0;
+    std::string sha;
+    surface.GetBackBufferSnapshot(buffer, buf_w, buf_h, frame_id, sha);
+    if (buffer.empty() || buf_w == 0 || buf_h == 0) return;
 
-    uint64_t frame_id = surface.GetBackBufferFrameId();
-    std::string sha = surface.GetBackBufferSha256();
     if (frame_id > 0 && !sha.empty()) {
         static uint64_t last_logged_display_frame = 0;
         if (frame_id != last_logged_display_frame) {
@@ -226,8 +229,8 @@ void DisplayWindow::RenderFrame(const FramebufferSurface& surface) {
         int cx = active_touch_.x;
         int cy = active_touch_.y;
         int r = active_touch_.ripple_radius;
-        int w = surface.GetWidth();
-        int h = surface.GetHeight();
+        int w = static_cast<int>(buf_w);
+        int h = static_cast<int>(buf_h);
 
         for (int dy = -r; dy <= r; ++dy) {
             for (int dx = -r; dx <= r; ++dx) {
@@ -248,8 +251,8 @@ void DisplayWindow::RenderFrame(const FramebufferSurface& surface) {
 
     BITMAPINFO bmi{};
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = surface.GetWidth();
-    bmi.bmiHeader.biHeight = -static_cast<int32_t>(surface.GetHeight()); // Top-down DIB
+    bmi.bmiHeader.biWidth = static_cast<LONG>(buf_w);
+    bmi.bmiHeader.biHeight = -static_cast<int32_t>(buf_h); // Top-down DIB
     bmi.bmiHeader.biPlanes = 1;
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
@@ -257,7 +260,7 @@ void DisplayWindow::RenderFrame(const FramebufferSurface& surface) {
     StretchDIBits(
         hdc,
         0, 0, win_w, win_h,
-        0, 0, surface.GetWidth(), surface.GetHeight(),
+        0, 0, static_cast<int>(buf_w), static_cast<int>(buf_h),
         buffer.data(),
         &bmi,
         DIB_RGB_COLORS,

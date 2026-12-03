@@ -69,7 +69,8 @@ void DisplayPipeline::AcquisitionWorker() {
         if (source_ && source_->AcquireFrame(frame, std::chrono::milliseconds(50))) {
             if (frame.is_valid && !frame.data.empty()) {
                 surface_.UpdateFrontBuffer(frame.data.data(), frame.data.size(),
-                                           frame.frame_id, frame.sha256);
+                                           frame.frame_id, frame.sha256,
+                                           frame.width, frame.height);
                 surface_.SwapBuffers();
             }
         }
