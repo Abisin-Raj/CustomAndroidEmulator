@@ -15,10 +15,37 @@
 #include "core/logger.h"
 #include "core/utils.h"
 #include "behavior_exploration_tool/bet_system.h"
+#include "src/runtime/android_drm_pixel_source.h"
+#include "src/runtime/drm_scanout_tracker.h"
+#include "src/runtime/guest_input_bridge.h"
+#include "src/runtime/qmp_session.h"
 #include <QTcpSocket>
 #include <QTimer>
+#include <QProcess>
+#include <QStandardPaths>
 #include <nlohmann/json.hpp>
 #include <fstream>
+#include <chrono>
+
+namespace {
+
+std::string findQemuImgPath(const std::string& qemuExePath) {
+    if (!qemuExePath.empty()) {
+        auto sibling = std::filesystem::path(qemuExePath).parent_path() / "qemu-img.exe";
+        if (std::filesystem::exists(sibling)) return sibling.string();
+    }
+    const std::vector<std::string> candidates = {
+        "C:/msys64/mingw64/bin/qemu-img.exe",
+        "C:/Program Files/qemu/qemu-img.exe"
+    };
+    for (const auto& c : candidates) {
+        if (std::filesystem::exists(c)) return c;
+    }
+    QString found = QStandardPaths::findExecutable("qemu-img");
+    return found.isEmpty() ? "" : found.toStdString();
+}
+
+} // namespace
 
 VmManager::VmManager(QObject* parent)
     : QObject(parent)
@@ -49,12 +76,17 @@ VmManager::~VmManager() {
 }
 
 bool VmManager::startVm(const std::string& romName, const std::filesystem::path& romDir) {
+    return startVm(romName, romDir, VmLaunchOptions::fromSettings());
+}
+
+bool VmManager::startVm(const std::string& romName, const std::filesystem::path& romDir, const VmLaunchOptions& options) {
     if (isVmRunning()) {
         LOG_QEMU_WARN("VmManager: Cannot launch ROM '{}'. A virtual machine is already executing.", romName);
         return false;
     }
 
-    LOG_QEMU_INFO("VmManager: Initiating virtual machine runtime for ROM '{}'", romName);
+    LOG_QEMU_INFO("VmManager: Initiating virtual machine runtime for ROM '{}' (graphics={}, cores={}, mttcg={})",
+        romName, options.graphicsMode, options.cpuCores, options.enableMttcg);
 
     // 1. Locate QEMU system binary
     std::string qemuPath = QemuDetector::detectQemuPath();
@@ -128,11 +160,54 @@ bool VmManager::startVm(const std::string& romName, const std::filesystem::path&
     // 4. Load hardware profile and build VM arguments
     VmProfile profile = VmProfile::loadByName(profileName);
     QemuConfigParameters params = VmConfigurationBuilder::build(
-        romDir, 
-        profile, 
-        tempKernelPath.string(), 
-        hasRamdisk ? tempRamdiskPath.string() : ""
+        romDir,
+        profile,
+        tempKernelPath.string(),
+        hasRamdisk ? tempRamdiskPath.string() : "",
+        options
     );
+    m_activeGraphicsMode = params.graphicsMode;
+    m_activeCpuCores = std::stoi(params.smp.empty() ? "1" : params.smp);
+
+    // Protect master images with per-session ephemeral QCOW2 overlays
+    m_ephemeralOverlayPath.clear();
+    auto tsMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    std::filesystem::path sessionOv = tempDir / ("session_overlay_" + std::to_string(tsMs) + ".qcow2");
+    if (!params.diskImagePath.empty() && std::filesystem::exists(params.diskImagePath)) {
+        std::error_code ec;
+        std::filesystem::copy_file(params.diskImagePath, sessionOv, std::filesystem::copy_options::overwrite_existing, ec);
+        if (!ec) {
+            std::filesystem::permissions(sessionOv,
+                std::filesystem::perms::owner_write | std::filesystem::perms::group_write | std::filesystem::perms::others_write,
+                std::filesystem::perm_options::add, ec);
+            m_ephemeralOverlayPath = sessionOv;
+            params.diskImagePath = sessionOv.string();
+            LOG_QEMU_INFO("VmManager: Cloned ephemeral snapshot overlay: {}", params.diskImagePath);
+        } else {
+            LOG_QEMU_ERROR("VmManager: Failed to clone snapshot overlay ({}): aborting to protect baseline.", ec.message());
+            BootAssetLoader::cleanTempAssets(tempDir);
+            return false;
+        }
+    } else if (!params.baseDiskPath.empty() && std::filesystem::exists(params.baseDiskPath)) {
+        std::string qemuImg = findQemuImgPath(qemuPath);
+        if (!qemuImg.empty()) {
+            QProcess qimgProc;
+            qimgProc.start(QString::fromStdString(qemuImg),
+                {"create", "-f", "qcow2", "-b", QString::fromStdString(params.baseDiskPath),
+                 "-F", "raw", QString::fromStdString(sessionOv.string())});
+            if (qimgProc.waitForFinished(10000) && qimgProc.exitCode() == 0 && std::filesystem::exists(sessionOv)) {
+                m_ephemeralOverlayPath = sessionOv;
+                params.diskImagePath = sessionOv.string();
+                LOG_QEMU_INFO("VmManager: Created cold-boot ephemeral overlay backed by {}: {}",
+                    params.baseDiskPath, params.diskImagePath);
+            } else {
+                LOG_QEMU_ERROR("VmManager: qemu-img failed to create ephemeral cold-boot overlay.");
+                BootAssetLoader::cleanTempAssets(tempDir);
+                return false;
+            }
+        }
+    }
 
     // Build original command line arguments before console args replacement
     QStringList originalArgs = QemuArguments::build(params);
@@ -163,10 +238,20 @@ bool VmManager::startVm(const std::string& romName, const std::filesystem::path&
     m_activeRomName = romName;
     m_activeRomDir = romDir;
 
-    // 5. Configure GDB stub for SMC interception (if symbols are available)
+    // 5. Configure GDB stub for SMC interception or live DRM scanout discovery
     // The interceptor requires the QCOM SCM function to be in the resolver.
+    const bool isDrmMode = (m_activeGraphicsMode == "swiftshader" || m_activeGraphicsMode == "adreno");
+    const bool useStaticAdrenoScatter =
+        (m_activeGraphicsMode == "adreno" && m_activeCpuCores == 1 && !options.coldBoot &&
+         std::filesystem::exists("scratch/stage1_scatterlist_result.json"));
     bool interceptEnabled = false;
-    {
+    if (isDrmMode) {
+        // CustomAndroidQEMU provides native [QE-SCM]; keep GDB :1294 free for DrmScanoutTracker.
+        if (!useStaticAdrenoScatter) {
+            m_launcher->enableGdbStub(1294);
+            LOG_QEMU_INFO("VmManager: Enabled GDB stub on :1294 for one-shot DRM plane discovery");
+        }
+    } else {
         const kernel_analysis::SymbolResolver& resolver =
             m_pipelineManager->getResolver();
         uint64_t scmFuncAddr = resolver.findSymbolAddress("qcom_scm_set_warm_boot_addr");
@@ -193,6 +278,9 @@ bool VmManager::startVm(const std::string& romName, const std::filesystem::path&
             interceptEnabled = true;
             LOG_QEMU_INFO("VmManager: SMC interception enabled — "
                 "qcom_scm_set_warm_boot_addr resolved at 0x{:016x}", scmFuncAddr);
+        } else if (isDrmMode && !useStaticAdrenoScatter) {
+            m_launcher->enableGdbStub(1294);
+            LOG_QEMU_INFO("VmManager: Enabled GDB stub on :1294 for one-shot DRM plane discovery");
         } else {
             LOG_QEMU_WARN("VmManager: qcom_scm_set_warm_boot_addr not found in System.map. "
                 "Running without SMC interception.");
@@ -217,6 +305,11 @@ bool VmManager::startVm(const std::string& romName, const std::filesystem::path&
 
     // 7. Connect VNC frame receiver to QEMU display scanout (127.0.0.1:5900)
     m_vncReceiver->connectToServer("127.0.0.1", 5900);
+
+    // 7b. For DRM modes (SwiftShader / Adreno), stream live DRM scanout frames via QMP
+    if (isDrmMode) {
+        startDrmWorker(interceptEnabled ? 1238 : 1294, useStaticAdrenoScatter);
+    }
 
     // 8. Start SMC interceptor thread (connects to QEMU's GDB stub if required)
     if (interceptEnabled && m_smcInterceptor) {
@@ -278,6 +371,8 @@ bool VmManager::startVm(const std::string& romName, const std::filesystem::path&
 }
 
 void VmManager::stopVm() {
+    stopDrmWorker();
+    m_pointerDown = false;
     if (m_inputRetryTimer) {
         m_inputRetryTimer->stop();
         // Do NOT delete — owned by QObject parent, will be cleaned up safely
@@ -306,15 +401,33 @@ void VmManager::sendPointerEvent(int x, int y, uint8_t buttonMask) {
     if (m_vncReceiver) {
         m_vncReceiver->sendPointerEvent(x, y, buttonMask);
     }
+
+    const bool pressed = (buttonMask != 0);
+    if (m_inputSocket && m_inputSocket->state() == QAbstractSocket::ConnectedState) {
+        auto pktBytes = emulator::runtime::GuestInputTranslator::EncodeTouchPacket(x, y, pressed);
+        QByteArray pkt(reinterpret_cast<const char*>(pktBytes.data()), static_cast<int>(pktBytes.size()));
+        m_inputSocket->write(pkt);
+        m_inputSocket->flush();
+    }
+
     if (m_launcher) {
-        QByteArray pkt;
-        pkt.append('T');
-        pkt.append(static_cast<char>((x >> 8) & 0xff));
-        pkt.append(static_cast<char>(x & 0xff));
-        pkt.append(static_cast<char>((y >> 8) & 0xff));
-        pkt.append(static_cast<char>(y & 0xff));
-        pkt.append(buttonMask ? 1 : 0);
-        m_launcher->writeData(pkt);
+        const bool isDrmMode = (m_activeGraphicsMode == "swiftshader" || m_activeGraphicsMode == "adreno");
+        if (isDrmMode) {
+            if (pressed && !m_pointerDown) {
+                m_pointerDown = true;
+                m_pointerDownX = x;
+                m_pointerDownY = y;
+            } else if (!pressed && m_pointerDown) {
+                m_pointerDown = false;
+                std::string shellCmd = emulator::runtime::GuestInputTranslator::FormatAndroidTapOrSwipe(
+                    m_pointerDownX, m_pointerDownY, x, y);
+                m_launcher->writeData(QByteArray::fromStdString(shellCmd));
+            }
+        } else {
+            auto pktBytes = emulator::runtime::GuestInputTranslator::EncodeTouchPacket(x, y, pressed);
+            QByteArray pkt(reinterpret_cast<const char*>(pktBytes.data()), static_cast<int>(pktBytes.size()));
+            m_launcher->writeData(pkt);
+        }
     }
 }
 
@@ -363,13 +476,21 @@ void VmManager::sendHardwareKey(HardwareKey key, bool pressed) {
             sentViaTcp = true;
         }
 
-        // Fallback path: also write to QEMU stdin (harmless even if input_bridge
-        // doesn't read from the serial; won't cause issues).
+        // Fallback path: write shell keyevent on serial console in DRM modes, or input_bridge char in RAMFB mode.
         if (m_launcher) {
             if (pressed) {
-                if (key == HardwareKey::VolumeUp)   m_launcher->writeData("U\n");
-                else if (key == HardwareKey::VolumeDown) m_launcher->writeData("D\n");
-                else if (key == HardwareKey::Power)  m_launcher->writeData("P\n");
+                const bool isDrmMode = (m_activeGraphicsMode == "swiftshader" || m_activeGraphicsMode == "adreno");
+                if (isDrmMode) {
+                    int androidKc = emulator::runtime::GuestInputTranslator::MapLinuxKeyToAndroidKeyCode(
+                        static_cast<uint16_t>(linuxCode));
+                    if (androidKc >= 0) {
+                        m_launcher->writeData(QString("input keyevent %1\n").arg(androidKc).toUtf8());
+                    }
+                } else {
+                    if (key == HardwareKey::VolumeUp)        m_launcher->writeData("U\n");
+                    else if (key == HardwareKey::VolumeDown) m_launcher->writeData("D\n");
+                    else if (key == HardwareKey::Power)      m_launcher->writeData("P\n");
+                }
             }
         }
 
@@ -404,6 +525,8 @@ void VmManager::onLogLineRead(const QString& line) {
 
 void VmManager::onLauncherStateChanged(bool running) {
     if (!running) {
+        stopDrmWorker();
+        m_pointerDown = false;
         LOG_QEMU_INFO("VmManager: VM execution finished. Releasing active session locks...");
         
         // Export boot session statistics logs
@@ -455,7 +578,12 @@ void VmManager::onLauncherStateChanged(bool running) {
         // End Behavior Exploration Tool (BET) session
         bet::BetSystem::instance().endSession(outcome);
 
-        // Clean up temporary boot files
+        // Clean up temporary boot files & ephemeral overlay
+        if (!m_ephemeralOverlayPath.empty()) {
+            std::error_code ec;
+            std::filesystem::remove(m_ephemeralOverlayPath, ec);
+            m_ephemeralOverlayPath.clear();
+        }
         if (!m_activeRomDir.empty()) {
             std::filesystem::path tempDir = m_activeRomDir / "_tmp_boot";
             BootAssetLoader::cleanTempAssets(tempDir);
@@ -469,4 +597,101 @@ void VmManager::onLauncherStateChanged(bool running) {
 
 void VmManager::onLauncherFinished(int exitCode) {
     emit vmFinished(exitCode);
+}
+
+void VmManager::onDrmFrameCaptured(int width, int height, const QByteArray& rgbaPixels) {
+    if (rgbaPixels.isEmpty()) return;
+    emit frameReady(width, height, width * 4, reinterpret_cast<const uint8_t*>(rgbaPixels.constData()));
+}
+
+void VmManager::startDrmWorker(quint16 gdbPort, bool useStaticAdrenoScatter) {
+    stopDrmWorker();
+    m_drmStop.store(false);
+
+    m_drmThread = std::thread([this, gdbPort, useStaticAdrenoScatter]() {
+        auto qmp = std::make_shared<emulator::runtime::QmpSession>();
+        for (int i = 0; i < 120 && !m_drmStop.load(); ++i) {
+            if (qmp->Connect("127.0.0.1", 4444, 500)) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        }
+        if (m_drmStop.load() || !qmp->IsConnected()) {
+            LOG_QEMU_WARN("VmManager: QMP session did not connect on :4444 for DRM scanout.");
+            return;
+        }
+
+        emulator::runtime::AndroidDrmPixelSource drmSrc(
+            emulator::runtime::AndroidDrmPixelSource::SourceMode::LIVE_QMP_MEMORY, "", 30.0);
+        drmSrc.SetOutputPixelFormat(emulator::runtime::PixelFormat::RGBA8888);
+        drmSrc.SetQmpSession(qmp, 0x128200000ULL);
+        drmSrc.SetLiveSnapshotPath("scratch/vm_manager_drm_scanout.bin");
+
+        auto tracker = std::make_shared<emulator::runtime::DrmScanoutTracker>("scratch");
+        if (useStaticAdrenoScatter && drmSrc.LoadScatterlistJson("scratch/stage1_scatterlist_result.json")) {
+            LOG_QEMU_INFO("VmManager: Loaded static Adreno scatterlist for fast-resume DRM scanout.");
+        } else {
+            drmSrc.SetScanoutTracker(tracker);
+            LOG_QEMU_INFO("VmManager: Discovering active DRM scanout plane via GDB :{}...", gdbPort);
+            const bool discovered = tracker->DiscoverWithGdb("127.0.0.1", gdbPort, *qmp, drmSrc, 900);
+            if (discovered) {
+                LOG_QEMU_INFO("VmManager: Active DRM scanout plane discovered successfully.");
+            } else {
+                LOG_QEMU_WARN("VmManager: DRM scanout discovery timed out on GDB :{}.", gdbPort);
+            }
+        }
+
+        if (!drmSrc.Initialize()) {
+            return;
+        }
+
+        std::string lastNonZeroSha;
+        bool vncHandedOff = false;
+        emulator::runtime::PixelFrame frame;
+        while (!m_drmStop.load()) {
+            if (drmSrc.AcquireFrame(frame, std::chrono::milliseconds(50)) &&
+                frame.is_valid && !frame.data.empty()) {
+                bool hasNonZero = false;
+                const size_t step = std::max<size_t>(1, frame.data.size() / 4096);
+                for (size_t i = 0; i < frame.data.size(); i += step) {
+                    if (frame.data[i] != 0) {
+                        hasNonZero = true;
+                        break;
+                    }
+                }
+                if (hasNonZero && frame.sha256 != lastNonZeroSha) {
+                    lastNonZeroSha = frame.sha256;
+                    if (!vncHandedOff) {
+                        vncHandedOff = true;
+                        QMetaObject::invokeMethod(
+                            this,
+                            [this]() {
+                                if (m_vncReceiver) {
+                                    m_vncReceiver->disconnectFromServer();
+                                }
+                            },
+                            Qt::QueuedConnection);
+                    }
+                    QByteArray payload(reinterpret_cast<const char*>(frame.data.data()),
+                                       static_cast<int>(frame.data.size()));
+                    QMetaObject::invokeMethod(
+                        this,
+                        "onDrmFrameCaptured",
+                        Qt::QueuedConnection,
+                        Q_ARG(int, static_cast<int>(frame.width)),
+                        Q_ARG(int, static_cast<int>(frame.height)),
+                        Q_ARG(QByteArray, payload));
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        }
+        drmSrc.Shutdown();
+    });
+}
+
+void VmManager::stopDrmWorker() {
+    m_drmStop.store(true);
+    if (m_drmThread.joinable()) {
+        m_drmThread.join();
+    }
 }

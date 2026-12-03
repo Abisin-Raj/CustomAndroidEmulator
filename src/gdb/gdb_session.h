@@ -18,9 +18,9 @@ public:
     void Disconnect();
     bool IsConnected() const;
 
-    bool AddBreakpoint(const std::string& name, uint64_t address, const std::string& desc = "");
-    bool RemoveBreakpoint(const std::string& name);
-    bool RemoveBreakpointByAddress(uint64_t address);
+    bool AddBreakpoint(const std::string& name, uint64_t address, const std::string& desc = "", bool software = false);
+    bool RemoveBreakpoint(const std::string& name, bool software = false);
+    bool RemoveBreakpointByAddress(uint64_t address, bool software = false);
 
     RegisterSnapshot ReadRegisters();
     std::vector<uint8_t> ReadMemory(uint64_t address, size_t length);
@@ -31,7 +31,7 @@ public:
     bool ContinueAsync();
     bool Interrupt();
     StopReply Step();
-    StopReply StepPastBreakpoint(uint64_t address);
+    StopReply StepPastBreakpoint(uint64_t address, bool software = false);
 
     BreakpointManager& GetBreakpointManager();
 

@@ -5,7 +5,9 @@
 #include "src/runtime/android_drm_pixel_source.h"
 #include "src/runtime/clipboard_bridge.h"
 #include "src/runtime/display_pipeline.h"
+#include "src/runtime/drm_scanout_tracker.h"
 #include "src/runtime/framebuffer_surface.h"
+#include "src/runtime/guest_input_bridge.h"
 #include "src/runtime/keyboard_translator.h"
 #include "src/runtime/mouse_input_translator.h"
 #include "src/runtime/pixel_source.h"
@@ -47,6 +49,12 @@ constexpr size_t FB_BUFFER_SIZE = FB_WIDTH * FB_HEIGHT * 4;
 struct EmulatorArgs {
   std::string source_type =
       "bootanim"; // "bootanim", "test", "ramfb", "drm_ubwc", "ubwc_synth", "pm4_pipeline", "live_qmp"
+  bool source_explicit = false;
+  std::string gpu_mode = "adreno"; // "swiftshader", "adreno", "ramfb"
+  bool gpu_explicit = false;
+  int cores = 0;
+  bool mttcg = true;
+  bool cold_boot = false;
   std::string raw_buffer = "scratch/raw_framebuffer_ubwc.bin";
   std::string scatterlist_path;
   bool scatterlist_explicit = false;
@@ -54,6 +62,8 @@ struct EmulatorArgs {
   uint16_t gdb_port = 1294;
   std::string qmp_host = "127.0.0.1";
   uint16_t qmp_port = 4444;
+  uint16_t serial_port = 4445;
+  bool auto_discover = true;
   uint64_t gpa = 0x128200000ULL;
   bool gpa_explicit = false;
   bool launch_qemu = true;
@@ -63,8 +73,19 @@ struct EmulatorArgs {
   std::string initrd;
   std::string dtb;
   std::string drive;
+  std::string base_disk = "C:\\qemu_work\\emmc.img";
   std::string bootanim_dir = "C:/qemu_work/bootanim_frames";
 };
+
+static std::string FirstExisting(const std::vector<std::string> &candidates,
+                                 const std::string &fallback = "") {
+  for (const auto &p : candidates) {
+    if (!p.empty() && std::filesystem::exists(p)) {
+      return p;
+    }
+  }
+  return fallback;
+}
 
 static EmulatorArgs ParseArgs(int argc, char *argv[]) {
   EmulatorArgs args;
@@ -72,6 +93,18 @@ static EmulatorArgs ParseArgs(int argc, char *argv[]) {
     std::string arg = argv[i];
     if (arg.rfind("--source=", 0) == 0) {
       args.source_type = arg.substr(9);
+      args.source_explicit = true;
+    } else if (arg.rfind("--gpu=", 0) == 0) {
+      args.gpu_mode = arg.substr(6);
+      args.gpu_explicit = true;
+    } else if (arg.rfind("--cores=", 0) == 0) {
+      args.cores = std::max(1, std::stoi(arg.substr(8)));
+    } else if (arg == "--mttcg") {
+      args.mttcg = true;
+    } else if (arg == "--no-mttcg") {
+      args.mttcg = false;
+    } else if (arg == "--cold-boot") {
+      args.cold_boot = true;
     } else if (arg.rfind("--raw-buffer=", 0) == 0) {
       args.raw_buffer = arg.substr(13);
     } else if (arg.rfind("--scatterlist=", 0) == 0) {
@@ -89,6 +122,10 @@ static EmulatorArgs ParseArgs(int argc, char *argv[]) {
       args.qmp_port = static_cast<uint16_t>(std::stoi(arg.substr(11)));
     } else if (arg.rfind("--qmp-host=", 0) == 0) {
       args.qmp_host = arg.substr(11);
+    } else if (arg.rfind("--serial-port=", 0) == 0) {
+      args.serial_port = static_cast<uint16_t>(std::stoi(arg.substr(14)));
+    } else if (arg == "--no-auto-discover") {
+      args.auto_discover = false;
     } else if (arg.rfind("--gpa=", 0) == 0) {
       args.gpa = std::stoull(arg.substr(6), nullptr, 0);
       args.gpa_explicit = true;
@@ -107,6 +144,10 @@ static EmulatorArgs ParseArgs(int argc, char *argv[]) {
     } else if (arg == "--help" || arg == "-h") {
       std::cout
           << "Usage: emulator [options]\n"
+          << "  --gpu=<swiftshader|adreno|ramfb> Select graphics backend\n"
+          << "  --cores=<1|2|4|8>               Virtual CPU core count (default: 4 for swiftshader, 1 otherwise)\n"
+          << "  --mttcg / --no-mttcg            Enable/disable Multi-Threaded TCG when cores > 1\n"
+          << "  --cold-boot                     Boot fresh ephemeral overlay without -loadvm\n"
           << "  --source=<bootanim|test|ramfb|drm_ubwc|ubwc_synth|pm4_pipeline|live_qmp>  Select "
              "pixel source (default: bootanim)\n"
           << "  --no-qemu                       Do not launch QEMU child "
@@ -116,8 +157,11 @@ static EmulatorArgs ParseArgs(int argc, char *argv[]) {
           << "  --gdb-host=<ip>                 QEMU GDB host (default: "
              "127.0.0.1)\n"
           << "  --gdb-port=<port>               QEMU GDB port (default: 1294)\n"
-          << "  --qmp-host=<ip>                 QEMU QMP host (default: 127.0.0.1)\n"
+          << "  --qmp-host=<ip>                 QEMU QMP host (default: "
+             "127.0.0.1)\n"
           << "  --qmp-port=<port>               QEMU QMP port (default: 4444)\n"
+          << "  --serial-port=<port>            QEMU serial TCP port (default: 4445, 0 = log file only)\n"
+          << "  --no-auto-discover              Disable automatic GDB DRM plane discovery\n"
           << "  --gpa=<address>                 Target scanout physical address (default: 0x128200000)\n"
           << "  --scatterlist=<path|none>       JSON scatter-gather layout for live scanout\n"
           << "  --snapshot=<name>               QEMU snapshot to load\n"
@@ -131,32 +175,103 @@ static EmulatorArgs ParseArgs(int argc, char *argv[]) {
     }
   }
 
+  if (args.gpu_explicit) {
+    if (args.gpu_mode == "swiftshader") {
+      if (!args.source_explicit) args.source_type = "live_qmp";
+      if (args.cores == 0) args.cores = 4;
+    } else if (args.gpu_mode == "adreno") {
+      if (!args.source_explicit) args.source_type = "live_gpu";
+      if (args.cores == 0) args.cores = 1;
+    } else if (args.gpu_mode == "ramfb") {
+      if (!args.source_explicit) args.source_type = "ramfb";
+      if (args.cores == 0) args.cores = 1;
+    }
+  } else {
+    if (args.cores == 0) args.cores = 1;
+    if (args.source_type == "bootanim" || args.source_type == "ramfb") {
+      args.gpu_mode = "ramfb";
+    }
+  }
+
   const bool is_drm_mode =
-      (args.source_type == "live_qmp" || args.source_type == "qmp" ||
+      (args.gpu_mode == "swiftshader" || args.gpu_mode == "adreno" ||
+       args.source_type == "live_qmp" || args.source_type == "qmp" ||
+       args.source_type == "live_gpu" || args.source_type == "gpu" ||
        args.source_type == "drm_ubwc" || args.source_type == "pm4_pipeline");
 
-  if (args.snapshot.empty()) {
-    args.snapshot = is_drm_mode ? "cp02_sf_stable" : "cp02_rtr_token";
+  if (args.snapshot.empty() && !args.cold_boot) {
+    if (args.gpu_mode == "swiftshader") {
+      std::string ss_ov = "C:\\qemu_work\\emmc_overlay_swiftshader_" + std::to_string(args.cores) + "core.qcow2";
+      if (std::filesystem::exists(ss_ov)) {
+        args.snapshot = "cp_swiftshader_ready";
+      } else {
+        args.cold_boot = true;
+      }
+    } else if (is_drm_mode && args.cores == 1) {
+      args.snapshot = "cp02_sf_stable";
+    } else if (args.cores == 1) {
+      args.snapshot = "cp02_rtr_token";
+    } else {
+      args.cold_boot = true;
+    }
   }
+
   if (args.kernel.empty()) {
-    args.kernel = is_drm_mode ? "C:\\qemu_work\\kernel_kgsl_d8_8.img"
-                              : "C:\\qemu_work\\kernel.img";
+    args.kernel = is_drm_mode
+                      ? FirstExisting({"C:\\qemu_work\\kernel_kgsl_d8_8.img", "C:\\qemu_work\\kernel.img"})
+                      : "C:\\qemu_work\\kernel.img";
   }
   if (args.initrd.empty()) {
-    args.initrd = is_drm_mode
-                      ? "C:\\qemu_work\\boot_ramdisk_dri.gz"
-                      : "C:\\Users\\ABISIN RAJ\\Desktop\\Projects\\CustomAndroidEmulator\\boot_ramdisk.gz";
+    if (args.gpu_mode == "swiftshader") {
+      args.initrd = FirstExisting({
+          "C:\\qemu_work\\boot_ramdisk_swiftshader.gz",
+          "C:\\qemu_work\\boot_ramdisk_dri.gz",
+          "C:\\Users\\ABISIN RAJ\\Desktop\\Projects\\CustomAndroidEmulator\\boot_ramdisk.gz"});
+    } else if (is_drm_mode) {
+      args.initrd = FirstExisting({
+          "C:\\qemu_work\\boot_ramdisk_dri.gz",
+          "C:\\Users\\ABISIN RAJ\\Desktop\\Projects\\CustomAndroidEmulator\\boot_ramdisk.gz"});
+    } else {
+      args.initrd = "C:\\Users\\ABISIN RAJ\\Desktop\\Projects\\CustomAndroidEmulator\\boot_ramdisk.gz";
+    }
   }
   if (args.dtb.empty()) {
-    args.dtb = is_drm_mode ? "C:\\qemu_work\\virt_hw442.dtb"
-                           : "C:\\qemu_work\\virt_spmi_compact_ion.dtb";
+    if (is_drm_mode) {
+      std::vector<std::string> dtbs;
+      if (args.cores >= 8) {
+        dtbs.push_back("C:\\qemu_work\\virt_hw442_8core.dtb");
+        dtbs.push_back("C:\\qemu_work\\virt_hw442_4core.dtb");
+      } else if (args.cores >= 4) {
+        dtbs.push_back("C:\\qemu_work\\virt_hw442_4core.dtb");
+      }
+      dtbs.push_back("C:\\qemu_work\\virt_hw442.dtb");
+      args.dtb = FirstExisting(dtbs);
+    } else {
+      std::vector<std::string> dtbs;
+      if (args.cores >= 8) {
+        dtbs.push_back("C:\\qemu_work\\virt_spmi_compact_ion_8core.dtb");
+        dtbs.push_back("C:\\qemu_work\\virt_spmi_compact_ion_4core.dtb");
+      } else if (args.cores >= 4) {
+        dtbs.push_back("C:\\qemu_work\\virt_spmi_compact_ion_4core.dtb");
+      }
+      dtbs.push_back("C:\\qemu_work\\virt_spmi_compact_ion.dtb");
+      args.dtb = FirstExisting(dtbs);
+    }
   }
   if (args.drive.empty()) {
-    args.drive = is_drm_mode ? "C:\\qemu_work\\emmc_overlay_d8_9_baseline.qcow2"
-                             : "C:\\qemu_work\\emmc_overlay.qcow2";
+    if (args.gpu_mode == "swiftshader" && !args.cold_boot) {
+      std::string ss_ov = "C:\\qemu_work\\emmc_overlay_swiftshader_" + std::to_string(args.cores) + "core.qcow2";
+      if (std::filesystem::exists(ss_ov)) {
+        args.drive = ss_ov;
+      }
+    } else if (!args.cold_boot && args.cores == 1) {
+      args.drive = is_drm_mode ? "C:\\qemu_work\\emmc_overlay_d8_9_baseline.qcow2"
+                               : "C:\\qemu_work\\emmc_overlay.qcow2";
+    }
   }
   if (!args.scatterlist_explicit && !args.gpa_explicit &&
       (args.source_type == "live_qmp" || args.source_type == "qmp") &&
+      args.gpu_mode != "swiftshader" &&
       std::filesystem::exists("scratch/stage1_scatterlist_result.json")) {
     args.scatterlist_path = "scratch/stage1_scatterlist_result.json";
   }
@@ -174,6 +289,9 @@ int main(int argc, char *argv[]) {
   std::cout << "MODULAR DISPLAY ENGINE & PRESENTATION INTEGRATION (STEP 4)\n";
   std::cout << "==============================================================="
                "=================\n";
+  std::cout << "[*] GPU Mode:     " << args.gpu_mode
+            << " (Cores: " << args.cores
+            << (args.mttcg && args.cores > 1 ? ", MTTCG" : "") << ")\n";
   std::cout << "[*] Pixel Source: " << args.source_type << "\n";
   std::cout << "[*] Launch QEMU:  "
             << (args.launch_qemu ? "YES" : "NO (External / Standalone)")
@@ -194,7 +312,15 @@ int main(int argc, char *argv[]) {
   auto &tracker = BootMilestoneTracker::Instance();
   tracker.ResetSession();
 
-  // 3. Connect GDB Session (if requested / needed for RAMFB or live guest sync)
+  const bool is_live_qmp =
+      (args.source_type == "live_qmp" || args.source_type == "qmp" ||
+       args.source_type == "live_gpu" || args.source_type == "gpu");
+  const bool is_drm_mode =
+      (args.gpu_mode == "swiftshader" || args.gpu_mode == "adreno" ||
+       is_live_qmp || args.source_type == "drm_ubwc" ||
+       args.source_type == "pm4_pipeline");
+
+  // 3. Connect GDB Session (if requested / needed for RAMFB or initial -S resume)
   std::unique_ptr<GdbSession> gdb;
   if (args.launch_qemu || args.source_type == "ramfb" ||
       args.source_type == "bootanim") {
@@ -212,7 +338,7 @@ int main(int argc, char *argv[]) {
 #endif
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
 
-    if (args.ephemeral_overlay && std::filesystem::exists(args.drive)) {
+    if (args.ephemeral_overlay && !args.drive.empty() && std::filesystem::exists(args.drive)) {
       std::error_code ec;
       std::filesystem::create_directories("scratch", ec);
       auto ts_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -242,32 +368,71 @@ int main(int argc, char *argv[]) {
         std::cerr << "[!] Failed to clone ephemeral overlay (" << ec.message()
                   << "); falling back to " << args.drive << "\n";
       }
+    } else if (args.drive.empty() && std::filesystem::exists(args.base_disk)) {
+      std::error_code ec;
+      std::filesystem::create_directories("scratch", ec);
+      auto ts_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::steady_clock::now().time_since_epoch())
+                       .count();
+      std::filesystem::path eph = std::filesystem::absolute(
+          std::filesystem::path("scratch") /
+          ("session_coldboot_" + std::to_string(ts_ms) + ".qcow2"));
+      std::string qimg_cmd =
+          "C:\\msys64\\mingw64\\bin\\qemu-img.exe create -f qcow2 -b \"" +
+          args.base_disk + "\" -F raw \"" + eph.string() + "\" >nul 2>&1";
+      if (system(qimg_cmd.c_str()) == 0 && std::filesystem::exists(eph)) {
+        ephemeral_drive_path = eph.string();
+        active_drive = ephemeral_drive_path;
+        std::cout << "[*] Created cold-boot ephemeral QCOW2 overlay: "
+                  << active_drive << "\n";
+      }
     }
 
-    // Launch QEMU with RAMFB display, eMMC overlay, checkpoint restore, QMP,
+    // Launch QEMU with RAMFB display, eMMC overlay, optional checkpoint restore, QMP,
     // and GDB server
+    std::string accel_arg = (args.mttcg && args.cores > 1) ? "-accel tcg,thread=multi " : "";
+    std::string loadvm_arg = (!args.cold_boot && !args.snapshot.empty())
+                                 ? ("-loadvm " + args.snapshot + " ")
+                                 : "";
+    std::string append_arg = is_drm_mode
+        ? "rdinit=/init nokaslr norandmaps "
+          "androidboot.bootdevice=7c4000.sdhci console=ttyAMA0,115200 "
+          "earlycon=pl011,0x09000000 printk.devkmsg=on "
+          "androidboot.mode=normal androidboot.bootmode=normal "
+          "androidboot.force_normal_boot=1 "
+          "androidboot.debug_level=0x4f4c androidboot.selinux=permissive "
+          "enforcing=0 androidboot.crypto_state=unencrypted "
+          "androidboot.hardware=qcom androidboot.hardware.platform=sm6150 "
+          "ro.crypto.state=unencrypted"
+        : "init=/init nokaslr norandmaps "
+          "androidboot.bootdevice=7c4000.sdhci console=ttyAMA0,115200 "
+          "printk.devkmsg=on androidboot.debug_level=0x4f4c "
+          "androidboot.selinux=permissive enforcing=0 "
+          "androidboot.crypto_state=unencrypted androidboot.hardware=qcom "
+          "androidboot.hardware.platform=sm6150 ro.crypto.state=unencrypted";
+    std::string kgsl_arg = is_drm_mode
+        ? "-global qcom-kgsl.retire=true -global qcom-kgsl.retire-rptr=true -global qcom-kgsl.retire-irq=true "
+        : "";
+    std::string serial_arg = (args.serial_port > 0)
+        ? ("-serial \"tcp:127.0.0.1:" + std::to_string(args.serial_port) + ",server,nowait\" ")
+        : "-serial \"file:C:\\qemu_work\\sf_console.log\" ";
     std::string qemu_cmd =
         "start /B \"\" \"C:\\Users\\ABISIN "
         "RAJ\\Desktop\\Projects\\CustomAndroidQEMU\\build\\qemu-system-aarch64."
         "exe\" "
         "-L \"C:\\Users\\ABISIN "
         "RAJ\\Desktop\\Projects\\CustomAndroidQEMU\\pc-bios\" "
-        "-M virt,gic-version=3 -cpu cortex-a55 -smp 1 -m 4096 "
+        "-M virt,gic-version=3 " + accel_arg +
+        "-cpu cortex-a55 -smp " + std::to_string(args.cores) + " -m 4096 "
         "-device ramfb -display none "
         "-kernel \"" + args.kernel + "\" "
         "-initrd \"" + args.initrd + "\" "
         "-dtb \"" + args.dtb + "\" "
         "-drive \"file=" + active_drive + ",if=sd,format=qcow2,id=emmc0\" "
-        "-append \"init=/init nokaslr norandmaps "
-        "androidboot.bootdevice=7c4000.sdhci console=ttyAMA0,115200 "
-        "printk.devkmsg=on androidboot.debug_level=0x4f4c "
-        "androidboot.selinux=permissive enforcing=0 "
-        "androidboot.crypto_state=unencrypted androidboot.hardware=qcom "
-        "androidboot.hardware.platform=sm6150 ro.crypto.state=unencrypted\" "
-        "-loadvm " +
-        args.snapshot +
-        " "
-        "-serial \"file:C:\\qemu_work\\sf_console.log\" "
+        "-append \"" + append_arg + "\" " +
+        loadvm_arg +
+        kgsl_arg +
+        serial_arg +
         "-qmp tcp::" +
         std::to_string(args.qmp_port) + ",server,nowait "
         "-gdb tcp::" +
@@ -277,7 +442,7 @@ int main(int argc, char *argv[]) {
                "Launching QEMU process: " + qemu_cmd);
     system(qemu_cmd.c_str());
 
-    // Connect GDB Session with Retry Loop
+    // Connect GDB Session with Retry Loop to release -S pause
     bool gdb_connected = false;
     for (int retry = 0; retry < 15; ++retry) {
       std::this_thread::sleep_for(std::chrono::milliseconds(300));
@@ -291,11 +456,15 @@ int main(int argc, char *argv[]) {
     if (!gdb_connected) {
       std::cerr << "[-] Failed to connect to QEMU GDB stub\n";
     } else {
-      // Resume guest execution so kernel and Android boot
       std::cout << "[*] Resuming Linux kernel execution...\n";
       gdb->ContinueAsync();
+      if (is_live_qmp) {
+        // Release single-client GDB port so DrmScanoutTracker can hook sde_crtc_atomic_begin
+        gdb->Disconnect();
+        gdb.reset();
+      }
     }
-  } else if (gdb) {
+  } else if (gdb && !is_live_qmp) {
     // Try connecting to existing QEMU if available
     if (gdb->Connect(args.gdb_host, args.gdb_port)) {
       std::cout << "[+] Connected to running QEMU GDB stub at " << args.gdb_host
@@ -322,9 +491,19 @@ int main(int argc, char *argv[]) {
   tracker.MarkAchieved(BootMilestone::FIRST_FRAME_SCANOUT,
                        "1080x1920 modular pixel source active");
 
-  // 4. Instantiate Selected IPixelSource
+  // 4. Instantiate Selected IPixelSource + Optional Live DRM Tracker & Serial Input
   std::unique_ptr<IPixelSource> pixel_source;
   std::string win_title = "Redmi Note 7 Pro (1080x1920 @ 60Hz - Android 13)";
+  auto live_qmp_session = std::make_shared<QmpSession>();
+  auto drm_tracker = std::make_shared<DrmScanoutTracker>("scratch");
+  std::atomic<bool> stop_bg_discovery{false};
+  std::thread discovery_thread;
+
+  TcpSerialConsoleClient serial_client;
+  if (args.serial_port > 0 && (args.launch_qemu || is_live_qmp)) {
+    serial_client.Start("127.0.0.1", args.serial_port, "C:\\qemu_work\\sf_console.log");
+  }
+  GuestInputTranslator guest_input_translator;
 
   if (args.source_type == "test") {
     pixel_source = std::make_unique<SyntheticPatternPixelSource>(
@@ -344,13 +523,57 @@ int main(int argc, char *argv[]) {
     win_title = "Redmi Note 7 Pro (1080x2340 @ 60Hz - Android 13 - Adreno 85-Bin PM4 Replay)";
     pixel_source = std::make_unique<AndroidDrmPixelSource>(
         AndroidDrmPixelSource::SourceMode::PM4_PIPELINE, args.raw_buffer, 60.0);
+  } else if (args.source_type == "live_gpu" || args.source_type == "gpu") {
+    win_title = "Redmi Note 7 Pro (1080x2340 @ 60Hz - Android 13 - Live Adreno A615 GPU)";
+    auto gpu_src = std::make_unique<AndroidDrmPixelSource>(
+        AndroidDrmPixelSource::SourceMode::LIVE_GPU_KGSL, args.raw_buffer, 60.0);
+    gpu_src->SetQmpSession(live_qmp_session, args.gpa);
+    discovery_thread = std::thread([&]() {
+      for (int i = 0; i < 120 && !stop_bg_discovery.load(); ++i) {
+        if (live_qmp_session->Connect(args.qmp_host, args.qmp_port, 500)) {
+          break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+      }
+    });
+    pixel_source = std::move(gpu_src);
   } else if (args.source_type == "live_qmp" || args.source_type == "qmp") {
-    win_title = "Redmi Note 7 Pro (1080x2340 @ 60Hz - Android 13 - Live QMP Scanout)";
+    win_title = (args.gpu_mode == "swiftshader")
+        ? ("Redmi Note 7 Pro (1080x2340 - Android 13 - SwiftShader " + std::to_string(args.cores) + "C)")
+        : "Redmi Note 7 Pro (1080x2340 @ 60Hz - Android 13 - Live QMP Scanout)";
     auto qmp_src = std::make_unique<AndroidDrmPixelSource>(
         AndroidDrmPixelSource::SourceMode::LIVE_QMP_MEMORY, args.raw_buffer, 60.0);
-    qmp_src->SetQmpEndpoint(args.qmp_host, args.qmp_port, args.gpa);
-    if (!args.scatterlist_path.empty() && args.scatterlist_path != "none") {
-      qmp_src->LoadScatterlistJson(args.scatterlist_path);
+    qmp_src->SetQmpSession(live_qmp_session, args.gpa);
+    bool have_static_scatter = false;
+    if (!args.scatterlist_path.empty() && args.scatterlist_path != "none" && args.scatterlist_path != "auto") {
+      have_static_scatter = qmp_src->LoadScatterlistJson(args.scatterlist_path);
+    }
+    AndroidDrmPixelSource* raw_qmp_ptr = qmp_src.get();
+    if (!have_static_scatter && args.auto_discover) {
+      qmp_src->SetScanoutTracker(drm_tracker);
+      discovery_thread = std::thread([&, raw_qmp_ptr]() {
+        for (int i = 0; i < 120 && !stop_bg_discovery.load(); ++i) {
+          if (live_qmp_session->Connect(args.qmp_host, args.qmp_port, 500)) {
+            break;
+          }
+          std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        }
+        if (stop_bg_discovery.load() || !live_qmp_session->IsConnected()) {
+          return;
+        }
+        std::cout << "[*] Running one-shot GDB+QMP DRM plane discovery on "
+                  << args.gdb_host << ":" << args.gdb_port << "...\n";
+        drm_tracker->DiscoverWithGdb(args.gdb_host, args.gdb_port, *live_qmp_session, *raw_qmp_ptr, 900);
+      });
+    } else {
+      discovery_thread = std::thread([&]() {
+        for (int i = 0; i < 60 && !stop_bg_discovery.load(); ++i) {
+          if (live_qmp_session->Connect(args.qmp_host, args.qmp_port, 500)) {
+            break;
+          }
+          std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        }
+      });
     }
     pixel_source = std::move(qmp_src);
   } else {
@@ -374,8 +597,8 @@ int main(int argc, char *argv[]) {
 
   // Setup Live Interactive Input Routing
   pipeline.SetInputCallback(
-      [&logger,
-       &tracker](const std::vector<emulator::input::InputEventRecord> &events) {
+      [&logger, &tracker, &guest_input_translator, &serial_client](
+          const std::vector<emulator::input::InputEventRecord> &events) {
         for (const auto &ev : events) {
           if (ev.type == 3 && ev.code == 53) { // EV_ABS ABS_MT_POSITION_X
             logger.Log(Subsystem::INPUT, LogLevel::DEBUG,
@@ -387,12 +610,18 @@ int main(int argc, char *argv[]) {
           } else if (ev.type == 1 && ev.code == 330 &&
                      ev.value == 1) { // BTN_TOUCH Down
             logger.Log(Subsystem::INPUT, LogLevel::INFO,
-                       "Touch Down injected into guest InputDispatcher");
+                       "Touch Down routed to guest input bridge");
             tracker.MarkAchieved(
                 BootMilestone::LAUNCHER_TOUCH_INTERACTION,
                 "Live user touch delivered to guest InputDispatcher");
           }
         }
+        guest_input_translator.ProcessEvents(
+            events,
+            [&serial_client](const std::string &cmd) {
+              serial_client.SendText(cmd);
+            },
+            nullptr);
       });
 
   // Setup Periodic Display Pacing Stats Logging
@@ -425,6 +654,11 @@ int main(int argc, char *argv[]) {
   // 7. Clean VM Shutdown on Close
   std::cout << "\n[*] Display window closed by user. Terminating emulator "
                "session...\n";
+  stop_bg_discovery.store(true);
+  if (discovery_thread.joinable()) {
+    discovery_thread.join();
+  }
+  serial_client.Stop();
   tracker.PrintProgress();
   LOG_PHASE_END("Phase 4.4: Modular Display Engine Presentation Integration");
   logger.EndSession(ExitReason::SUCCESS);

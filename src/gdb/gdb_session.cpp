@@ -164,13 +164,13 @@ std::string GdbSession::ReceivePacket(int timeout_ms) {
 }
 
 
-bool GdbSession::AddBreakpoint(const std::string& name, uint64_t address, const std::string& desc) {
+bool GdbSession::AddBreakpoint(const std::string& name, uint64_t address, const std::string& desc, bool software) {
     breakpoint_mgr_.Add(name, address, desc);
 
     if (connected_) {
-        // Z0 = Software BP, Z1 = Hardware BP
+        // Z0 = Software BP (all CPUs in TCG), Z1 = Hardware BP
         std::ostringstream ss;
-        ss << "Z1," << std::hex << address << ",4";
+        ss << (software ? "Z0," : "Z1,") << std::hex << address << ",4";
         SendRaw(RspDecoder::FormatPacket(ss.str()));
         std::string reply = ReceivePacket(1000);
         return reply == "OK";
@@ -178,14 +178,14 @@ bool GdbSession::AddBreakpoint(const std::string& name, uint64_t address, const 
     return true;
 }
 
-bool GdbSession::RemoveBreakpoint(const std::string& name) {
+bool GdbSession::RemoveBreakpoint(const std::string& name, bool software) {
     auto bp = breakpoint_mgr_.FindByName(name);
     if (bp.has_value()) {
         uint64_t addr = bp.value().address;
         breakpoint_mgr_.Remove(name);
         if (connected_) {
             std::ostringstream ss;
-            ss << "z1," << std::hex << addr << ",4";
+            ss << (software ? "z0," : "z1,") << std::hex << addr << ",4";
             SendRaw(RspDecoder::FormatPacket(ss.str()));
             ReceivePacket(1000);
         }
@@ -194,11 +194,11 @@ bool GdbSession::RemoveBreakpoint(const std::string& name) {
     return false;
 }
 
-bool GdbSession::RemoveBreakpointByAddress(uint64_t address) {
+bool GdbSession::RemoveBreakpointByAddress(uint64_t address, bool software) {
     breakpoint_mgr_.RemoveByAddress(address);
     if (connected_) {
         std::ostringstream ss;
-        ss << "z1," << std::hex << address << ",4";
+        ss << (software ? "z0," : "z1,") << std::hex << address << ",4";
         SendRaw(RspDecoder::FormatPacket(ss.str()));
         ReceivePacket(1000);
     }
@@ -265,10 +265,13 @@ StopReply GdbSession::ContinueUntilStop(int max_wait_seconds) {
     auto start = std::chrono::steady_clock::now();
     while (std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - start).count() < max_wait_seconds) {
         std::string packet = ReceivePacket(2000);
-        if (!packet.empty() && packet[0] == 'T') {
+        if (!packet.empty() && (packet[0] == 'T' || packet[0] == 'S')) {
             auto stop = RspDecoder::ParseStopReply(packet);
+            auto regs = ReadRegisters();
+            if (!stop.pc.has_value() && regs.pc != 0) {
+                stop.pc = regs.pc;
+            }
             if (stop.pc.has_value()) {
-                auto regs = ReadRegisters();
                 regs.pc = stop.pc.value();
                 if (stop.lr.has_value()) regs.lr = stop.lr.value();
                 if (stop.sp.has_value()) regs.sp = stop.sp.value();
@@ -309,17 +312,17 @@ StopReply GdbSession::Step() {
     return RspDecoder::ParseStopReply(packet);
 }
 
-StopReply GdbSession::StepPastBreakpoint(uint64_t address) {
+StopReply GdbSession::StepPastBreakpoint(uint64_t address, bool software) {
     // Temporarily remove BP, step 1 instruction, re-insert BP
     std::ostringstream ss_remove;
-    ss_remove << "z1," << std::hex << address << ",4";
+    ss_remove << (software ? "z0," : "z1,") << std::hex << address << ",4";
     SendRaw(RspDecoder::FormatPacket(ss_remove.str()));
     ReceivePacket(500);
 
     auto stop = Step();
 
     std::ostringstream ss_add;
-    ss_add << "Z1," << std::hex << address << ",4";
+    ss_add << (software ? "Z0," : "Z1,") << std::hex << address << ",4";
     SendRaw(RspDecoder::FormatPacket(ss_add.str()));
     ReceivePacket(500);
 
