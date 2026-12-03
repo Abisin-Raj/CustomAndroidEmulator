@@ -1,7 +1,11 @@
 #pragma once
 #include "core/hardware_keys.h"
+#include "virtual_machine/vm_configuration_builder.h"
 #include <QObject>
 #include <QElapsedTimer>
+#include <QByteArray>
+#include <atomic>
+#include <thread>
 #include <filesystem>
 #include <string>
 
@@ -25,6 +29,10 @@ public:
      * @brief Launches the QEMU virtual machine for the specified ROM name.
      */
     bool startVm(const std::string& romName, const std::filesystem::path& romDir);
+    bool startVm(const std::string& romName, const std::filesystem::path& romDir, const VmLaunchOptions& options);
+
+    std::string activeGraphicsMode() const { return m_activeGraphicsMode; }
+    int activeCpuCores() const { return m_activeCpuCores; }
 
     /**
      * @brief Terminates the running virtual machine and cleans up temporary assets.
@@ -63,8 +71,12 @@ private slots:
     void onLauncherStateChanged(bool running);
     void onLauncherFinished(int exitCode);
     void onLogLineRead(const QString& line);
+    void onDrmFrameCaptured(int width, int height, const QByteArray& rgbaPixels);
 
 private:
+    void startDrmWorker(quint16 gdbPort, bool useStaticAdrenoScatter);
+    void stopDrmWorker();
+
     QemuLauncher*       m_launcher       = nullptr;
     EventDispatcher*    m_dispatcher     = nullptr;
     BootPipelineManager* m_pipelineManager = nullptr;
@@ -76,7 +88,16 @@ private:
 
     std::filesystem::path m_activeRomDir;
     std::string m_activeRomName;
+    std::filesystem::path m_ephemeralOverlayPath;
+    std::string m_activeGraphicsMode = "swiftshader";
+    int m_activeCpuCores = 4;
     bool m_isRunning = false;
+
+    std::thread m_drmThread;
+    std::atomic<bool> m_drmStop{false};
+    bool m_pointerDown = false;
+    int m_pointerDownX = 0;
+    int m_pointerDownY = 0;
 
     QElapsedTimer m_timer;
     QString m_fullLogText;

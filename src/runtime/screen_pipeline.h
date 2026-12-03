@@ -1,9 +1,10 @@
 #pragma once
 
-#include <cstdint>
-#include <vector>
-#include <string>
 #include <array>
+#include <cstdint>
+#include <string>
+#include <vector>
+#include "adreno_gpu_renderer.h"
 #include "screen_stitching_engine.h"
 
 namespace adreno {
@@ -63,6 +64,20 @@ public:
     bool LoadVbo(const std::string& vbo_path);
     bool LoadVboFromMemory(const uint8_t* data, size_t size);
 
+    // General Adreno A6xx PM4 + IR3 GPU command-stream execution bindings
+    void SetGuestMemReader(adreno::gpu::GuestMemReadFn reader);
+    void MapMemory(uint64_t gpa, std::vector<uint8_t> data);
+    void ClearMappedMemory();
+    void SetCommandStream(uint64_t ib1_gpa, uint32_t size_dwords);
+    bool HasCustomCommandStream() const { return custom_ib1_gpa_ != 0 && custom_ib1_dwords_ > 0; }
+    adreno::gpu::AdrenoGpuRenderer& GpuRenderer() { return renderer_; }
+
+    // Execute an arbitrary PM4 IB1 submission directly to RGBA8888 / BGRA8888
+    adreno::gpu::GpuRenderStats ExecuteGpuFrameRgba(uint64_t ib1_gpa, uint32_t size_dwords,
+                                                    std::vector<uint8_t>& out_visible_rgba);
+    adreno::gpu::GpuRenderStats ExecuteGpuFrameBgra(uint64_t ib1_gpa, uint32_t size_dwords,
+                                                    std::vector<uint8_t>& out_visible_bgra);
+
     // Access parsed quad geometry
     const ScreenQuad& GetQuad() const { return quad_; }
 
@@ -84,10 +99,18 @@ public:
     static bool SavePNG(const std::string& path, uint32_t width, uint32_t height, const uint8_t* rgba_data);
 
 private:
+    void RecomputeQuadMetrics();
+    std::vector<uint32_t> BuildQuadPm4Stream(uint64_t vbo_pos_gpa, uint64_t vbo_uv_gpa,
+                                             uint64_t vs_gpa, uint64_t fs_gpa, uint64_t cbuf_gpa) const;
+    void PrepareDefaultGpuScene(adreno::gpu::AdrenoGpuRenderer& target, std::vector<uint32_t>& out_pm4) const;
+
     uint32_t screen_w_;
     uint32_t screen_h_;
     ScreenQuad quad_;
     std::vector<ScreenBin> hardware_bins_;
+    mutable adreno::gpu::AdrenoGpuRenderer renderer_;
+    uint64_t custom_ib1_gpa_{0};
+    uint32_t custom_ib1_dwords_{0};
 };
 
 } // namespace adreno

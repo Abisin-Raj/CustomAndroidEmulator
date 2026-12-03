@@ -27,6 +27,7 @@ target_link_libraries(virtual_machine PUBLIC
     kernel_runtime
     boot_pipeline
     behavior_exploration_tool
+    emulator_runtime
     Qt6::Core
     nlohmann_json::nlohmann_json
 )

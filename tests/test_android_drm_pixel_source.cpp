@@ -4,6 +4,7 @@
 #include "src/runtime/ubwc_decoder.h"
 #include "src/runtime/screen_stitching_engine.h"
 #include "src/runtime/screen_pipeline.h"
+#include "src/runtime/guest_input_bridge.h"
 #include <iostream>
 #include <vector>
 #include <cassert>
@@ -503,6 +504,173 @@ int main() {
     source->Shutdown();
     std::cout << "    IPixelSource::Shutdown(): OK\n";
     std::cout << "    [PASS] IPixelSource contract fully validated.\n";
+
+    // 5. Linear DRM Scanout Conversion & Padding Crop Verification
+    std::cout << "\n[5] Testing Linear DRM Scanout Conversion (AB24/AR24 + Pitch Crop + RGBA/BGRA)...\n";
+    {
+        const uint32_t visW = 16;
+        const uint32_t visH = 8;
+        const uint32_t pitch = 80; // 20 pixels stride (4 padding pixels per row)
+        std::vector<uint8_t> rawLin(static_cast<size_t>(pitch) * visH, 0xAA);
+        for (uint32_t y = 0; y < visH; ++y) {
+            for (uint32_t x = 0; x < visW; ++x) {
+                size_t off = static_cast<size_t>(y) * pitch + x * 4;
+                rawLin[off + 0] = static_cast<uint8_t>(10 + x); // R in AB24
+                rawLin[off + 1] = static_cast<uint8_t>(20 + y); // G
+                rawLin[off + 2] = static_cast<uint8_t>(30 + x + y); // B
+                rawLin[off + 3] = 0xFE; // A
+            }
+        }
+        std::vector<uint8_t> outBgra;
+        assert(AndroidDrmPixelSource::ConvertLinearFrame(
+            rawLin.data(), rawLin.size(), outBgra, visW, visH, pitch, 0x34324241U, PixelFormat::BGRA8888));
+        assert(outBgra.size() == static_cast<size_t>(visW) * visH * 4);
+        assert(outBgra[0] == 30 && outBgra[1] == 20 && outBgra[2] == 10 && outBgra[3] == 0xFE);
+
+        std::vector<uint8_t> outRgba;
+        assert(AndroidDrmPixelSource::ConvertLinearFrame(
+            rawLin.data(), rawLin.size(), outRgba, visW, visH, pitch, 0x34324241U, PixelFormat::RGBA8888));
+        assert(outRgba[0] == 10 && outRgba[1] == 20 && outRgba[2] == 30 && outRgba[3] == 0xFE);
+
+        // AR24 LE memory [B, G, R, A] -> RGBA8888 [R, G, B, A]
+        std::vector<uint8_t> outAr24ToRgba;
+        assert(AndroidDrmPixelSource::ConvertLinearFrame(
+            rawLin.data(), rawLin.size(), outAr24ToRgba, visW, visH, pitch, 0x34325241U, PixelFormat::RGBA8888));
+        assert(outAr24ToRgba[0] == 30 && outAr24ToRgba[1] == 20 && outAr24ToRgba[2] == 10 && outAr24ToRgba[3] == 0xFE);
+        std::cout << "    [PASS] Linear AB24/AR24 crop & channel swizzle verified.\n";
+    }
+
+    // 6. Linear Multi-Segment Scatterlist JSON + Mock QMP Live Frame Acquisition
+    std::cout << "\n[6] Testing Linear Scatterlist JSON & Live QMP Linear Scanout...\n";
+    {
+        class LinearMockQmpSession : public QmpSession {
+        public:
+            LinearMockQmpSession(uint64_t g0, size_t l0, uint64_t g1, size_t l1)
+                : g0_(g0), l0_(l0), g1_(g1), l1_(l1), ram_(l0 + l1, 0) {}
+            bool Connect(const std::string&, uint16_t, int) override { connected_ = true; return true; }
+            void Disconnect() override { connected_ = false; }
+            bool IsConnected() const override { return connected_; }
+            bool PmemSave(uint64_t gpa, size_t sz, const std::string& filename, int) override {
+                size_t buf_off = 0;
+                if (gpa >= g0_ && gpa + sz <= g0_ + l0_) {
+                    buf_off = static_cast<size_t>(gpa - g0_);
+                } else if (gpa >= g1_ && gpa + sz <= g1_ + l1_) {
+                    buf_off = l0_ + static_cast<size_t>(gpa - g1_);
+                } else {
+                    return false;
+                }
+                std::ofstream dst(filename, std::ios::binary);
+                dst.write(reinterpret_cast<const char*>(ram_.data() + buf_off), static_cast<std::streamsize>(sz));
+                return dst.good();
+            }
+            std::vector<uint8_t> ram_;
+        private:
+            uint64_t g0_, l0_, g1_, l1_;
+            bool connected_{false};
+        };
+
+        std::filesystem::create_directories("scratch");
+        const std::string linJson = "scratch/test_linear_scatter.json";
+        {
+            std::ofstream jf(linJson);
+            jf << R"({
+                "is_ubwc": false,
+                "visible_width": 16,
+                "visible_height": 8,
+                "pitch_bytes": 80,
+                "fourcc": 875708993,
+                "segments": [
+                    {"gpa": "0x90000000", "length": 320, "buffer_offset": 0},
+                    {"gpa": "0x91000000", "length": 320, "buffer_offset": 320}
+                ]
+            })";
+        }
+        auto linSrc = std::make_unique<AndroidDrmPixelSource>(
+            AndroidDrmPixelSource::SourceMode::LIVE_QMP_MEMORY, "", 60.0);
+        linSrc->SetLiveSnapshotPath("scratch/mock_linear_qmp.bin");
+        assert(linSrc->LoadScatterlistJson(linJson));
+        assert(!linSrc->GetScanoutConfig().is_ubwc);
+        assert(linSrc->GetName() == "AndroidDrmPixelSource (Linear)");
+        assert(linSrc->GetDefaultWidth() == 16 && linSrc->GetDefaultHeight() == 8);
+        linSrc->SetOutputPixelFormat(PixelFormat::RGBA8888);
+
+        auto linQmp = std::make_shared<LinearMockQmpSession>(0x90000000ULL, 320, 0x91000000ULL, 320);
+        for (size_t i = 0; i < linQmp->ram_.size(); i += 4) {
+            linQmp->ram_[i + 0] = 0x11; // R
+            linQmp->ram_[i + 1] = 0x22; // G
+            linQmp->ram_[i + 2] = 0x33; // B
+            linQmp->ram_[i + 3] = 0xFF; // A
+        }
+        linSrc->SetQmpSession(linQmp, 0x90000000ULL);
+        assert(linSrc->Initialize());
+
+        PixelFrame lf;
+        assert(linSrc->AcquireFrame(lf, std::chrono::milliseconds(50)));
+        assert(lf.is_valid && lf.format == PixelFormat::RGBA8888);
+        assert(lf.width == 16 && lf.height == 8);
+        assert(lf.data.size() == 16 * 8 * 4);
+        assert(lf.data[0] == 0x11 && lf.data[1] == 0x22 && lf.data[2] == 0x33 && lf.data[3] == 0xFF);
+
+        // Modify bottom half (segment 2) and verify live refresh
+        linQmp->ram_[480 + 0] = 0x99;
+        PixelFrame lf2;
+        assert(linSrc->AcquireFrame(lf2, std::chrono::milliseconds(50)));
+        assert(lf2.sha256 != lf.sha256);
+
+        linSrc->Shutdown();
+        std::filesystem::remove(linJson);
+        std::filesystem::remove("scratch/mock_linear_qmp.bin");
+        std::cout << "    [PASS] Linear multi-segment scatterlist QMP scanout verified.\n";
+    }
+
+    // 7. GuestInputTranslator Protocol Verification
+    std::cout << "\n[7] Testing GuestInputTranslator (Tap, Swipe, Hardware Keys)...\n";
+    {
+        GuestInputTranslator git;
+        std::vector<std::string> cmds;
+        std::vector<std::vector<uint8_t>> pkts;
+        auto onShell = [&](const std::string& s) { cmds.push_back(s); };
+        auto onBin = [&](const std::vector<uint8_t>& p) { pkts.push_back(p); };
+
+        using namespace emulator::input;
+        // Tap gesture
+        git.ProcessEvents({
+            InputEventRecord{0, static_cast<uint16_t>(EventType::EV_ABS), static_cast<uint16_t>(AbsCode::ABS_MT_POSITION_X), 120},
+            InputEventRecord{0, static_cast<uint16_t>(EventType::EV_ABS), static_cast<uint16_t>(AbsCode::ABS_MT_POSITION_Y), 400},
+            InputEventRecord{0, static_cast<uint16_t>(EventType::EV_KEY), static_cast<uint16_t>(KeyCode::BTN_TOUCH), 1},
+            InputEventRecord{0, static_cast<uint16_t>(EventType::EV_SYN), 0, 0},
+        }, onShell, onBin);
+        assert(cmds.empty() && pkts.size() == 1);
+        assert(pkts[0].size() == 6 && pkts[0][0] == 'T' && pkts[0][5] == 1);
+
+        git.ProcessEvents({
+            InputEventRecord{0, static_cast<uint16_t>(EventType::EV_ABS), static_cast<uint16_t>(AbsCode::ABS_MT_POSITION_X), 125},
+            InputEventRecord{0, static_cast<uint16_t>(EventType::EV_ABS), static_cast<uint16_t>(AbsCode::ABS_MT_POSITION_Y), 405},
+            InputEventRecord{0, static_cast<uint16_t>(EventType::EV_KEY), static_cast<uint16_t>(KeyCode::BTN_TOUCH), 0},
+            InputEventRecord{0, static_cast<uint16_t>(EventType::EV_SYN), 0, 0},
+        }, onShell, onBin);
+        assert(cmds.size() == 1 && cmds[0] == "input tap 125 405\n");
+
+        // Swipe gesture
+        cmds.clear(); pkts.clear();
+        git.ProcessEvents({
+            InputEventRecord{0, static_cast<uint16_t>(EventType::EV_ABS), static_cast<uint16_t>(AbsCode::ABS_MT_POSITION_X), 500},
+            InputEventRecord{0, static_cast<uint16_t>(EventType::EV_ABS), static_cast<uint16_t>(AbsCode::ABS_MT_POSITION_Y), 1800},
+            InputEventRecord{0, static_cast<uint16_t>(EventType::EV_KEY), static_cast<uint16_t>(KeyCode::BTN_TOUCH), 1},
+            InputEventRecord{0, static_cast<uint16_t>(EventType::EV_ABS), static_cast<uint16_t>(AbsCode::ABS_MT_POSITION_Y), 900},
+            InputEventRecord{0, static_cast<uint16_t>(EventType::EV_KEY), static_cast<uint16_t>(KeyCode::BTN_TOUCH), 0},
+        }, onShell, onBin);
+        assert(cmds.size() == 1 && cmds[0] == "input swipe 500 1800 500 900 180\n");
+
+        // Power key
+        cmds.clear(); pkts.clear();
+        git.ProcessEvents({
+            InputEventRecord{0, static_cast<uint16_t>(EventType::EV_KEY), static_cast<uint16_t>(KeyCode::KEY_POWER), 1},
+        }, onShell, onBin);
+        assert(cmds.size() == 1 && cmds[0] == "input keyevent 26\n");
+        assert(pkts.size() == 1 && pkts[0].size() == 1 && pkts[0][0] == 'P');
+        std::cout << "    [PASS] GuestInputTranslator verified.\n";
+    }
 
     std::cout << "\n================================================================================\n";
     std::cout << "PHASE 8 INTEGRATION VERIFIED: AndroidDrmPixelSource, QmpSession & Live Memory Ready!\n";

@@ -47,6 +47,7 @@ QmpSession::~QmpSession() {
 }
 
 bool QmpSession::Connect(const std::string& host, uint16_t port, int timeout_ms) {
+    std::lock_guard<std::recursive_mutex> lock(io_mutex_);
     host_ = host;
     port_ = port;
 
@@ -96,6 +97,7 @@ bool QmpSession::Connect(const std::string& host, uint16_t port, int timeout_ms)
 }
 
 void QmpSession::Disconnect() {
+    std::lock_guard<std::recursive_mutex> lock(io_mutex_);
     if (connected_) {
         SOCKET sock = static_cast<SOCKET>(socket_handle_);
 #if defined(_WIN32) || defined(_WIN64)
@@ -161,6 +163,7 @@ std::string QmpSession::ReceiveLine(int timeout_ms) {
 std::string QmpSession::ExecuteCommand(const std::string& command_name,
                                       const std::string& arguments_json,
                                       int timeout_ms) {
+    std::lock_guard<std::recursive_mutex> lock(io_mutex_);
     if (!connected_) return "";
 
     std::ostringstream ss;

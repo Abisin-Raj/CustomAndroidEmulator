@@ -7,10 +7,18 @@ add_library(emulator_runtime STATIC
     ramfb_bootanim_pixel_source.cpp
     android_drm_pixel_source.h
     android_drm_pixel_source.cpp
+    drm_scanout_tracker.h
+    drm_scanout_tracker.cpp
+    guest_input_bridge.h
+    guest_input_bridge.cpp
     ubwc_decoder.h
     ubwc_decoder.cpp
     screen_stitching_engine.h
     screen_stitching_engine.cpp
+    adreno_ir3.h
+    adreno_ir3.cpp
+    adreno_gpu_renderer.h
+    adreno_gpu_renderer.cpp
     screen_pipeline.h
     screen_pipeline.cpp
     qmp_session.h

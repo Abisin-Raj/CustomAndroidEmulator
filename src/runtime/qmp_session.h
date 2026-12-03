@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <mutex>
 #include <vector>
 #include <cstdint>
 #include <memory>
@@ -51,6 +52,7 @@ protected:
     std::string ReceiveLine(int timeout_ms = 2000);
 
 private:
+    mutable std::recursive_mutex io_mutex_;
     uintptr_t socket_handle_{static_cast<uintptr_t>(~0ULL)};
     bool connected_{false};
     std::string host_{"127.0.0.1"};
