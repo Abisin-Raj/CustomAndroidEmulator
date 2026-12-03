@@ -1,54 +1,148 @@
 #include "virtual_machine/vm_configuration_builder.h"
+#include "core/config_manager.h"
 #include "core/logger.h"
 #include <nlohmann/json.hpp>
 #include <fstream>
 
+namespace {
+
+std::string firstExistingPath(const std::vector<std::string>& candidates, const std::string& fallback = "") {
+    for (const auto& path : candidates) {
+        if (!path.empty() && std::filesystem::exists(path)) {
+            return path;
+        }
+    }
+    return fallback;
+}
+
+} // namespace
+
+VmLaunchOptions VmLaunchOptions::fromSettings() {
+    VmLaunchOptions opts;
+    opts.graphicsMode = core::ConfigManager::getGraphicsMode();
+    opts.cpuCores = core::ConfigManager::getCpuCores();
+    opts.enableMttcg = core::ConfigManager::getMttcgEnabled();
+    opts.coldBoot = false;
+    return opts;
+}
+
 QemuConfigParameters VmConfigurationBuilder::build(
-    const std::filesystem::path& romDir, 
+    const std::filesystem::path& romDir,
     const VmProfile& profile,
     const std::string& tempKernelPath,
     const std::string& tempRamdiskPath
 ) {
+    return build(romDir, profile, tempKernelPath, tempRamdiskPath, VmLaunchOptions::fromSettings());
+}
+
+QemuConfigParameters VmConfigurationBuilder::build(
+    const std::filesystem::path& romDir,
+    const VmProfile& profile,
+    const std::string& tempKernelPath,
+    const std::string& tempRamdiskPath,
+    const VmLaunchOptions& options
+) {
+    const std::string mode = core::ConfigManager::normalizeGraphicsMode(options.graphicsMode);
+    const int cores = core::ConfigManager::normalizeCpuCores(options.cpuCores);
+
     QemuConfigParameters params;
-    params.cpu       = "cortex-a55";
-    params.machine   = "virt,gic-version=3";
-    params.smp       = "1";
-    params.memory    = "4096";
+    params.cpu = "cortex-a55";
+    params.machine = "virt,gic-version=3";
+    params.smp = std::to_string(cores);
+    params.enableMttcg = options.enableMttcg && (cores > 1);
+    params.memory = "4096";
     params.nographic = false;
     params.enableVnc = true;
     params.displayDevice = "ramfb";
     params.vncAddress = "127.0.0.1:0";
     params.enableMmioTrace = false;
-    params.biosPath  = "C:/Users/ABISIN RAJ/Desktop/Projects/CustomAndroidQEMU/pc-bios";
+    params.enableQmp = true;
+    params.qmpPort = 4444;
+    params.graphicsMode = mode;
+    params.biosPath = "C:/Users/ABISIN RAJ/Desktop/Projects/CustomAndroidQEMU/pc-bios";
 
-    // Use rebuilt kernel if present, otherwise tempKernelPath
-    if (std::filesystem::exists("C:/qemu_work/kernel.img")) {
-        params.kernelPath = "C:/qemu_work/kernel.img";
+    const bool isDrmMode = (mode == "swiftshader" || mode == "adreno");
+
+    // Kernel selection by graphics mode
+    if (isDrmMode) {
+        params.kernelPath = firstExistingPath({
+            "C:/qemu_work/kernel_kgsl_d8_8.img",
+            "C:/qemu_work/kernel.img"
+        }, tempKernelPath);
     } else {
-        params.kernelPath = tempKernelPath;
+        params.kernelPath = firstExistingPath({
+            "C:/qemu_work/kernel.img"
+        }, tempKernelPath);
     }
 
-    // Use boot_ramdisk.gz (normal Android system boot)
-    if (std::filesystem::exists("C:/Users/ABISIN RAJ/Desktop/Projects/CustomAndroidEmulator/boot_ramdisk.gz")) {
-        params.ramdiskPath = "C:/Users/ABISIN RAJ/Desktop/Projects/CustomAndroidEmulator/boot_ramdisk.gz";
-    } else if (std::filesystem::exists("C:/Users/ABISIN RAJ/Desktop/Projects/CustomAndroidEmulator/recovery_ramdisk.gz")) {
-        params.ramdiskPath = "C:/Users/ABISIN RAJ/Desktop/Projects/CustomAndroidEmulator/recovery_ramdisk.gz";
+    // Ramdisk selection by graphics mode
+    if (mode == "swiftshader") {
+        params.ramdiskPath = firstExistingPath({
+            "C:/qemu_work/boot_ramdisk_swiftshader.gz",
+            "C:/qemu_work/boot_ramdisk_dri.gz",
+            "C:/Users/ABISIN RAJ/Desktop/Projects/CustomAndroidEmulator/boot_ramdisk.gz"
+        }, tempRamdiskPath);
+    } else if (mode == "adreno") {
+        params.ramdiskPath = firstExistingPath({
+            "C:/qemu_work/boot_ramdisk_dri.gz",
+            "C:/Users/ABISIN RAJ/Desktop/Projects/CustomAndroidEmulator/boot_ramdisk.gz"
+        }, tempRamdiskPath);
     } else {
-        params.ramdiskPath = tempRamdiskPath;
+        params.ramdiskPath = firstExistingPath({
+            "C:/Users/ABISIN RAJ/Desktop/Projects/CustomAndroidEmulator/boot_ramdisk.gz",
+            "C:/Users/ABISIN RAJ/Desktop/Projects/CustomAndroidEmulator/recovery_ramdisk.gz"
+        }, tempRamdiskPath);
     }
 
-    // Prioritize virt_spmi_compact_ion DTB with ION & hardware mappings
-    if (std::filesystem::exists("C:/qemu_work/virt_spmi_compact_ion.dtb")) {
-        params.dtbPath = "C:/qemu_work/virt_spmi_compact_ion.dtb";
-    } else if (std::filesystem::exists("C:/qemu_work/virt_spmi_compact.dtb")) {
-        params.dtbPath = "C:/qemu_work/virt_spmi_compact.dtb";
+    // DTB selection matching graphics mode & CPU core count
+    if (isDrmMode) {
+        std::vector<std::string> dtbCandidates;
+        if (cores >= 8) {
+            dtbCandidates.push_back("C:/qemu_work/virt_hw442_8core.dtb");
+            dtbCandidates.push_back("C:/qemu_work/virt_hw442_4core.dtb");
+        } else if (cores >= 4) {
+            dtbCandidates.push_back("C:/qemu_work/virt_hw442_4core.dtb");
+        }
+        dtbCandidates.push_back("C:/qemu_work/virt_hw442.dtb");
+        dtbCandidates.push_back("C:/qemu_work/virt_spmi_compact_ion.dtb");
+        params.dtbPath = firstExistingPath(dtbCandidates);
+    } else {
+        std::vector<std::string> dtbCandidates;
+        if (cores >= 8) {
+            dtbCandidates.push_back("C:/qemu_work/virt_spmi_compact_ion_8core.dtb");
+            dtbCandidates.push_back("C:/qemu_work/virt_spmi_compact_ion_4core.dtb");
+        } else if (cores >= 4) {
+            dtbCandidates.push_back("C:/qemu_work/virt_spmi_compact_ion_4core.dtb");
+        }
+        dtbCandidates.push_back("C:/qemu_work/virt_spmi_compact_ion.dtb");
+        dtbCandidates.push_back("C:/qemu_work/virt_spmi_compact.dtb");
+        params.dtbPath = firstExistingPath(dtbCandidates);
     }
 
-    // Attach eMMC GPT overlay disk and instant checkpoint resume
-    if (std::filesystem::exists("C:/qemu_work/emmc_overlay.qcow2")) {
-        params.diskImagePath = "C:/qemu_work/emmc_overlay.qcow2";
-        params.loadVmSnapshot = "cp02_rtr_token";
-    } else {
+    // Storage & Snapshot selection (master images remain read-only; VmManager creates ephemeral overlays)
+    if (std::filesystem::exists("C:/qemu_work/emmc.img")) {
+        params.baseDiskPath = "C:/qemu_work/emmc.img";
+    }
+
+    if (!options.coldBoot) {
+        if (mode == "swiftshader") {
+            const std::string ssOverlay = "C:/qemu_work/emmc_overlay_swiftshader_" + std::to_string(cores) + "core.qcow2";
+            if (std::filesystem::exists(ssOverlay)) {
+                params.diskImagePath = ssOverlay;
+                params.loadVmSnapshot = "cp_swiftshader_ready";
+            }
+        } else if (mode == "adreno" && cores == 1 &&
+                   std::filesystem::exists("C:/qemu_work/emmc_overlay_d8_9_baseline.qcow2")) {
+            params.diskImagePath = "C:/qemu_work/emmc_overlay_d8_9_baseline.qcow2";
+            params.loadVmSnapshot = "cp02_sf_stable";
+        } else if (mode == "ramfb" && cores == 1 &&
+                   std::filesystem::exists("C:/qemu_work/emmc_overlay.qcow2")) {
+            params.diskImagePath = "C:/qemu_work/emmc_overlay.qcow2";
+            params.loadVmSnapshot = "cp02_rtr_token";
+        }
+    }
+
+    if (params.diskImagePath.empty() && params.baseDiskPath.empty()) {
         std::filesystem::path systemImg = romDir / "system.img";
         std::filesystem::path vendorImg = romDir / "vendor.img";
         if (std::filesystem::exists(systemImg)) {
@@ -59,8 +153,14 @@ QemuConfigParameters VmConfigurationBuilder::build(
         }
     }
 
-    // Correct Android 13 SDHCI boot command line
-    params.cmdline = "init=/init nokaslr norandmaps androidboot.bootdevice=7c4000.sdhci console=ttyAMA0,115200 printk.devkmsg=on androidboot.debug_level=0x4f4c androidboot.selinux=permissive enforcing=0 androidboot.crypto_state=unencrypted androidboot.hardware=qcom androidboot.hardware.platform=sm6150 ro.crypto.state=unencrypted";
+    params.enableQmp = isDrmMode;
+    params.qmpPort = 4444;
+
+    if (isDrmMode) {
+        params.cmdline = "rdinit=/init nokaslr norandmaps androidboot.bootdevice=7c4000.sdhci console=ttyAMA0,115200 earlycon=pl011,0x09000000 printk.devkmsg=on androidboot.mode=normal androidboot.bootmode=normal androidboot.force_normal_boot=1 androidboot.debug_level=0x4f4c androidboot.selinux=permissive enforcing=0 androidboot.crypto_state=unencrypted androidboot.hardware=qcom androidboot.hardware.platform=sm6150 ro.crypto.state=unencrypted";
+    } else {
+        params.cmdline = "init=/init nokaslr norandmaps androidboot.bootdevice=7c4000.sdhci console=ttyAMA0,115200 printk.devkmsg=on androidboot.debug_level=0x4f4c androidboot.selinux=permissive enforcing=0 androidboot.crypto_state=unencrypted androidboot.hardware=qcom androidboot.hardware.platform=sm6150 ro.crypto.state=unencrypted";
+    }
 
     return params;
 }

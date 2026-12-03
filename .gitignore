@@ -213,3 +213,7 @@ logger/
 boot_ramdisk.*
 recovery_ramdisk.*
 phase7_*.md
+.agents/hooks.json
+.agents/autopilot/state.json
+.agents/skills/phase-autopilot/SKILL.md
+.agents/autopilot/handoff.md

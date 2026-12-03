@@ -8,6 +8,7 @@
 #include "core/config_manager.h"
 #include "boot_assets/boot_asset_loader.h"
 #include "virtual_machine/vm_profile.h"
+#include "virtual_machine/vm_configuration_builder.h"
 #include "qemu_backend/qemu_arguments.h"
 #include "boot_events/event_types.h"
 #include "boot_events/event_dispatcher.h"
@@ -835,6 +836,101 @@ void runRealBootForDiagnostic(int durationSeconds) {
     std::cout << "Headless VM Boot Tracing completed.\n";
 }
 
+void testSwitchableGraphicsAndCores() {
+    std::cout << "\n--- Switchable Graphics & CPU Cores Tests ---\n";
+
+    // 1. ConfigManager persistence & normalization (preserving existing user settings)
+    core::ConfigManager::initializeDefaultConfigs();
+    const std::string origMode = core::ConfigManager::getGraphicsMode();
+    const int origCores = core::ConfigManager::getCpuCores();
+    const bool origMttcg = core::ConfigManager::getMttcgEnabled();
+
+    core::ConfigManager::setGraphicsMode("swiftshader");
+    core::ConfigManager::setCpuCores(4);
+    core::ConfigManager::setMttcgEnabled(true);
+    TEST_ASSERT(core::ConfigManager::getGraphicsMode() == "swiftshader", "ConfigManager persists swiftshader graphics mode");
+    TEST_ASSERT(core::ConfigManager::getCpuCores() == 4, "ConfigManager persists 4 CPU cores");
+    TEST_ASSERT(core::ConfigManager::getMttcgEnabled() == true, "ConfigManager persists MTTCG enabled");
+
+    core::ConfigManager::setGraphicsMode("adreno");
+    core::ConfigManager::setCpuCores(8);
+    core::ConfigManager::setMttcgEnabled(false);
+    TEST_ASSERT(core::ConfigManager::getGraphicsMode() == "adreno", "ConfigManager persists adreno graphics mode");
+    TEST_ASSERT(core::ConfigManager::getCpuCores() == 8, "ConfigManager persists 8 CPU cores");
+    TEST_ASSERT(core::ConfigManager::getMttcgEnabled() == false, "ConfigManager persists MTTCG disabled");
+
+    // Restore original user config cleanly
+    core::ConfigManager::setGraphicsMode(origMode);
+    core::ConfigManager::setCpuCores(origCores);
+    core::ConfigManager::setMttcgEnabled(origMttcg);
+
+    // 2. QemuArguments MTTCG + SMP + QMP flags
+    {
+        QemuConfigParameters p;
+        p.smp = "4";
+        p.enableMttcg = true;
+        p.enableQmp = true;
+        p.qmpPort = 4455;
+        QStringList args = QemuArguments::build(p);
+        TEST_ASSERT(args.contains("-smp") && args.contains("4"), "QemuArguments emits -smp 4");
+        TEST_ASSERT(args.contains("-accel") && args.contains("tcg,thread=multi"), "QemuArguments emits -accel tcg,thread=multi for 4 cores");
+        TEST_ASSERT(args.contains("-qmp") && args.contains("tcp:127.0.0.1:4455,server,nowait"), "QemuArguments emits -qmp socket");
+    }
+    {
+        QemuConfigParameters p;
+        p.smp = "1";
+        p.enableMttcg = true;
+        p.enableQmp = false;
+        QStringList args = QemuArguments::build(p);
+        TEST_ASSERT(!args.contains("tcg,thread=multi"), "QemuArguments omits MTTCG when smp is 1");
+        TEST_ASSERT(!args.contains("-qmp"), "QemuArguments omits -qmp when disabled");
+    }
+
+    // 3. VmConfigurationBuilder per-mode resolution
+    std::filesystem::path tmpRom = "test_switchable_rom_dir";
+    std::filesystem::create_directories(tmpRom);
+    VmProfile prof;
+
+    {
+        VmLaunchOptions opts;
+        opts.graphicsMode = "swiftshader";
+        opts.cpuCores = 4;
+        opts.enableMttcg = true;
+        opts.coldBoot = true;
+        auto q = VmConfigurationBuilder::build(tmpRom, prof, "dummy_k", "dummy_r", opts);
+        TEST_ASSERT(q.graphicsMode == "swiftshader", "Builder sets swiftshader graphicsMode");
+        TEST_ASSERT(q.smp == "4" && q.enableMttcg == true, "Builder applies 4-core MTTCG for swiftshader");
+        TEST_ASSERT(q.enableQmp == true && q.qmpPort == 4444, "Builder enables QMP on :4444 for swiftshader");
+        TEST_ASSERT(q.cmdline.find("console=ttyAMA0,115200") != std::string::npos && q.cmdline.find("earlycon=pl011,0x09000000") != std::string::npos, "Builder uses clean pl011 console for swiftshader");
+        if (std::filesystem::exists("C:/qemu_work/boot_ramdisk_swiftshader.gz")) {
+            TEST_ASSERT(q.ramdiskPath.find("boot_ramdisk_swiftshader.gz") != std::string::npos, "Builder picks SwiftShader ramdisk");
+        }
+        if (std::filesystem::exists("C:/qemu_work/virt_hw442_4core.dtb")) {
+            TEST_ASSERT(q.dtbPath.find("virt_hw442_4core.dtb") != std::string::npos, "Builder picks 4-core DRM DTB");
+        }
+    }
+    {
+        VmLaunchOptions opts;
+        opts.graphicsMode = "adreno";
+        opts.cpuCores = 1;
+        opts.enableMttcg = false;
+        opts.coldBoot = false;
+        auto q = VmConfigurationBuilder::build(tmpRom, prof, "dummy_k", "dummy_r", opts);
+        TEST_ASSERT(q.graphicsMode == "adreno" && q.smp == "1" && q.enableQmp == true, "Builder preserves Adreno DRM mode");
+        TEST_ASSERT(q.cmdline.find("console=ttyAMA0,115200") != std::string::npos && q.cmdline.find("earlycon=pl011,0x09000000") != std::string::npos, "Builder uses clean pl011 console for adreno");
+    }
+    {
+        VmLaunchOptions opts;
+        opts.graphicsMode = "ramfb";
+        opts.cpuCores = 2;
+        opts.enableMttcg = true;
+        auto q = VmConfigurationBuilder::build(tmpRom, prof, "dummy_k", "dummy_r", opts);
+        TEST_ASSERT(q.graphicsMode == "ramfb" && q.smp == "2" && q.enableQmp == false, "Builder configures legacy ramfb mode");
+        TEST_ASSERT(q.cmdline.find("console=ttyAMA0") != std::string::npos, "Builder uses ttyAMA0 console for ramfb");
+    }
+    std::filesystem::remove_all(tmpRom);
+}
+
 int main(int argc, char* argv[]) {
     core::initLogger();
 
@@ -866,6 +962,7 @@ int main(int argc, char* argv[]) {
     testPanicDetector();
     testBootPipelineManager();
     testKernelAnalysis();
+    testSwitchableGraphicsAndCores();
 
     std::filesystem::path realRom = "PixelExperience_violet-13.0-20240127-0711-OFFICIAL.zip";
     if (std::filesystem::exists(realRom)) {
