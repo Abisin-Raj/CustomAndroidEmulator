@@ -1,5 +1,6 @@
 #include "drm_scanout_tracker.h"
 #include "src/gdb/gdb_session.h"
+#include <nlohmann/json.hpp>
 #include <algorithm>
 #include <chrono>
 #include <cstring>
@@ -206,7 +207,13 @@ bool DrmScanoutTracker::ParseFramebuffer(QmpSession& qmp, uint64_t fb_ptr, FbDes
             return false;
         }
 
-        segs.push_back(ScatterlistSegment{seg_gpa, sg_len, running_off});
+        if (!segs.empty() &&
+            segs.back().gpa + segs.back().length == seg_gpa &&
+            segs.back().buffer_offset + segs.back().length == running_off) {
+            segs.back().length += sg_len;
+        } else {
+            segs.push_back(ScatterlistSegment{seg_gpa, sg_len, running_off});
+        }
         running_off += sg_len;
 
         if (is_end) {
@@ -380,7 +387,7 @@ bool DrmScanoutTracker::DiscoverWithGdb(const std::string& gdb_host,
         hit_crtc_ptr = 0;
         auto stop = gdb.ContinueUntilStop(per_hit_wait);
         if (!stop.pc.has_value()) {
-            // Periodically re-arm BP in case TCG translation blocks were flushed before MMU init.
+            // Re-arm Z0 so TCG translation blocks across all vCPUs catch sde_crtc_atomic_begin.
             gdb.Interrupt();
             gdb.RemoveBreakpoint("sde_crtc_atomic_begin", true);
             gdb.AddBreakpoint("sde_crtc_atomic_begin", kCommitHookVa, "One-shot active DRM plane discovery", true);
@@ -472,6 +479,69 @@ bool DrmScanoutTracker::PollAndConfigureActiveFb(QmpSession& qmp, AndroidDrmPixe
     source.SetScanoutConfig(desc.config);
     source.SetScatterlist(desc.scatterlist);
     return true;
+}
+
+bool DrmScanoutTracker::LoadPlaneStateJson(const std::string& json_path, AndroidDrmPixelSource& source) {
+    if (!source.LoadScatterlistJson(json_path)) {
+        return false;
+    }
+
+    std::ifstream file(json_path);
+    if (!file.is_open()) {
+        return false;
+    }
+
+    auto parse_u64 = [](const nlohmann::json& j, const char* key, uint64_t fallback) -> uint64_t {
+        if (!j.contains(key)) return fallback;
+        const auto& val = j[key];
+        if (val.is_string()) {
+            try {
+                return std::stoull(val.get<std::string>(), nullptr, 0);
+            } catch (...) {
+                return fallback;
+            }
+        }
+        if (val.is_number_unsigned()) return val.get<uint64_t>();
+        if (val.is_number_integer() && val.get<int64_t>() >= 0) return static_cast<uint64_t>(val.get<int64_t>());
+        return fallback;
+    };
+
+    try {
+        nlohmann::json j = nlohmann::json::parse(file);
+        uint64_t plane_ptr = parse_u64(j, "plane_ptr", 0);
+        uint64_t phys_offset = parse_u64(j, "phys_offset", 0x40000000ULL);
+        uint64_t crtc_ptr = parse_u64(j, "crtc_ptr", 0);
+        uint64_t fb_ptr = parse_u64(j, "fb_ptr", 0);
+        uint32_t plane_idx = static_cast<uint32_t>(parse_u64(j, "plane_idx", 0));
+
+        if (!IsLinearKva(plane_ptr) || source.GetScatterlist().empty()) {
+            return false;
+        }
+
+        std::lock_guard<std::mutex> lock(mutex_);
+        plane_ = DiscoveredPlaneInfo{};
+        plane_.phys_offset = phys_offset;
+        plane_.crtc_ptr = crtc_ptr;
+        plane_.plane_ptr = plane_ptr;
+        plane_.plane_idx = plane_idx;
+        plane_.last_fb_ptr = fb_ptr;
+        plane_.scanout_config = source.GetScanoutConfig();
+        plane_.scatterlist = source.GetScatterlist();
+        discovered_ = true;
+
+        fb_cache_.clear();
+        if (IsLinearKva(fb_ptr)) {
+            FbDescriptor desc;
+            desc.fb_ptr = fb_ptr;
+            desc.config = plane_.scanout_config;
+            desc.scatterlist = plane_.scatterlist;
+            desc.valid = true;
+            fb_cache_[fb_ptr] = std::move(desc);
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
 }
 
 bool DrmScanoutTracker::IsDiscovered() const {

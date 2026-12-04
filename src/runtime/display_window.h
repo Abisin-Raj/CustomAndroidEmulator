@@ -2,6 +2,7 @@
 #include "framebuffer_surface.h"
 #include "mouse_input_translator.h"
 #include "keyboard_translator.h"
+#include <cstdint>
 #include <string>
 #include <memory>
 #include <functional>
@@ -50,12 +51,25 @@ public:
         if (active) active_touch_.ripple_radius = 28;
     }
 
+    void MarkNeedsRepaint() { needs_repaint_ = true; }
+
 private:
     std::string title_;
     uint32_t window_width_{450};
     uint32_t window_height_{1000};
     bool is_open_{false};
     bool is_screen_on_{true};
+    bool needs_repaint_{true};
+
+    uint64_t last_rendered_frame_id_{UINT64_MAX};
+    int last_rendered_w_{0};
+    int last_rendered_h_{0};
+    bool last_rendered_screen_on_{true};
+    bool last_touch_active_{false};
+    int32_t last_touch_x_{-1};
+    int32_t last_touch_y_{-1};
+    uint64_t last_boot_status_sec_{UINT64_MAX};
+    uint64_t boot_status_start_ms_{0};
 
     MouseInputTranslator mouse_translator_;
     KeyboardTranslator keyboard_translator_;

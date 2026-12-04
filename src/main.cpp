@@ -270,10 +270,16 @@ static EmulatorArgs ParseArgs(int argc, char *argv[]) {
     }
   }
   if (!args.scatterlist_explicit && !args.gpa_explicit &&
-      (args.source_type == "live_qmp" || args.source_type == "qmp") &&
-      args.gpu_mode != "swiftshader" &&
-      std::filesystem::exists("scratch/stage1_scatterlist_result.json")) {
-    args.scatterlist_path = "scratch/stage1_scatterlist_result.json";
+      (args.source_type == "live_qmp" || args.source_type == "qmp")) {
+    if (args.gpu_mode == "swiftshader" && !args.cold_boot) {
+      std::string ss_scatter = "C:\\qemu_work\\swiftshader_" + std::to_string(args.cores) + "core_scatterlist.json";
+      if (std::filesystem::exists(ss_scatter)) {
+        args.scatterlist_path = ss_scatter;
+      }
+    } else if (args.gpu_mode != "swiftshader" &&
+               std::filesystem::exists("scratch/stage1_scatterlist_result.json")) {
+      args.scatterlist_path = "scratch/stage1_scatterlist_result.json";
+    }
   }
 
   return args;
@@ -413,6 +419,9 @@ int main(int argc, char *argv[]) {
     std::string kgsl_arg = is_drm_mode
         ? "-global qcom-kgsl.retire=true -global qcom-kgsl.retire-rptr=true -global qcom-kgsl.retire-irq=true "
         : "";
+    std::string net_arg = (args.gpu_mode == "swiftshader")
+        ? "-netdev user,id=net0,hostfwd=tcp::7777-:7777 -device virtio-net-pci,netdev=net0 "
+        : "";
     std::string serial_arg = (args.serial_port > 0)
         ? ("-serial \"tcp:127.0.0.1:" + std::to_string(args.serial_port) + ",server,nowait\" ")
         : "-serial \"file:C:\\qemu_work\\sf_console.log\" ";
@@ -432,6 +441,7 @@ int main(int argc, char *argv[]) {
         "-append \"" + append_arg + "\" " +
         loadvm_arg +
         kgsl_arg +
+        net_arg +
         serial_arg +
         "-qmp tcp::" +
         std::to_string(args.qmp_port) + ",server,nowait "
@@ -545,8 +555,13 @@ int main(int argc, char *argv[]) {
         AndroidDrmPixelSource::SourceMode::LIVE_QMP_MEMORY, args.raw_buffer, 60.0);
     qmp_src->SetQmpSession(live_qmp_session, args.gpa);
     bool have_static_scatter = false;
+    bool have_seeded_plane = false;
     if (!args.scatterlist_path.empty() && args.scatterlist_path != "none" && args.scatterlist_path != "auto") {
-      have_static_scatter = qmp_src->LoadScatterlistJson(args.scatterlist_path);
+      have_seeded_plane = drm_tracker->LoadPlaneStateJson(args.scatterlist_path, *qmp_src);
+      have_static_scatter = have_seeded_plane || qmp_src->LoadScatterlistJson(args.scatterlist_path);
+    }
+    if (have_seeded_plane) {
+      qmp_src->SetScanoutTracker(drm_tracker);
     }
     AndroidDrmPixelSource* raw_qmp_ptr = qmp_src.get();
     if (!have_static_scatter && args.auto_discover) {

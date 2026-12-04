@@ -70,6 +70,16 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 UINT width = LOWORD(lparam);
                 UINT height = HIWORD(lparam);
                 window->GetMouseTranslator().SetWindowViewport(width, height);
+                window->MarkNeedsRepaint();
+            }
+            return 0;
+        }
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            BeginPaint(hwnd, &ps);
+            EndPaint(hwnd, &ps);
+            if (window) {
+                window->MarkNeedsRepaint();
             }
             return 0;
         }
@@ -202,9 +212,14 @@ void DisplayWindow::RenderFrame(const FramebufferSurface& surface) {
     int win_h = rc.bottom - rc.top;
 
     if (!is_screen_on_) {
-        // Screen off: Black display
-        HBRUSH black_brush = (HBRUSH)GetStockObject(BLACK_BRUSH);
-        FillRect(hdc, &rc, black_brush);
+        if (needs_repaint_ || last_rendered_screen_on_ || win_w != last_rendered_w_ || win_h != last_rendered_h_) {
+            HBRUSH black_brush = (HBRUSH)GetStockObject(BLACK_BRUSH);
+            FillRect(hdc, &rc, black_brush);
+            last_rendered_screen_on_ = false;
+            last_rendered_w_ = win_w;
+            last_rendered_h_ = win_h;
+            needs_repaint_ = false;
+        }
         return;
     }
 
@@ -214,7 +229,59 @@ void DisplayWindow::RenderFrame(const FramebufferSurface& surface) {
     uint64_t frame_id = 0;
     std::string sha;
     surface.GetBackBufferSnapshot(buffer, buf_w, buf_h, frame_id, sha);
+
+    if (frame_id == 0) {
+        uint64_t now_ms = GetTickCount64();
+        if (boot_status_start_ms_ == 0) {
+            boot_status_start_ms_ = now_ms;
+        }
+        uint64_t elapsed_sec = (now_ms - boot_status_start_ms_) / 1000;
+        uint64_t bucket = elapsed_sec; // Refresh once per second while waiting for scanout
+        if (!needs_repaint_ && last_rendered_frame_id_ == 0 &&
+            last_boot_status_sec_ == bucket &&
+            win_w == last_rendered_w_ && win_h == last_rendered_h_ && last_rendered_screen_on_) {
+            return;
+        }
+        HBRUSH bg = CreateSolidBrush(RGB(12, 14, 20));
+        FillRect(hdc, &rc, bg);
+        DeleteObject(bg);
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, RGB(210, 220, 235));
+        std::string msg = "Booting Android 13...\nWaiting for display scanout (" +
+                          std::to_string(elapsed_sec) + "s)";
+        RECT text_rc = rc;
+        DrawTextA(hdc, msg.c_str(), -1, &text_rc, DT_CENTER | DT_VCENTER | DT_WORDBREAK);
+        last_rendered_frame_id_ = 0;
+        last_boot_status_sec_ = bucket;
+        last_rendered_w_ = win_w;
+        last_rendered_h_ = win_h;
+        last_rendered_screen_on_ = true;
+        needs_repaint_ = false;
+        return;
+    }
+
     if (buffer.empty() || buf_w == 0 || buf_h == 0) return;
+
+    const bool same_frame =
+        !needs_repaint_ &&
+        frame_id == last_rendered_frame_id_ &&
+        win_w == last_rendered_w_ &&
+        win_h == last_rendered_h_ &&
+        last_rendered_screen_on_ &&
+        active_touch_.active == last_touch_active_ &&
+        (!active_touch_.active || (active_touch_.x == last_touch_x_ && active_touch_.y == last_touch_y_));
+    if (same_frame) {
+        return;
+    }
+
+    last_rendered_frame_id_ = frame_id;
+    last_rendered_w_ = win_w;
+    last_rendered_h_ = win_h;
+    last_rendered_screen_on_ = true;
+    last_touch_active_ = active_touch_.active;
+    last_touch_x_ = active_touch_.x;
+    last_touch_y_ = active_touch_.y;
+    needs_repaint_ = false;
 
     if (frame_id > 0 && !sha.empty()) {
         static uint64_t last_logged_display_frame = 0;
@@ -257,6 +324,8 @@ void DisplayWindow::RenderFrame(const FramebufferSurface& surface) {
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
 
+    SetStretchBltMode(hdc, HALFTONE);
+    SetBrushOrgEx(hdc, 0, 0, nullptr);
     StretchDIBits(
         hdc,
         0, 0, win_w, win_h,

@@ -74,7 +74,7 @@ private slots:
     void onDrmFrameCaptured(int width, int height, const QByteArray& rgbaPixels);
 
 private:
-    void startDrmWorker(quint16 gdbPort, bool useStaticAdrenoScatter);
+    void startDrmWorker(quint16 gdbPort, bool useStaticAdrenoScatter, bool useStaticSwiftShaderScatter);
     void stopDrmWorker();
 
     QemuLauncher*       m_launcher       = nullptr;

@@ -34,6 +34,7 @@ public:
                          int wait_seconds = 120);
 
     bool PollAndConfigureActiveFb(QmpSession& qmp, AndroidDrmPixelSource& source);
+    bool LoadPlaneStateJson(const std::string& json_path, AndroidDrmPixelSource& source);
 
     bool IsDiscovered() const;
     DiscoveredPlaneInfo GetDiscoveredPlane() const;
