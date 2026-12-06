@@ -2,9 +2,26 @@
 #include "core/config_manager.h"
 #include "core/logger.h"
 #include <nlohmann/json.hpp>
+#include <cstdio>
 #include <fstream>
 
 namespace {
+
+bool hasQcow2Snapshot(const std::string& qcow2Path, const std::string& tag) {
+    if (!std::filesystem::exists(qcow2Path)) return false;
+#ifdef _WIN32
+    std::string cmd = "\"C:\\msys64\\mingw64\\bin\\qemu-img.exe\" snapshot -l \"" + qcow2Path + "\" 2>nul";
+    FILE* pipe = _popen(cmd.c_str(), "r");
+    if (!pipe) return false;
+    std::string out;
+    char buf[512];
+    while (fgets(buf, sizeof(buf), pipe)) out += buf;
+    _pclose(pipe);
+    return out.find(tag) != std::string::npos;
+#else
+    return std::filesystem::file_size(qcow2Path) > (1024ULL * 1024ULL * 1024ULL);
+#endif
+}
 
 std::string firstExistingPath(const std::vector<std::string>& candidates, const std::string& fallback = "") {
     for (const auto& path : candidates) {
@@ -147,10 +164,10 @@ QemuConfigParameters VmConfigurationBuilder::build(
         } else if (isSwiftShaderLike) {
             const std::string fastOverlay = "C:/qemu_work/emmc_overlay_swiftshader_fast.qcow2";
             const std::string ssOverlay = "C:/qemu_work/emmc_overlay_swiftshader_" + std::to_string(cores) + "core.qcow2";
-            if (cores == 4 && std::filesystem::exists(fastOverlay)) {
+            if (cores == 4 && hasQcow2Snapshot(fastOverlay, "cp_swiftshader_ready")) {
                 params.diskImagePath = fastOverlay;
                 params.loadVmSnapshot = "cp_swiftshader_ready";
-            } else if (std::filesystem::exists(ssOverlay)) {
+            } else if (hasQcow2Snapshot(ssOverlay, "cp_swiftshader_ready")) {
                 params.diskImagePath = ssOverlay;
                 params.loadVmSnapshot = "cp_swiftshader_ready";
             }

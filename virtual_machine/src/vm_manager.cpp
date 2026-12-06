@@ -355,22 +355,8 @@ bool VmManager::startVm(const std::string &romName,
     bet::BetSystem::instance().startSession(romName, "5.4.x", "1.0.0");
 
     // 6. Spawn QEMU
-#if defined(_WIN32) || defined(_WIN64)
-    system("powershell -Command \"Stop-Process -Name 'qemu-system-aarch64' "
-           "-Force -ErrorAction SilentlyContinue\"");
-#endif
-    m_timer.start();
-    if (!m_launcher->start(qemuPath, args)) {
-      LOG_QEMU_ERROR(
-          "VmManager: Process launch failed. Cleaning up temporary folders...");
-      BootAssetLoader::cleanTempAssets(tempDir);
-      return false;
-    }
-
-    // 7. Connect VNC frame receiver to QEMU display scanout (127.0.0.1:5900)
-    m_vncReceiver->connectToServer("127.0.0.1", 5900);
-
-    // 7b. For Windows GPU (angle_d3d11), start AngleHostServer on :7780
+    // 6b. For Windows GPU (angle_d3d11), start AngleHostServer on :7780 BEFORE QEMU
+    // so QEMU SLIRP guestfwd=tcp:10.0.2.2:7780-tcp:127.0.0.1:7780 connects cleanly.
     if (m_activeGraphicsMode == "angle_d3d11") {
       m_angleServer = std::make_unique<gles_remoting::AngleHostServer>();
       if (m_angleServer->Start(7780, [this](uint32_t w, uint32_t h, const std::vector<uint8_t>& rgba) {
@@ -386,7 +372,26 @@ bool VmManager::startVm(const std::string &romName,
       }
     }
 
-    // 7c. For DRM modes (ANGLE D3D11 / SwiftShader / Adreno), stream live DRM scanout frames
+#if defined(_WIN32) || defined(_WIN64)
+    system("powershell -Command \"Stop-Process -Name 'qemu-system-aarch64' "
+           "-Force -ErrorAction SilentlyContinue\"");
+#endif
+    m_timer.start();
+    if (!m_launcher->start(qemuPath, args)) {
+      if (m_angleServer) {
+        m_angleServer->Stop();
+        m_angleServer.reset();
+      }
+      LOG_QEMU_ERROR(
+          "VmManager: Process launch failed. Cleaning up temporary folders...");
+      BootAssetLoader::cleanTempAssets(tempDir);
+      return false;
+    }
+
+    // 7. Connect VNC frame receiver to QEMU display scanout (127.0.0.1:5900)
+    m_vncReceiver->connectToServer("127.0.0.1", 5900);
+
+    // 7b. For DRM modes (ANGLE D3D11 / SwiftShader / Adreno), stream live DRM scanout frames
     // via QMP
     if (isDrmMode) {
       startDrmWorker(interceptEnabled ? 1238 : 1294, useStaticAdrenoScatter, useStaticSwiftShaderScatter);
