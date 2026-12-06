@@ -422,6 +422,11 @@ int main(int argc, char *argv[]) {
     std::string net_arg = (args.gpu_mode == "swiftshader")
         ? "-netdev user,id=net0,hostfwd=tcp::7777-:7777 -device virtio-net-pci,netdev=net0 "
         : "";
+    if (args.gpu_mode == "swiftshader" &&
+        (args.initrd.find("fast") != std::string::npos ||
+         args.drive.find("fast") != std::string::npos)) {
+      net_arg += "-device virtio-serial-pci -chardev null,id=log0 -device virtconsole,chardev=log0 ";
+    }
     std::string serial_arg = (args.serial_port > 0)
         ? ("-serial \"tcp:127.0.0.1:" + std::to_string(args.serial_port) + ",server,nowait\" ")
         : "-serial \"file:C:\\qemu_work\\sf_console.log\" ";
@@ -579,15 +584,6 @@ int main(int argc, char *argv[]) {
         std::cout << "[*] Running one-shot GDB+QMP DRM plane discovery on "
                   << args.gdb_host << ":" << args.gdb_port << "...\n";
         drm_tracker->DiscoverWithGdb(args.gdb_host, args.gdb_port, *live_qmp_session, *raw_qmp_ptr, 900);
-      });
-    } else {
-      discovery_thread = std::thread([&]() {
-        for (int i = 0; i < 60 && !stop_bg_discovery.load(); ++i) {
-          if (live_qmp_session->Connect(args.qmp_host, args.qmp_port, 500)) {
-            break;
-          }
-          std::this_thread::sleep_for(std::chrono::milliseconds(250));
-        }
       });
     }
     pixel_source = std::move(qmp_src);

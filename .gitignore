@@ -217,3 +217,4 @@ phase7_*.md
 .agents/autopilot/state.json
 .agents/skills/phase-autopilot/SKILL.md
 .agents/autopilot/handoff.md
+docs/gpu_backlog.md
