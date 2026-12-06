@@ -172,13 +172,7 @@ QemuConfigParameters VmConfigurationBuilder::build(
     }
 
     if (!options.coldBoot) {
-        if (!options.snapshotOverlayPath.empty() &&
-            options.snapshotOverlayPath != "auto" &&
-            options.snapshotOverlayPath != "__cold_boot__" &&
-            std::filesystem::exists(options.snapshotOverlayPath)) {
-            params.diskImagePath = options.snapshotOverlayPath;
-            params.loadVmSnapshot = options.snapshotName;
-        } else if (useVirtioGpu) {
+        if (useVirtioGpu) {
             const std::string vgFastOverlay = "C:/qemu_work/emmc_overlay_virtio_gpu_fast.qcow2";
             if (std::filesystem::exists(vgFastOverlay)) {
                 params.diskImagePath = vgFastOverlay;
@@ -186,6 +180,12 @@ QemuConfigParameters VmConfigurationBuilder::build(
                     params.loadVmSnapshot = "cp_virtio_gpu_ready";
                 }
             }
+        } else if (!options.snapshotOverlayPath.empty() &&
+            options.snapshotOverlayPath != "auto" &&
+            options.snapshotOverlayPath != "__cold_boot__" &&
+            std::filesystem::exists(options.snapshotOverlayPath)) {
+            params.diskImagePath = options.snapshotOverlayPath;
+            params.loadVmSnapshot = options.snapshotName;
         } else if (isSwiftShaderLike) {
             const std::string angleFastOverlay = "C:/qemu_work/emmc_overlay_angle_d3d11_fast.qcow2";
             const std::string fastOverlay = "C:/qemu_work/emmc_overlay_swiftshader_fast.qcow2";

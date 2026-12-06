@@ -80,7 +80,7 @@ QStringList QemuArguments::build(const QemuConfigParameters& params) {
         params.ramdiskPath.find("fast") != std::string::npos ||
         params.ramdiskPath.find("virtio_gpu") != std::string::npos) {
         args << "-device" << "virtio-serial-pci"
-             << "-chardev" << "null,id=log0"
+             << "-chardev" << "file,id=log0,path=logs/guest_logcat.log"
              << "-device" << "virtconsole,chardev=log0";
     }
 
