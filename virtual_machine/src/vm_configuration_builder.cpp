@@ -180,9 +180,11 @@ QemuConfigParameters VmConfigurationBuilder::build(
             params.loadVmSnapshot = options.snapshotName;
         } else if (useVirtioGpu) {
             const std::string vgFastOverlay = "C:/qemu_work/emmc_overlay_virtio_gpu_fast.qcow2";
-            if (cores == 4 && hasQcow2Snapshot(vgFastOverlay, "cp_virtio_gpu_ready")) {
+            if (std::filesystem::exists(vgFastOverlay)) {
                 params.diskImagePath = vgFastOverlay;
-                params.loadVmSnapshot = "cp_virtio_gpu_ready";
+                if (cores == 4 && hasQcow2Snapshot(vgFastOverlay, "cp_virtio_gpu_ready")) {
+                    params.loadVmSnapshot = "cp_virtio_gpu_ready";
+                }
             }
         } else if (isSwiftShaderLike) {
             const std::string angleFastOverlay = "C:/qemu_work/emmc_overlay_angle_d3d11_fast.qcow2";
