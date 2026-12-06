@@ -276,9 +276,10 @@ bool VmManager::startVm(const std::string &romName,
 
   // 5. Configure GDB stub for SMC interception or live DRM scanout discovery
   // The interceptor requires the QCOM SCM function to be in the resolver.
-  const bool isDrmMode = (m_activeGraphicsMode == "angle_d3d11" ||
+  const bool isVirtioGpu = (params.displayDevice == "virtio-gpu-gl-pci");
+  const bool isDrmMode = (!isVirtioGpu && (m_activeGraphicsMode == "angle_d3d11" ||
                           m_activeGraphicsMode == "swiftshader" ||
-                          m_activeGraphicsMode == "adreno");
+                          m_activeGraphicsMode == "adreno"));
   const bool isSwiftShaderLike = (m_activeGraphicsMode == "angle_d3d11" ||
                                   m_activeGraphicsMode == "swiftshader");
   const bool useFastSwiftShaderScatter =
@@ -300,7 +301,9 @@ bool VmManager::startVm(const std::string &romName,
       (isSwiftShaderLike && !options.coldBoot &&
        std::filesystem::exists(swiftshaderPlaneJson));
   bool interceptEnabled = false;
-  if (isDrmMode) {
+  if (isVirtioGpu) {
+    // CustomAndroidQEMU provides native [QE-SCM]; virgl renders via host GPU directly.
+  } else if (isDrmMode) {
     // CustomAndroidQEMU provides native [QE-SCM]; keep GDB :1294 free for
     // DrmScanoutTracker.
       if (!useStaticAdrenoScatter && !useStaticSwiftShaderScatter) {
@@ -358,7 +361,7 @@ bool VmManager::startVm(const std::string &romName,
     // 6. Spawn QEMU
     // 6b. For Windows GPU (angle_d3d11), start AngleHostServer on :7780 BEFORE QEMU
     // so QEMU SLIRP guestfwd=tcp:10.0.2.2:7780-tcp:127.0.0.1:7780 connects cleanly.
-    if (m_activeGraphicsMode == "angle_d3d11") {
+    if (params.enableGlesRemoting && m_activeGraphicsMode == "angle_d3d11") {
       m_angleServer = std::make_unique<gles_remoting::AngleHostServer>();
       if (m_angleServer->Start(7780, [this](uint32_t w, uint32_t h, const std::vector<uint8_t>& rgba) {
             QByteArray bytes(reinterpret_cast<const char*>(rgba.data()), static_cast<qsizetype>(rgba.size()));

@@ -80,13 +80,23 @@ QemuConfigParameters VmConfigurationBuilder::build(
     params.graphicsMode = mode;
     params.biosPath = "C:/Users/ABISIN RAJ/Desktop/Projects/CustomAndroidQEMU/pc-bios";
 
-    const bool isSwiftShaderLike = (mode == "swiftshader" || mode == "angle_d3d11");
-    const bool isDrmMode = (isSwiftShaderLike || mode == "adreno");
-    params.enableGlesRemoting = (mode == "angle_d3d11");
+    const bool useVirtioGpu =
+        (mode == "angle_d3d11" &&
+         std::filesystem::exists("C:/qemu_work/kernel_virtio_gpu.img") &&
+         std::filesystem::exists("C:/qemu_work/boot_ramdisk_virtio_gpu.gz") &&
+         std::filesystem::exists("C:/qemu_work/virt_virtio_gpu_4core.dtb"));
+    const bool isSwiftShaderLike = (mode == "swiftshader" || (mode == "angle_d3d11" && !useVirtioGpu));
+    const bool isDrmMode = (useVirtioGpu || isSwiftShaderLike || mode == "adreno");
+    if (useVirtioGpu) {
+        params.displayDevice = "virtio-gpu-gl-pci";
+    }
+    params.enableGlesRemoting = (mode == "angle_d3d11" && !useVirtioGpu);
     params.glesRemotingPort = 7780;
 
     // Kernel selection by graphics mode
-    if (isDrmMode) {
+    if (useVirtioGpu) {
+        params.kernelPath = "C:/qemu_work/kernel_virtio_gpu.img";
+    } else if (isDrmMode) {
         params.kernelPath = firstExistingPath({
             "C:/qemu_work/kernel_kgsl_d8_8.img",
             "C:/qemu_work/kernel.img"
@@ -106,7 +116,9 @@ QemuConfigParameters VmConfigurationBuilder::build(
                    std::filesystem::exists("C:/qemu_work/emmc_overlay_swiftshader_fast.qcow2"))) ||
                  options.snapshotOverlayPath.find("fast") != std::string::npos)
               : std::filesystem::exists("C:/qemu_work/boot_ramdisk_swiftshader_fast.gz")));
-    if (isSwiftShaderLike) {
+    if (useVirtioGpu) {
+        params.ramdiskPath = "C:/qemu_work/boot_ramdisk_virtio_gpu.gz";
+    } else if (isSwiftShaderLike) {
         std::vector<std::string> ssRamdisks;
         if (preferFastSwiftShader) {
             ssRamdisks.push_back("C:/qemu_work/boot_ramdisk_swiftshader_fast.gz");
@@ -128,7 +140,9 @@ QemuConfigParameters VmConfigurationBuilder::build(
     }
 
     // DTB selection matching graphics mode & CPU core count
-    if (isDrmMode) {
+    if (useVirtioGpu) {
+        params.dtbPath = "C:/qemu_work/virt_virtio_gpu_4core.dtb";
+    } else if (isDrmMode) {
         std::vector<std::string> dtbCandidates;
         if (cores >= 8) {
             dtbCandidates.push_back("C:/qemu_work/virt_hw442_8core.dtb");
@@ -164,6 +178,12 @@ QemuConfigParameters VmConfigurationBuilder::build(
             std::filesystem::exists(options.snapshotOverlayPath)) {
             params.diskImagePath = options.snapshotOverlayPath;
             params.loadVmSnapshot = options.snapshotName;
+        } else if (useVirtioGpu) {
+            const std::string vgFastOverlay = "C:/qemu_work/emmc_overlay_virtio_gpu_fast.qcow2";
+            if (cores == 4 && hasQcow2Snapshot(vgFastOverlay, "cp_virtio_gpu_ready")) {
+                params.diskImagePath = vgFastOverlay;
+                params.loadVmSnapshot = "cp_virtio_gpu_ready";
+            }
         } else if (isSwiftShaderLike) {
             const std::string angleFastOverlay = "C:/qemu_work/emmc_overlay_angle_d3d11_fast.qcow2";
             const std::string fastOverlay = "C:/qemu_work/emmc_overlay_swiftshader_fast.qcow2";

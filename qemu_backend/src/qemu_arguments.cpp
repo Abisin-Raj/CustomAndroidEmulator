@@ -23,6 +23,9 @@ QStringList QemuArguments::build(const QemuConfigParameters& params) {
     } else if (params.enableVnc) {
         if (!params.displayDevice.empty()) {
             args << "-device" << QString::fromStdString(params.displayDevice);
+            if (params.displayDevice == "virtio-gpu-gl-pci") {
+                args << "-display" << "egl-headless";
+            }
         }
         args << "-vnc" << QString::fromStdString(params.vncAddress);
     }
@@ -72,7 +75,8 @@ QStringList QemuArguments::build(const QemuConfigParameters& params) {
     }
 
     if (params.diskImagePath.find("fast") != std::string::npos ||
-        params.ramdiskPath.find("fast") != std::string::npos) {
+        params.ramdiskPath.find("fast") != std::string::npos ||
+        params.ramdiskPath.find("virtio_gpu") != std::string::npos) {
         args << "-device" << "virtio-serial-pci"
              << "-chardev" << "null,id=log0"
              << "-device" << "virtconsole,chardev=log0";
