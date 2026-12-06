@@ -99,10 +99,13 @@ QemuConfigParameters VmConfigurationBuilder::build(
 
     // Ramdisk selection by graphics mode
     const bool preferFastSwiftShader =
-        (isSwiftShaderLike && !options.coldBoot &&
-         ((options.snapshotOverlayPath == "auto" && cores == 4 &&
-           std::filesystem::exists("C:/qemu_work/emmc_overlay_swiftshader_fast.qcow2")) ||
-          options.snapshotOverlayPath.find("fast") != std::string::npos));
+        (isSwiftShaderLike &&
+         (!options.coldBoot
+              ? ((options.snapshotOverlayPath == "auto" && cores == 4 &&
+                  (std::filesystem::exists("C:/qemu_work/emmc_overlay_angle_d3d11_fast.qcow2") ||
+                   std::filesystem::exists("C:/qemu_work/emmc_overlay_swiftshader_fast.qcow2"))) ||
+                 options.snapshotOverlayPath.find("fast") != std::string::npos)
+              : std::filesystem::exists("C:/qemu_work/boot_ramdisk_swiftshader_fast.gz")));
     if (isSwiftShaderLike) {
         std::vector<std::string> ssRamdisks;
         if (preferFastSwiftShader) {
@@ -162,9 +165,13 @@ QemuConfigParameters VmConfigurationBuilder::build(
             params.diskImagePath = options.snapshotOverlayPath;
             params.loadVmSnapshot = options.snapshotName;
         } else if (isSwiftShaderLike) {
+            const std::string angleFastOverlay = "C:/qemu_work/emmc_overlay_angle_d3d11_fast.qcow2";
             const std::string fastOverlay = "C:/qemu_work/emmc_overlay_swiftshader_fast.qcow2";
             const std::string ssOverlay = "C:/qemu_work/emmc_overlay_swiftshader_" + std::to_string(cores) + "core.qcow2";
-            if (cores == 4 && hasQcow2Snapshot(fastOverlay, "cp_swiftshader_ready")) {
+            if (mode == "angle_d3d11" && cores == 4 && hasQcow2Snapshot(angleFastOverlay, "cp_angle_d3d11_ready")) {
+                params.diskImagePath = angleFastOverlay;
+                params.loadVmSnapshot = "cp_angle_d3d11_ready";
+            } else if (cores == 4 && hasQcow2Snapshot(fastOverlay, "cp_swiftshader_ready")) {
                 params.diskImagePath = fastOverlay;
                 params.loadVmSnapshot = "cp_swiftshader_ready";
             } else if (hasQcow2Snapshot(ssOverlay, "cp_swiftshader_ready")) {

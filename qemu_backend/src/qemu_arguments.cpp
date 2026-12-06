@@ -10,7 +10,7 @@ QStringList QemuArguments::build(const QemuConfigParameters& params) {
 
     args << "-M" << QString::fromStdString(params.machine);
     if (params.enableMttcg && !params.smp.empty() && params.smp != "1") {
-        args << "-accel" << "tcg,thread=multi";
+        args << "-accel" << "tcg,thread=multi,tb-size=2048";
     }
     args << "-cpu" << QString::fromStdString(params.cpu);
     if (!params.smp.empty()) {
@@ -67,8 +67,8 @@ QStringList QemuArguments::build(const QemuConfigParameters& params) {
     // input_bridge inside the guest listens on :7777. We forward host port
     // params.inputBridgeHostPort → guest :7777 so the Qt host can send key events.
     if (params.enableInputBridge) {
-        QString hostfwd = QString("user,id=net0,hostfwd=tcp::%1-:7777").arg(params.inputBridgeHostPort);
-        args << "-netdev" << hostfwd << "-device" << "virtio-net-pci,netdev=net0";
+        QString netdevArg = QString("user,id=net0,hostfwd=tcp::%1-:7777").arg(params.inputBridgeHostPort);
+        args << "-netdev" << netdevArg << "-device" << "virtio-net-pci,netdev=net0";
     }
 
     if (params.diskImagePath.find("fast") != std::string::npos ||

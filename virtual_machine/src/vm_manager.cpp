@@ -285,7 +285,8 @@ bool VmManager::startVm(const std::string &romName,
       (isSwiftShaderLike && !options.coldBoot &&
        (options.snapshotOverlayPath.find("fast") != std::string::npos ||
         (options.snapshotOverlayPath == "auto" && m_activeCpuCores == 4 &&
-         std::filesystem::exists("C:/qemu_work/emmc_overlay_swiftshader_fast.qcow2"))) &&
+         (std::filesystem::exists("C:/qemu_work/emmc_overlay_angle_d3d11_fast.qcow2") ||
+          std::filesystem::exists("C:/qemu_work/emmc_overlay_swiftshader_fast.qcow2")))) &&
        std::filesystem::exists("C:/qemu_work/swiftshader_fast_scatterlist.json"));
   const std::string swiftshaderPlaneJson = useFastSwiftShaderScatter
       ? "C:/qemu_work/swiftshader_fast_scatterlist.json"
@@ -756,10 +757,6 @@ bool VmManager::startVm(const std::string &romName,
 
   void VmManager::startDrmWorker(quint16 gdbPort, bool useStaticAdrenoScatter, bool useStaticSwiftShaderScatter) {
     stopDrmWorker();
-  if (m_angleServer) {
-    m_angleServer->Stop();
-    m_angleServer.reset();
-  }
     m_drmStop.store(false);
 
     m_drmThread = std::thread([this, gdbPort, useStaticAdrenoScatter, useStaticSwiftShaderScatter]() {
@@ -864,7 +861,7 @@ bool VmManager::startVm(const std::string &romName,
                 Q_ARG(QByteArray, payload));
           }
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        std::this_thread::sleep_for(std::chrono::milliseconds(33));
       }
       drmSrc.Shutdown();
     });
