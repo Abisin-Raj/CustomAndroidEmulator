@@ -141,7 +141,9 @@ QemuConfigParameters VmConfigurationBuilder::build(
 
     // DTB selection matching graphics mode & CPU core count
     if (useVirtioGpu) {
-        params.dtbPath = "C:/qemu_work/virt_virtio_gpu_4core.dtb";
+        params.dtbPath = (cores >= 8 && std::filesystem::exists("C:/qemu_work/virt_virtio_gpu_8core.dtb"))
+                           ? "C:/qemu_work/virt_virtio_gpu_8core.dtb"
+                           : "C:/qemu_work/virt_virtio_gpu_4core.dtb";
     } else if (isDrmMode) {
         std::vector<std::string> dtbCandidates;
         if (cores >= 8) {
