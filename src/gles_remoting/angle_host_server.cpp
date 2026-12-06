@@ -222,20 +222,20 @@ bool AngleHostServer::DispatchPacket(const WireHeader& hdr, const std::vector<ui
     outStatus = 0;
 
     switch (static_cast<WireOpcode>(hdr.opcode)) {
-    case WireOpcode::HELLO:
+    case WireOpcode::OP_HELLO:
         AppendVal<uint32_t>(outResp, 1); // protocol v1
         return true;
 
-    case WireOpcode::EGL_GET_DISPLAY:
+    case WireOpcode::OP_EGL_GET_DISPLAY:
         AppendVal<uint64_t>(outResp, 1);
         return true;
 
-    case WireOpcode::EGL_INITIALIZE:
+    case WireOpcode::OP_EGL_INITIALIZE:
         AppendVal<int32_t>(outResp, 1);
         AppendVal<int32_t>(outResp, 4);
         return true;
 
-    case WireOpcode::EGL_CREATE_CONTEXT: {
+    case WireOpcode::OP_EGL_CREATE_CONTEXT: {
         const EGLint ctxAttrs[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
         EGLContext ctx = eglCreateContext(dpy, static_cast<EGLConfig>(m_eglConfig), EGL_NO_CONTEXT, ctxAttrs);
         uint64_t h = (ctx != EGL_NO_CONTEXT) ? m_nextHandle++ : 0;
@@ -244,8 +244,8 @@ bool AngleHostServer::DispatchPacket(const WireHeader& hdr, const std::vector<ui
         return true;
     }
 
-    case WireOpcode::EGL_CREATE_PBUFFER_SURFACE:
-    case WireOpcode::EGL_CREATE_WINDOW_SURFACE: {
+    case WireOpcode::OP_EGL_CREATE_PBUFFER_SURFACE:
+    case WireOpcode::OP_EGL_CREATE_WINDOW_SURFACE: {
         uint32_t w = 1080, h = 2340;
         ReadVal(req, off, w);
         ReadVal(req, off, h);
@@ -257,7 +257,7 @@ bool AngleHostServer::DispatchPacket(const WireHeader& hdr, const std::vector<ui
         return true;
     }
 
-    case WireOpcode::EGL_MAKE_CURRENT: {
+    case WireOpcode::OP_EGL_MAKE_CURRENT: {
         uint64_t drawH = 0, readH = 0, ctxH = 0;
         ReadVal(req, off, drawH);
         ReadVal(req, off, readH);
@@ -270,7 +270,7 @@ bool AngleHostServer::DispatchPacket(const WireHeader& hdr, const std::vector<ui
         return true;
     }
 
-    case WireOpcode::EGL_SWAP_BUFFERS: {
+    case WireOpcode::OP_EGL_SWAP_BUFFERS: {
         uint64_t surfH = 0;
         ReadVal(req, off, surfH);
         auto it = m_surfaces.find(surfH);
@@ -289,7 +289,7 @@ bool AngleHostServer::DispatchPacket(const WireHeader& hdr, const std::vector<ui
         return true;
     }
 
-    case WireOpcode::GL_VIEWPORT: {
+    case WireOpcode::OP_GL_VIEWPORT: {
         int32_t x = 0, y = 0, w = 0, h = 0;
         ReadVal(req, off, x);
         ReadVal(req, off, y);
@@ -299,7 +299,7 @@ bool AngleHostServer::DispatchPacket(const WireHeader& hdr, const std::vector<ui
         return true;
     }
 
-    case WireOpcode::GL_CLEAR_COLOR: {
+    case WireOpcode::OP_GL_CLEAR_COLOR: {
         float r = 0, g = 0, b = 0, a = 1;
         ReadVal(req, off, r);
         ReadVal(req, off, g);
@@ -309,18 +309,18 @@ bool AngleHostServer::DispatchPacket(const WireHeader& hdr, const std::vector<ui
         return true;
     }
 
-    case WireOpcode::GL_CLEAR: {
+    case WireOpcode::OP_GL_CLEAR: {
         uint32_t mask = 0;
         ReadVal(req, off, mask);
         glClear(mask);
         return true;
     }
 
-    case WireOpcode::GL_FLUSH:
+    case WireOpcode::OP_GL_FLUSH:
         glFlush();
         return true;
 
-    case WireOpcode::GL_FINISH:
+    case WireOpcode::OP_GL_FINISH:
         glFinish();
         return true;
 
