@@ -22,12 +22,16 @@ QStringList QemuArguments::build(const QemuConfigParameters& params) {
         args << "-nographic";
     } else if (params.enableVnc) {
         if (!params.displayDevice.empty()) {
-            args << "-device" << QString::fromStdString(params.displayDevice);
             if (params.displayDevice == "virtio-gpu-gl-pci") {
-                args << "-display" << "egl-headless";
+                args << "-device" << "virtio-gpu-gl-pci,xres=1080,yres=2340";
+                args << "-display" << "sdl,gl=on";
+            } else {
+                args << "-device" << QString::fromStdString(params.displayDevice);
+                args << "-vnc" << QString::fromStdString(params.vncAddress);
             }
+        } else {
+            args << "-vnc" << QString::fromStdString(params.vncAddress);
         }
-        args << "-vnc" << QString::fromStdString(params.vncAddress);
     }
 
     if (!params.kernelPath.empty()) {
