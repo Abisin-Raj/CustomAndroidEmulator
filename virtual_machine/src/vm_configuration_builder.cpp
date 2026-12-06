@@ -63,7 +63,10 @@ QemuConfigParameters VmConfigurationBuilder::build(
     params.graphicsMode = mode;
     params.biosPath = "C:/Users/ABISIN RAJ/Desktop/Projects/CustomAndroidQEMU/pc-bios";
 
-    const bool isDrmMode = (mode == "swiftshader" || mode == "adreno");
+    const bool isSwiftShaderLike = (mode == "swiftshader" || mode == "angle_d3d11");
+    const bool isDrmMode = (isSwiftShaderLike || mode == "adreno");
+    params.enableGlesRemoting = (mode == "angle_d3d11");
+    params.glesRemotingPort = 7780;
 
     // Kernel selection by graphics mode
     if (isDrmMode) {
@@ -79,11 +82,11 @@ QemuConfigParameters VmConfigurationBuilder::build(
 
     // Ramdisk selection by graphics mode
     const bool preferFastSwiftShader =
-        (mode == "swiftshader" && !options.coldBoot &&
+        (isSwiftShaderLike && !options.coldBoot &&
          ((options.snapshotOverlayPath == "auto" && cores == 4 &&
            std::filesystem::exists("C:/qemu_work/emmc_overlay_swiftshader_fast.qcow2")) ||
           options.snapshotOverlayPath.find("fast") != std::string::npos));
-    if (mode == "swiftshader") {
+    if (isSwiftShaderLike) {
         std::vector<std::string> ssRamdisks;
         if (preferFastSwiftShader) {
             ssRamdisks.push_back("C:/qemu_work/boot_ramdisk_swiftshader_fast.gz");
@@ -141,7 +144,7 @@ QemuConfigParameters VmConfigurationBuilder::build(
             std::filesystem::exists(options.snapshotOverlayPath)) {
             params.diskImagePath = options.snapshotOverlayPath;
             params.loadVmSnapshot = options.snapshotName;
-        } else if (mode == "swiftshader") {
+        } else if (isSwiftShaderLike) {
             const std::string fastOverlay = "C:/qemu_work/emmc_overlay_swiftshader_fast.qcow2";
             const std::string ssOverlay = "C:/qemu_work/emmc_overlay_swiftshader_" + std::to_string(cores) + "core.qcow2";
             if (cores == 4 && std::filesystem::exists(fastOverlay)) {

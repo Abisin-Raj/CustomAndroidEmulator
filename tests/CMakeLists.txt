@@ -45,3 +45,7 @@ target_link_libraries(test_qmp_session PRIVATE
 add_executable(test_adreno_gpu_renderer test_adreno_gpu_renderer.cpp)
 target_link_libraries(test_adreno_gpu_renderer PRIVATE emulator_runtime)
 add_test(NAME test_adreno_gpu_renderer COMMAND test_adreno_gpu_renderer)
+
+add_executable(test_gles_remoting test_gles_remoting.cpp)
+target_link_libraries(test_gles_remoting PRIVATE gles_remoting)
+add_test(NAME test_gles_remoting COMMAND test_gles_remoting)

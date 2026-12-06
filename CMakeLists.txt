@@ -28,6 +28,7 @@ add_subdirectory(src/binder)
 add_subdirectory(src/input)
 add_subdirectory(src/milestones)
 add_subdirectory(src/runtime)
+add_subdirectory(src/gles_remoting)
 add_subdirectory(core)
 
 

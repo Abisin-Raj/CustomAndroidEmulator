@@ -324,6 +324,197 @@ bool AngleHostServer::DispatchPacket(const WireHeader& hdr, const std::vector<ui
         glFinish();
         return true;
 
+    case WireOpcode::OP_GL_GET_ERROR:
+        AppendVal<uint32_t>(outResp, static_cast<uint32_t>(glGetError()));
+        return true;
+
+    case WireOpcode::OP_GL_GET_STRING: {
+        uint32_t name = 0;
+        ReadVal(req, off, name);
+        const char* s = reinterpret_cast<const char*>(glGetString(name));
+        std::string str = s ? s : "";
+        uint32_t len = static_cast<uint32_t>(str.size());
+        AppendVal<uint32_t>(outResp, len);
+        outResp.insert(outResp.end(), str.begin(), str.end());
+        return true;
+    }
+
+    case WireOpcode::OP_GL_GET_INTEGERV: {
+        uint32_t pname = 0;
+        ReadVal(req, off, pname);
+        GLint val = 0;
+        glGetIntegerv(pname, &val);
+        AppendVal<int32_t>(outResp, static_cast<int32_t>(val));
+        return true;
+    }
+
+    case WireOpcode::OP_GL_CREATE_SHADER: {
+        uint32_t type = 0;
+        ReadVal(req, off, type);
+        GLuint sh = glCreateShader(type);
+        AppendVal<uint32_t>(outResp, sh);
+        return true;
+    }
+
+    case WireOpcode::OP_GL_SHADER_SOURCE: {
+        uint32_t sh = 0, len = 0;
+        ReadVal(req, off, sh);
+        ReadVal(req, off, len);
+        if (off + len > req.size()) { outStatus = -1; return false; }
+        std::string src(reinterpret_cast<const char*>(req.data() + off), len);
+        const char* p = src.c_str();
+        GLint slen = static_cast<GLint>(len);
+        glShaderSource(sh, 1, &p, &slen);
+        return true;
+    }
+
+    case WireOpcode::OP_GL_COMPILE_SHADER: {
+        uint32_t sh = 0;
+        ReadVal(req, off, sh);
+        glCompileShader(sh);
+        GLint ok = 0;
+        glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
+        AppendVal<int32_t>(outResp, ok);
+        return true;
+    }
+
+    case WireOpcode::OP_GL_CREATE_PROGRAM:
+        AppendVal<uint32_t>(outResp, glCreateProgram());
+        return true;
+
+    case WireOpcode::OP_GL_ATTACH_SHADER: {
+        uint32_t prog = 0, sh = 0;
+        ReadVal(req, off, prog);
+        ReadVal(req, off, sh);
+        glAttachShader(prog, sh);
+        return true;
+    }
+
+    case WireOpcode::OP_GL_LINK_PROGRAM: {
+        uint32_t prog = 0;
+        ReadVal(req, off, prog);
+        glLinkProgram(prog);
+        GLint ok = 0;
+        glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+        AppendVal<int32_t>(outResp, ok);
+        return true;
+    }
+
+    case WireOpcode::OP_GL_USE_PROGRAM: {
+        uint32_t prog = 0;
+        ReadVal(req, off, prog);
+        glUseProgram(prog);
+        return true;
+    }
+
+    case WireOpcode::OP_GL_GEN_BUFFERS: {
+        uint32_t n = 1;
+        ReadVal(req, off, n);
+        if (n > 256) n = 256;
+        std::vector<GLuint> ids(n);
+        glGenBuffers(static_cast<GLsizei>(n), ids.data());
+        for (uint32_t id : ids) AppendVal<uint32_t>(outResp, id);
+        return true;
+    }
+
+    case WireOpcode::OP_GL_BIND_BUFFER: {
+        uint32_t target = 0, buf = 0;
+        ReadVal(req, off, target);
+        ReadVal(req, off, buf);
+        glBindBuffer(target, buf);
+        return true;
+    }
+
+    case WireOpcode::OP_GL_BUFFER_DATA: {
+        uint32_t target = 0, size = 0, usage = 0;
+        ReadVal(req, off, target);
+        ReadVal(req, off, size);
+        ReadVal(req, off, usage);
+        if (off + size > req.size()) { outStatus = -1; return false; }
+        glBufferData(target, static_cast<GLsizeiptr>(size), size ? (req.data() + off) : nullptr, usage);
+        return true;
+    }
+
+    case WireOpcode::OP_GL_GEN_TEXTURES: {
+        uint32_t n = 1;
+        ReadVal(req, off, n);
+        if (n > 256) n = 256;
+        std::vector<GLuint> ids(n);
+        glGenTextures(static_cast<GLsizei>(n), ids.data());
+        for (uint32_t id : ids) AppendVal<uint32_t>(outResp, id);
+        return true;
+    }
+
+    case WireOpcode::OP_GL_BIND_TEXTURE: {
+        uint32_t target = 0, tex = 0;
+        ReadVal(req, off, target);
+        ReadVal(req, off, tex);
+        glBindTexture(target, tex);
+        return true;
+    }
+
+    case WireOpcode::OP_GL_TEX_IMAGE_2D: {
+        uint32_t target = 0, internalFmt = 0, fmt = 0, type = 0, dataBytes = 0;
+        int32_t level = 0, w = 0, h = 0, border = 0;
+        ReadVal(req, off, target);
+        ReadVal(req, off, level);
+        ReadVal(req, off, internalFmt);
+        ReadVal(req, off, w);
+        ReadVal(req, off, h);
+        ReadVal(req, off, border);
+        ReadVal(req, off, fmt);
+        ReadVal(req, off, type);
+        ReadVal(req, off, dataBytes);
+        if (off + dataBytes > req.size()) { outStatus = -1; return false; }
+        glTexImage2D(target, level, static_cast<GLint>(internalFmt), w, h, border, fmt, type,
+                     dataBytes ? (req.data() + off) : nullptr);
+        return true;
+    }
+
+    case WireOpcode::OP_GL_ENABLE_VERTEX_ATTRIB_ARRAY: {
+        uint32_t idx = 0;
+        ReadVal(req, off, idx);
+        glEnableVertexAttribArray(idx);
+        return true;
+    }
+
+    case WireOpcode::OP_GL_VERTEX_ATTRIB_POINTER: {
+        uint32_t idx = 0, type = 0, ptrOffset = 0;
+        int32_t size = 0, stride = 0;
+        uint8_t normalized = 0;
+        ReadVal(req, off, idx);
+        ReadVal(req, off, size);
+        ReadVal(req, off, type);
+        ReadVal(req, off, normalized);
+        ReadVal(req, off, stride);
+        ReadVal(req, off, ptrOffset);
+        glVertexAttribPointer(idx, size, type, normalized, stride,
+                              reinterpret_cast<const void*>(static_cast<uintptr_t>(ptrOffset)));
+        return true;
+    }
+
+    case WireOpcode::OP_GL_DRAW_ARRAYS: {
+        uint32_t mode = 0;
+        int32_t first = 0, count = 0;
+        ReadVal(req, off, mode);
+        ReadVal(req, off, first);
+        ReadVal(req, off, count);
+        glDrawArrays(mode, first, count);
+        return true;
+    }
+
+    case WireOpcode::OP_GL_DRAW_ELEMENTS: {
+        uint32_t mode = 0, type = 0, ptrOffset = 0;
+        int32_t count = 0;
+        ReadVal(req, off, mode);
+        ReadVal(req, off, count);
+        ReadVal(req, off, type);
+        ReadVal(req, off, ptrOffset);
+        glDrawElements(mode, count, type,
+                       reinterpret_cast<const void*>(static_cast<uintptr_t>(ptrOffset)));
+        return true;
+    }
+
     default:
         outStatus = -1;
         return false;

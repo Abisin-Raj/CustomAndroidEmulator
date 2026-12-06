@@ -43,7 +43,8 @@ std::filesystem::path ConfigManager::getProfilesFilePath() {
 std::string ConfigManager::normalizeGraphicsMode(const std::string& mode) {
     if (mode == "adreno" || mode == "kgsl") return "adreno";
     if (mode == "ramfb" || mode == "legacy") return "ramfb";
-    return "swiftshader";
+    if (mode == "swiftshader") return "swiftshader";
+    return "angle_d3d11";
 }
 
 int ConfigManager::normalizeCpuCores(int cores) {
@@ -67,7 +68,7 @@ void ConfigManager::setQemuPath(const std::string& path) {
 
 std::string ConfigManager::getGraphicsMode() {
     auto j = readJsonOrEmpty(getSettingsFilePath());
-    return normalizeGraphicsMode(j.value("graphics_mode", "swiftshader"));
+    return normalizeGraphicsMode(j.value("graphics_mode", "angle_d3d11"));
 }
 
 void ConfigManager::setGraphicsMode(const std::string& mode) {
@@ -179,7 +180,7 @@ void ConfigManager::initializeDefaultConfigs() {
         settingsDirty = true;
     }
     if (!settingsJson.contains("graphics_mode")) {
-        settingsJson["graphics_mode"] = "swiftshader";
+        settingsJson["graphics_mode"] = "angle_d3d11";
         settingsDirty = true;
     }
     if (!settingsJson.contains("cpu_cores")) {
@@ -203,7 +204,7 @@ void ConfigManager::initializeDefaultConfigs() {
             {"machine", "virt"},
             {"memory", "1024M"},
             {"nographic", true},
-            {"graphics_mode", "swiftshader"},
+            {"graphics_mode", "angle_d3d11"},
             {"cpu_cores", 4},
             {"mttcg_enabled", true}
         };
@@ -213,7 +214,7 @@ void ConfigManager::initializeDefaultConfigs() {
             {"machine", "virt"},
             {"memory", "2048M"},
             {"nographic", true},
-            {"graphics_mode", "swiftshader"},
+            {"graphics_mode", "angle_d3d11"},
             {"cpu_cores", 4},
             {"mttcg_enabled", true}
         };

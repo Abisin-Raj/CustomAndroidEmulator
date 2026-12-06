@@ -31,6 +31,7 @@
 namespace {
 
 void populateGraphicsCombo(QComboBox* combo) {
+    combo->addItem("Windows GPU (ANGLE D3D11)", "angle_d3d11");
     combo->addItem("SwiftShader (CPU Vulkan / ANGLE)", "swiftshader");
     combo->addItem("Adreno 612 (KGSL / PM4)", "adreno");
     combo->addItem("RAMFB Legacy (Simple FB)", "ramfb");
@@ -44,6 +45,7 @@ void populateCoresCombo(QComboBox* combo) {
 }
 
 QString graphicsDisplayName(const std::string& mode) {
+    if (mode == "angle_d3d11") return "Windows GPU (ANGLE D3D11)";
     if (mode == "adreno") return "Adreno 612";
     if (mode == "ramfb") return "RAMFB Legacy";
     return "SwiftShader";
@@ -1060,15 +1062,16 @@ void MainWindow::updateLaunchSummary() {
         QFileInfo fi(QString::fromStdString(selOverlay));
         strategy = QString("Snapshot: %1 :: %2 (%3 Cores%4)")
             .arg(fi.fileName(), QString::fromStdString(selSnap)).arg(cores).arg(mttcg ? ", MTTCG" : "");
-    } else if (mode == "swiftshader") {
+    } else if (mode == "swiftshader" || mode == "angle_d3d11") {
         const std::string fastOverlay = "C:/qemu_work/emmc_overlay_swiftshader_fast.qcow2";
         const std::string ssOverlay = "C:/qemu_work/emmc_overlay_swiftshader_" + std::to_string(cores) + "core.qcow2";
+        const QString prefix = (mode == "angle_d3d11") ? "Windows GPU (ANGLE D3D11)" : "SwiftShader";
         if (cores == 4 && std::filesystem::exists(fastOverlay)) {
-            strategy = QString("SwiftShader Fast Checkpoint (4 Cores%1)").arg(mttcg ? ", MTTCG" : "");
+            strategy = QString("%1 + Fast Checkpoint (4 Cores%2)").arg(prefix, mttcg ? ", MTTCG" : "");
         } else {
             strategy = std::filesystem::exists(ssOverlay)
-                ? QString("SwiftShader Checkpoint (%1 Cores%2)").arg(cores).arg(mttcg ? ", MTTCG" : "")
-                : QString("SwiftShader Cold Boot (%1 Cores%2) -> Ephemeral QCOW2").arg(cores).arg(mttcg ? ", MTTCG" : "");
+                ? QString("%1 Checkpoint (%2 Cores%3)").arg(prefix).arg(cores).arg(mttcg ? ", MTTCG" : "")
+                : QString("%1 Cold Boot (%2 Cores%3) -> Ephemeral QCOW2").arg(prefix).arg(cores).arg(mttcg ? ", MTTCG" : "");
         }
     } else if (mode == "adreno") {
         strategy = (cores == 1)

@@ -1,6 +1,7 @@
 #pragma once
 #include "core/hardware_keys.h"
 #include "virtual_machine/vm_configuration_builder.h"
+#include "gles_remoting/angle_host_server.h"
 #include <QObject>
 #include <QElapsedTimer>
 #include <QByteArray>
@@ -95,6 +96,7 @@ private:
 
     std::thread m_drmThread;
     std::atomic<bool> m_drmStop{false};
+    std::unique_ptr<gles_remoting::AngleHostServer> m_angleServer;
     bool m_pointerDown = false;
     int m_pointerDownX = 0;
     int m_pointerDownY = 0;

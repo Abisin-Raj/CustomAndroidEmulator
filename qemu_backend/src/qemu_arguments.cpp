@@ -68,6 +68,9 @@ QStringList QemuArguments::build(const QemuConfigParameters& params) {
     // params.inputBridgeHostPort → guest :7777 so the Qt host can send key events.
     if (params.enableInputBridge) {
         QString hostfwd = QString("user,id=net0,hostfwd=tcp::%1-:7777").arg(params.inputBridgeHostPort);
+        if (params.enableGlesRemoting) {
+            hostfwd += QString(",guestfwd=tcp:10.0.2.2:%1-tcp:127.0.0.1:%1").arg(params.glesRemotingPort);
+        }
         args << "-netdev" << hostfwd << "-device" << "virtio-net-pci,netdev=net0";
     }
 

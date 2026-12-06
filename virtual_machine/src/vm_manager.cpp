@@ -276,10 +276,13 @@ bool VmManager::startVm(const std::string &romName,
 
   // 5. Configure GDB stub for SMC interception or live DRM scanout discovery
   // The interceptor requires the QCOM SCM function to be in the resolver.
-  const bool isDrmMode = (m_activeGraphicsMode == "swiftshader" ||
+  const bool isDrmMode = (m_activeGraphicsMode == "angle_d3d11" ||
+                          m_activeGraphicsMode == "swiftshader" ||
                           m_activeGraphicsMode == "adreno");
+  const bool isSwiftShaderLike = (m_activeGraphicsMode == "angle_d3d11" ||
+                                  m_activeGraphicsMode == "swiftshader");
   const bool useFastSwiftShaderScatter =
-      (m_activeGraphicsMode == "swiftshader" && !options.coldBoot &&
+      (isSwiftShaderLike && !options.coldBoot &&
        (options.snapshotOverlayPath.find("fast") != std::string::npos ||
         (options.snapshotOverlayPath == "auto" && m_activeCpuCores == 4 &&
          std::filesystem::exists("C:/qemu_work/emmc_overlay_swiftshader_fast.qcow2"))) &&
@@ -293,7 +296,7 @@ bool VmManager::startVm(const std::string &romName,
        !options.coldBoot &&
        std::filesystem::exists("scratch/stage1_scatterlist_result.json"));
   const bool useStaticSwiftShaderScatter =
-      (m_activeGraphicsMode == "swiftshader" && !options.coldBoot &&
+      (isSwiftShaderLike && !options.coldBoot &&
        std::filesystem::exists(swiftshaderPlaneJson));
   bool interceptEnabled = false;
   if (isDrmMode) {
@@ -367,7 +370,23 @@ bool VmManager::startVm(const std::string &romName,
     // 7. Connect VNC frame receiver to QEMU display scanout (127.0.0.1:5900)
     m_vncReceiver->connectToServer("127.0.0.1", 5900);
 
-    // 7b. For DRM modes (SwiftShader / Adreno), stream live DRM scanout frames
+    // 7b. For Windows GPU (angle_d3d11), start AngleHostServer on :7780
+    if (m_activeGraphicsMode == "angle_d3d11") {
+      m_angleServer = std::make_unique<gles_remoting::AngleHostServer>();
+      if (m_angleServer->Start(7780, [this](uint32_t w, uint32_t h, const std::vector<uint8_t>& rgba) {
+            QByteArray bytes(reinterpret_cast<const char*>(rgba.data()), static_cast<qsizetype>(rgba.size()));
+            QMetaObject::invokeMethod(this, "onDrmFrameCaptured", Qt::QueuedConnection,
+                                      Q_ARG(int, static_cast<int>(w)),
+                                      Q_ARG(int, static_cast<int>(h)),
+                                      Q_ARG(QByteArray, bytes));
+          })) {
+        LOG_QEMU_INFO("VmManager: AngleHostServer (Windows D3D11) listening on 127.0.0.1:7780");
+      } else {
+        LOG_QEMU_WARN("VmManager: AngleHostServer failed to start on :7780; using DRM scanout fallback");
+      }
+    }
+
+    // 7c. For DRM modes (ANGLE D3D11 / SwiftShader / Adreno), stream live DRM scanout frames
     // via QMP
     if (isDrmMode) {
       startDrmWorker(interceptEnabled ? 1238 : 1294, useStaticAdrenoScatter, useStaticSwiftShaderScatter);
@@ -444,6 +463,10 @@ bool VmManager::startVm(const std::string &romName,
 
   void VmManager::stopVm() {
     stopDrmWorker();
+  if (m_angleServer) {
+    m_angleServer->Stop();
+    m_angleServer.reset();
+  }
     m_pointerDown = false;
     if (m_inputRetryTimer) {
       m_inputRetryTimer->stop();
@@ -487,7 +510,8 @@ bool VmManager::startVm(const std::string &romName,
     }
 
     if (m_launcher) {
-      const bool isDrmMode = (m_activeGraphicsMode == "swiftshader" ||
+      const bool isDrmMode = (m_activeGraphicsMode == "angle_d3d11" ||
+                              m_activeGraphicsMode == "swiftshader" ||
                               m_activeGraphicsMode == "adreno");
       if (isDrmMode) {
         if (pressed && !m_pointerDown) {
@@ -567,7 +591,8 @@ bool VmManager::startVm(const std::string &romName,
       // input_bridge char in RAMFB mode.
       if (m_launcher) {
         if (pressed) {
-          const bool isDrmMode = (m_activeGraphicsMode == "swiftshader" ||
+          const bool isDrmMode = (m_activeGraphicsMode == "angle_d3d11" ||
+                                  m_activeGraphicsMode == "swiftshader" ||
                                   m_activeGraphicsMode == "adreno");
           if (isDrmMode) {
             int androidKc = emulator::runtime::GuestInputTranslator::
@@ -623,6 +648,10 @@ bool VmManager::startVm(const std::string &romName,
   void VmManager::onLauncherStateChanged(bool running) {
     if (!running) {
       stopDrmWorker();
+  if (m_angleServer) {
+    m_angleServer->Stop();
+    m_angleServer.reset();
+  }
       m_pointerDown = false;
       LOG_QEMU_INFO("VmManager: VM execution finished. Releasing active "
                     "session locks...");
@@ -722,6 +751,10 @@ bool VmManager::startVm(const std::string &romName,
 
   void VmManager::startDrmWorker(quint16 gdbPort, bool useStaticAdrenoScatter, bool useStaticSwiftShaderScatter) {
     stopDrmWorker();
+  if (m_angleServer) {
+    m_angleServer->Stop();
+    m_angleServer.reset();
+  }
     m_drmStop.store(false);
 
     m_drmThread = std::thread([this, gdbPort, useStaticAdrenoScatter, useStaticSwiftShaderScatter]() {
@@ -748,7 +781,7 @@ bool VmManager::startVm(const std::string &romName,
       auto tracker =
           std::make_shared<emulator::runtime::DrmScanoutTracker>("scratch");
       const bool useFastScatter =
-          (m_activeGraphicsMode == "swiftshader" &&
+          ((m_activeGraphicsMode == "swiftshader" || m_activeGraphicsMode == "angle_d3d11") &&
            std::filesystem::exists("C:/qemu_work/swiftshader_fast_scatterlist.json") &&
            m_activeCpuCores == 4 &&
            (core::ConfigManager::getSelectedSnapshotOverlay().find("fast") != std::string::npos ||

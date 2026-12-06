@@ -36,7 +36,9 @@ struct QemuConfigParameters {
     bool enableMttcg = false;
     bool enableQmp = false;
     int qmpPort = 4444;
-    std::string graphicsMode = "swiftshader";
+    std::string graphicsMode = "angle_d3d11";
+    bool enableGlesRemoting = false;
+    int glesRemotingPort = 7780;
     std::string baseDiskPath;
     std::string diskImagePath;
     std::string loadVmSnapshot;
