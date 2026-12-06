@@ -21,6 +21,10 @@
 #include <QStatusBar>
 #include <QGroupBox>
 #include <QSignalBlocker>
+#include <QDir>
+#include <QFileInfo>
+#include <QProcess>
+#include <QRegularExpression>
 #include <fstream>
 #include <filesystem>
 
@@ -73,6 +77,7 @@ MainWindow::MainWindow(QWidget* parent)
     connect(m_displayViewport, &DisplayViewport::keyEvent, m_vmManager, &VmManager::sendKeyEvent);
 
     setupUi();
+    refreshSnapshotsList();
     syncHardwareControlsFromConfig();
     
     m_sidebarList->setCurrentRow(0);
@@ -93,6 +98,7 @@ void MainWindow::setupUi() {
     m_sidebarList->addItem("Dashboard");
     m_sidebarList->addItem("Display");
     m_sidebarList->addItem("ROMs");
+    m_sidebarList->addItem("Snapshots");
     m_sidebarList->addItem("Settings");
     m_sidebarList->addItem("Logs");
     m_sidebarList->addItem("About");
@@ -106,6 +112,7 @@ void MainWindow::setupUi() {
     setupDashboardPage();
     setupDisplayPage();
     setupRomsPage();
+    setupSnapshotsPage();
     setupSettingsPage();
     setupLogsPage();
     setupAboutPage();
@@ -126,13 +133,16 @@ void MainWindow::onSidebarSelectionChanged(QListWidgetItem* current, QListWidget
     } else if (text == "ROMs") {
         m_stackedWidget->setCurrentIndex(2);
         loadRomsList();
-    } else if (text == "Settings") {
+    } else if (text == "Snapshots") {
         m_stackedWidget->setCurrentIndex(3);
-    } else if (text == "Logs") {
+        refreshSnapshotsList();
+    } else if (text == "Settings") {
         m_stackedWidget->setCurrentIndex(4);
+    } else if (text == "Logs") {
+        m_stackedWidget->setCurrentIndex(5);
         refreshLogPanel();
     } else if (text == "About") {
-        m_stackedWidget->setCurrentIndex(5);
+        m_stackedWidget->setCurrentIndex(6);
     }
 }
 
@@ -251,10 +261,16 @@ void MainWindow::setupDashboardPage() {
             this, &MainWindow::onCpuCoresChanged);
     gridLayout->addWidget(m_dashCoresCombo, 5, 1);
 
-    gridLayout->addWidget(new QLabel("Boot Strategy:", this), 6, 0);
+    gridLayout->addWidget(new QLabel("Snapshot Target:", this), 6, 0);
+    m_dashSnapshotCombo = new QComboBox(this);
+    connect(m_dashSnapshotCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &MainWindow::onSnapshotChanged);
+    gridLayout->addWidget(m_dashSnapshotCombo, 6, 1);
+
+    gridLayout->addWidget(new QLabel("Boot Strategy:", this), 7, 0);
     m_dashBootModeLabel = new QLabel("", this);
     m_dashBootModeLabel->setStyleSheet("color: #8b949e;");
-    gridLayout->addWidget(m_dashBootModeLabel, 6, 1);
+    gridLayout->addWidget(m_dashBootModeLabel, 7, 1);
 
     layout->addWidget(infoGroupBox);
 
@@ -799,6 +815,11 @@ void MainWindow::setupSettingsPage() {
             this, &MainWindow::onCpuCoresChanged);
     formLayout->addRow("Virtual CPU Cores:", m_settingsCoresCombo);
 
+    m_settingsSnapshotCombo = new QComboBox(this);
+    connect(m_settingsSnapshotCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &MainWindow::onSnapshotChanged);
+    formLayout->addRow("Snapshot Target:", m_settingsSnapshotCombo);
+
     m_mttcgCheckBox = new QCheckBox("Enable Multi-Threaded TCG (-accel tcg,thread=multi)", this);
     connect(m_mttcgCheckBox, &QCheckBox::toggled, this, &MainWindow::onMttcgToggled);
     formLayout->addRow("CPU Threading:", m_mttcgCheckBox);
@@ -837,6 +858,135 @@ void MainWindow::onMttcgToggled(bool checked) {
     updateLaunchSummary();
 }
 
+void MainWindow::onSnapshotChanged(int index) {
+    auto* senderCombo = qobject_cast<QComboBox*>(sender());
+    if (!senderCombo || index < 0) return;
+    QStringList parts = senderCombo->itemData(index).toStringList();
+    if (parts.size() >= 2) {
+        core::ConfigManager::setSelectedSnapshotOverlay(parts[0].toStdString());
+        core::ConfigManager::setSelectedSnapshotName(parts[1].toStdString());
+        LOG_LAUNCHER_INFO("Snapshot target changed to: {} :: {}", parts[0].toStdString(), parts[1].toStdString());
+    }
+    syncHardwareControlsFromConfig();
+}
+
+void MainWindow::setupSnapshotsPage() {
+    auto* page = new QWidget(this);
+    auto* layout = new QVBoxLayout(page);
+    layout->setContentsMargins(20, 20, 20, 20);
+    layout->setSpacing(10);
+
+    auto* titleLabel = new QLabel("QEMU VM Snapshots (C:/qemu_work)", this);
+    QFont titleFont = titleLabel->font();
+    titleFont.setPointSize(16);
+    titleFont.setBold(true);
+    titleLabel->setFont(titleFont);
+    layout->addWidget(titleLabel);
+
+    m_snapshotStatusLabel = new QLabel("Scanning QCOW2 overlays for saved VM snapshots...", this);
+    m_snapshotStatusLabel->setStyleSheet("color: #8b949e;");
+    layout->addWidget(m_snapshotStatusLabel);
+
+    m_snapshotsTable = new QTableWidget(this);
+    m_snapshotsTable->setColumnCount(5);
+    m_snapshotsTable->setHorizontalHeaderLabels({"Overlay File", "Snapshot Tag", "VM Size", "Date", "Full Path"});
+    m_snapshotsTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    m_snapshotsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_snapshotsTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_snapshotsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    layout->addWidget(m_snapshotsTable);
+
+    auto* btnLayout = new QHBoxLayout();
+    m_refreshSnapshotsBtn = new QPushButton("Refresh Snapshots", this);
+    connect(m_refreshSnapshotsBtn, &QPushButton::clicked, this, &MainWindow::refreshSnapshotsList);
+    btnLayout->addWidget(m_refreshSnapshotsBtn);
+
+    m_useSnapshotBtn = new QPushButton("Use Selected Snapshot", this);
+    m_useSnapshotBtn->setStyleSheet("QPushButton { background-color: #238636; color: white; font-weight: bold; padding: 6px 16px; border-radius: 4px; }");
+    connect(m_useSnapshotBtn, &QPushButton::clicked, this, &MainWindow::onUseSelectedSnapshotClicked);
+    btnLayout->addWidget(m_useSnapshotBtn);
+    btnLayout->addStretch();
+    layout->addLayout(btnLayout);
+
+    m_stackedWidget->addWidget(page);
+}
+
+void MainWindow::refreshSnapshotsList() {
+    struct SnapEntry {
+        QString fileName;
+        QString fullPath;
+        QString tag;
+        QString vmSize;
+        QString date;
+    };
+    QList<SnapEntry> entries;
+    QDir workDir("C:/qemu_work");
+    QStringList qcow2Files = workDir.entryList({"*.qcow2"}, QDir::Files, QDir::Name);
+    QString qemuImg = "C:/msys64/mingw64/bin/qemu-img.exe";
+    if (!QFileInfo::exists(qemuImg)) {
+        qemuImg = "qemu-img.exe";
+    }
+
+    for (const QString& fn : qcow2Files) {
+        if (fn.startsWith("session_")) continue;
+        QString fullPath = workDir.absoluteFilePath(fn);
+        QProcess proc;
+        proc.start(qemuImg, {"snapshot", "-l", fullPath});
+        if (!proc.waitForFinished(3000)) continue;
+        QString out = QString::fromUtf8(proc.readAllStandardOutput());
+        for (const QString& line : out.split('\n', Qt::SkipEmptyParts)) {
+            QString trimmed = line.trimmed();
+            if (trimmed.isEmpty() || trimmed.startsWith("Snapshot list:") || trimmed.startsWith("ID ")) continue;
+            QStringList cols = trimmed.split(QRegularExpression("\\s+"));
+            if (cols.size() >= 5) {
+                entries.push_back({fn, fullPath, cols[1], cols[2], cols[3] + " " + cols[4]});
+            }
+        }
+    }
+
+    if (m_snapshotsTable) {
+        m_snapshotsTable->setRowCount(entries.size());
+        for (int i = 0; i < entries.size(); ++i) {
+            m_snapshotsTable->setItem(i, 0, new QTableWidgetItem(entries[i].fileName));
+            m_snapshotsTable->setItem(i, 1, new QTableWidgetItem(entries[i].tag));
+            m_snapshotsTable->setItem(i, 2, new QTableWidgetItem(entries[i].vmSize));
+            m_snapshotsTable->setItem(i, 3, new QTableWidgetItem(entries[i].date));
+            m_snapshotsTable->setItem(i, 4, new QTableWidgetItem(entries[i].fullPath));
+        }
+    }
+    if (m_snapshotStatusLabel) {
+        m_snapshotStatusLabel->setText(QString("Found %1 saved VM snapshot(s) across %2 QCOW2 file(s).")
+            .arg(entries.size()).arg(qcow2Files.size()));
+    }
+
+    auto populateSnapCombo = [&entries](QComboBox* combo) {
+        if (!combo) return;
+        QSignalBlocker blocker(combo);
+        combo->clear();
+        combo->addItem("Auto (Best for Mode)", QStringList{"auto", ""});
+        combo->addItem("Cold Boot (Fresh Ephemeral Overlay)", QStringList{"__cold_boot__", ""});
+        for (const auto& e : entries) {
+            combo->addItem(QString("%1 :: %2 (%3)").arg(e.fileName, e.tag, e.vmSize),
+                           QStringList{e.fullPath, e.tag});
+        }
+    };
+    populateSnapCombo(m_dashSnapshotCombo);
+    populateSnapCombo(m_settingsSnapshotCombo);
+    syncHardwareControlsFromConfig();
+}
+
+void MainWindow::onUseSelectedSnapshotClicked() {
+    if (!m_snapshotsTable) return;
+    int row = m_snapshotsTable->currentRow();
+    if (row < 0) return;
+    QString tag = m_snapshotsTable->item(row, 1)->text();
+    QString fullPath = m_snapshotsTable->item(row, 4)->text();
+    core::ConfigManager::setSelectedSnapshotOverlay(fullPath.toStdString());
+    core::ConfigManager::setSelectedSnapshotName(tag.toStdString());
+    syncHardwareControlsFromConfig();
+    m_statusLabel->setText(QString("Status: Selected snapshot %1").arg(tag));
+}
+
 void MainWindow::syncHardwareControlsFromConfig() {
     const QString mode = QString::fromStdString(core::ConfigManager::getGraphicsMode());
     const int cores = core::ConfigManager::getCpuCores();
@@ -857,6 +1007,23 @@ void MainWindow::syncHardwareControlsFromConfig() {
     setComboByData(m_displayCoresCombo, cores);
     setComboByData(m_settingsCoresCombo, cores);
 
+    const QString selOverlay = QString::fromStdString(core::ConfigManager::getSelectedSnapshotOverlay());
+    const QString selSnap = QString::fromStdString(core::ConfigManager::getSelectedSnapshotName());
+    auto selectSnapCombo = [&](QComboBox* combo) {
+        if (!combo) return;
+        QSignalBlocker blocker(combo);
+        for (int i = 0; i < combo->count(); ++i) {
+            QStringList d = combo->itemData(i).toStringList();
+            if (d.size() >= 2 && d[0] == selOverlay && (selOverlay == "auto" || selOverlay == "__cold_boot__" || d[1] == selSnap)) {
+                combo->setCurrentIndex(i);
+                return;
+            }
+        }
+        combo->setCurrentIndex(0);
+    };
+    selectSnapCombo(m_dashSnapshotCombo);
+    selectSnapCombo(m_settingsSnapshotCombo);
+
     if (m_mttcgCheckBox) {
         QSignalBlocker blocker(m_mttcgCheckBox);
         m_mttcgCheckBox->setChecked(mttcg);
@@ -873,6 +1040,8 @@ void MainWindow::setHardwareControlsEnabled(bool enabled) {
     if (m_dashCoresCombo) m_dashCoresCombo->setEnabled(enabled);
     if (m_displayCoresCombo) m_displayCoresCombo->setEnabled(enabled);
     if (m_settingsCoresCombo) m_settingsCoresCombo->setEnabled(enabled);
+    if (m_dashSnapshotCombo) m_dashSnapshotCombo->setEnabled(enabled);
+    if (m_settingsSnapshotCombo) m_settingsSnapshotCombo->setEnabled(enabled);
     if (m_mttcgCheckBox) m_mttcgCheckBox->setEnabled(enabled && core::ConfigManager::getCpuCores() > 1);
 }
 
@@ -882,11 +1051,25 @@ void MainWindow::updateLaunchSummary() {
     const bool mttcg = core::ConfigManager::getMttcgEnabled() && cores > 1;
 
     QString strategy;
-    if (mode == "swiftshader") {
+    const std::string selOverlay = core::ConfigManager::getSelectedSnapshotOverlay();
+    const std::string selSnap = core::ConfigManager::getSelectedSnapshotName();
+    if (selOverlay == "__cold_boot__") {
+        strategy = QString("Forced Cold Boot (%1 · %2 Cores%3)")
+            .arg(graphicsDisplayName(mode)).arg(cores).arg(mttcg ? ", MTTCG" : "");
+    } else if (selOverlay != "auto" && !selOverlay.empty() && std::filesystem::exists(selOverlay)) {
+        QFileInfo fi(QString::fromStdString(selOverlay));
+        strategy = QString("Snapshot: %1 :: %2 (%3 Cores%4)")
+            .arg(fi.fileName(), QString::fromStdString(selSnap)).arg(cores).arg(mttcg ? ", MTTCG" : "");
+    } else if (mode == "swiftshader") {
+        const std::string fastOverlay = "C:/qemu_work/emmc_overlay_swiftshader_fast.qcow2";
         const std::string ssOverlay = "C:/qemu_work/emmc_overlay_swiftshader_" + std::to_string(cores) + "core.qcow2";
-        strategy = std::filesystem::exists(ssOverlay)
-            ? QString("SwiftShader Checkpoint (%1 Cores%2)").arg(cores).arg(mttcg ? ", MTTCG" : "")
-            : QString("SwiftShader Cold Boot (%1 Cores%2) -> Ephemeral QCOW2").arg(cores).arg(mttcg ? ", MTTCG" : "");
+        if (cores == 4 && std::filesystem::exists(fastOverlay)) {
+            strategy = QString("SwiftShader Fast Checkpoint (4 Cores%1)").arg(mttcg ? ", MTTCG" : "");
+        } else {
+            strategy = std::filesystem::exists(ssOverlay)
+                ? QString("SwiftShader Checkpoint (%1 Cores%2)").arg(cores).arg(mttcg ? ", MTTCG" : "")
+                : QString("SwiftShader Cold Boot (%1 Cores%2) -> Ephemeral QCOW2").arg(cores).arg(mttcg ? ", MTTCG" : "");
+        }
     } else if (mode == "adreno") {
         strategy = (cores == 1)
             ? "Adreno 612 Fast Resume (1 Core, cp02_sf_stable)"

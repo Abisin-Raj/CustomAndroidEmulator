@@ -41,6 +41,9 @@ private slots:
     void onGraphicsModeChanged(int index);
     void onCpuCoresChanged(int index);
     void onMttcgToggled(bool checked);
+    void onSnapshotChanged(int index);
+    void refreshSnapshotsList();
+    void onUseSelectedSnapshotClicked();
 
     // VM State Slot Callbacks
     void onVmStateChanged(bool running);
@@ -58,6 +61,7 @@ private:
     void setupDashboardPage();
     void setupDisplayPage();
     void setupRomsPage();
+    void setupSnapshotsPage();
     void setupSettingsPage();
     void setupLogsPage();
     void setupAboutPage();
@@ -83,6 +87,7 @@ private:
     QLabel* m_dashBootModeLabel = nullptr;
     QComboBox* m_dashGraphicsCombo = nullptr;
     QComboBox* m_dashCoresCombo = nullptr;
+    QComboBox* m_dashSnapshotCombo = nullptr;
     QPushButton* m_dashLaunchBtn = nullptr;
     
     // Page 2: Display
@@ -99,8 +104,15 @@ private:
     QPushButton* m_browseQemuBtn = nullptr;
     QComboBox* m_settingsGraphicsCombo = nullptr;
     QComboBox* m_settingsCoresCombo = nullptr;
+    QComboBox* m_settingsSnapshotCombo = nullptr;
     QCheckBox* m_mttcgCheckBox = nullptr;
     QLabel* m_settingsBootStrategyLabel = nullptr;
+
+    // Page: Snapshots
+    QTableWidget* m_snapshotsTable = nullptr;
+    QPushButton* m_refreshSnapshotsBtn = nullptr;
+    QPushButton* m_useSnapshotBtn = nullptr;
+    QLabel* m_snapshotStatusLabel = nullptr;
 
     // Page 4: Logs (Split layout)
     QListWidget* m_timelineListWidget = nullptr;

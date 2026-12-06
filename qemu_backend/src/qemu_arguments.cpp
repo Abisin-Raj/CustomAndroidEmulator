@@ -71,6 +71,13 @@ QStringList QemuArguments::build(const QemuConfigParameters& params) {
         args << "-netdev" << hostfwd << "-device" << "virtio-net-pci,netdev=net0";
     }
 
+    if (params.diskImagePath.find("fast") != std::string::npos ||
+        params.ramdiskPath.find("fast") != std::string::npos) {
+        args << "-device" << "virtio-serial-pci"
+             << "-chardev" << "null,id=log0"
+             << "-device" << "virtconsole,chardev=log0";
+    }
+
     // Phase 11.2: Attach system.img and vendor.img as virtio-blk-device (MMIO)
     if (!params.systemImagePath.empty()) {
         args << "-drive" << QString("file=%1,format=raw,if=none,id=sys0,readonly=on").arg(QString::fromStdString(params.systemImagePath))

@@ -22,7 +22,9 @@ VmLaunchOptions VmLaunchOptions::fromSettings() {
     opts.graphicsMode = core::ConfigManager::getGraphicsMode();
     opts.cpuCores = core::ConfigManager::getCpuCores();
     opts.enableMttcg = core::ConfigManager::getMttcgEnabled();
-    opts.coldBoot = false;
+    opts.snapshotOverlayPath = core::ConfigManager::getSelectedSnapshotOverlay();
+    opts.snapshotName = core::ConfigManager::getSelectedSnapshotName();
+    opts.coldBoot = (opts.snapshotOverlayPath == "__cold_boot__");
     return opts;
 }
 
@@ -76,12 +78,20 @@ QemuConfigParameters VmConfigurationBuilder::build(
     }
 
     // Ramdisk selection by graphics mode
+    const bool preferFastSwiftShader =
+        (mode == "swiftshader" && !options.coldBoot &&
+         ((options.snapshotOverlayPath == "auto" && cores == 4 &&
+           std::filesystem::exists("C:/qemu_work/emmc_overlay_swiftshader_fast.qcow2")) ||
+          options.snapshotOverlayPath.find("fast") != std::string::npos));
     if (mode == "swiftshader") {
-        params.ramdiskPath = firstExistingPath({
-            "C:/qemu_work/boot_ramdisk_swiftshader.gz",
-            "C:/qemu_work/boot_ramdisk_dri.gz",
-            "C:/Users/ABISIN RAJ/Desktop/Projects/CustomAndroidEmulator/boot_ramdisk.gz"
-        }, tempRamdiskPath);
+        std::vector<std::string> ssRamdisks;
+        if (preferFastSwiftShader) {
+            ssRamdisks.push_back("C:/qemu_work/boot_ramdisk_swiftshader_fast.gz");
+        }
+        ssRamdisks.push_back("C:/qemu_work/boot_ramdisk_swiftshader.gz");
+        ssRamdisks.push_back("C:/qemu_work/boot_ramdisk_dri.gz");
+        ssRamdisks.push_back("C:/Users/ABISIN RAJ/Desktop/Projects/CustomAndroidEmulator/boot_ramdisk.gz");
+        params.ramdiskPath = firstExistingPath(ssRamdisks, tempRamdiskPath);
     } else if (mode == "adreno") {
         params.ramdiskPath = firstExistingPath({
             "C:/qemu_work/boot_ramdisk_dri.gz",
@@ -125,9 +135,19 @@ QemuConfigParameters VmConfigurationBuilder::build(
     }
 
     if (!options.coldBoot) {
-        if (mode == "swiftshader") {
+        if (!options.snapshotOverlayPath.empty() &&
+            options.snapshotOverlayPath != "auto" &&
+            options.snapshotOverlayPath != "__cold_boot__" &&
+            std::filesystem::exists(options.snapshotOverlayPath)) {
+            params.diskImagePath = options.snapshotOverlayPath;
+            params.loadVmSnapshot = options.snapshotName;
+        } else if (mode == "swiftshader") {
+            const std::string fastOverlay = "C:/qemu_work/emmc_overlay_swiftshader_fast.qcow2";
             const std::string ssOverlay = "C:/qemu_work/emmc_overlay_swiftshader_" + std::to_string(cores) + "core.qcow2";
-            if (std::filesystem::exists(ssOverlay)) {
+            if (cores == 4 && std::filesystem::exists(fastOverlay)) {
+                params.diskImagePath = fastOverlay;
+                params.loadVmSnapshot = "cp_swiftshader_ready";
+            } else if (std::filesystem::exists(ssOverlay)) {
                 params.diskImagePath = ssOverlay;
                 params.loadVmSnapshot = "cp_swiftshader_ready";
             }

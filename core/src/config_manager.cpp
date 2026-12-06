@@ -101,6 +101,30 @@ void ConfigManager::setMttcgEnabled(bool enabled) {
     writeJson(filepath, j);
 }
 
+std::string ConfigManager::getSelectedSnapshotOverlay() {
+    auto j = readJsonOrEmpty(getSettingsFilePath());
+    return j.value("selected_snapshot_overlay", "auto");
+}
+
+void ConfigManager::setSelectedSnapshotOverlay(const std::string& overlayPath) {
+    auto filepath = getSettingsFilePath();
+    auto j = readJsonOrEmpty(filepath);
+    j["selected_snapshot_overlay"] = overlayPath.empty() ? "auto" : overlayPath;
+    writeJson(filepath, j);
+}
+
+std::string ConfigManager::getSelectedSnapshotName() {
+    auto j = readJsonOrEmpty(getSettingsFilePath());
+    return j.value("selected_snapshot_name", "");
+}
+
+void ConfigManager::setSelectedSnapshotName(const std::string& snapshotName) {
+    auto filepath = getSettingsFilePath();
+    auto j = readJsonOrEmpty(filepath);
+    j["selected_snapshot_name"] = snapshotName;
+    writeJson(filepath, j);
+}
+
 std::vector<VmProfileData> ConfigManager::loadProfiles() {
     initializeDefaultConfigs();
 

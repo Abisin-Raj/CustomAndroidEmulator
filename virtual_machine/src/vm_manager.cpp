@@ -1,4 +1,5 @@
 #include "virtual_machine/vm_manager.h"
+#include "core/config_manager.h"
 #include "behavior_exploration_tool/bet_system.h"
 #include "boot_assets/boot_asset_loader.h"
 #include "boot_events/event_dispatcher.h"
@@ -277,9 +278,16 @@ bool VmManager::startVm(const std::string &romName,
   // The interceptor requires the QCOM SCM function to be in the resolver.
   const bool isDrmMode = (m_activeGraphicsMode == "swiftshader" ||
                           m_activeGraphicsMode == "adreno");
-  const std::string swiftshaderPlaneJson = "C:/qemu_work/swiftshader_" +
-                                           std::to_string(m_activeCpuCores) +
-                                           "core_scatterlist.json";
+  const bool useFastSwiftShaderScatter =
+      (m_activeGraphicsMode == "swiftshader" && !options.coldBoot &&
+       (options.snapshotOverlayPath.find("fast") != std::string::npos ||
+        (options.snapshotOverlayPath == "auto" && m_activeCpuCores == 4 &&
+         std::filesystem::exists("C:/qemu_work/emmc_overlay_swiftshader_fast.qcow2"))) &&
+       std::filesystem::exists("C:/qemu_work/swiftshader_fast_scatterlist.json"));
+  const std::string swiftshaderPlaneJson = useFastSwiftShaderScatter
+      ? "C:/qemu_work/swiftshader_fast_scatterlist.json"
+      : ("C:/qemu_work/swiftshader_" + std::to_string(m_activeCpuCores) +
+         "core_scatterlist.json");
   const bool useStaticAdrenoScatter =
       (m_activeGraphicsMode == "adreno" && m_activeCpuCores == 1 &&
        !options.coldBoot &&
@@ -739,9 +747,17 @@ bool VmManager::startVm(const std::string &romName,
 
       auto tracker =
           std::make_shared<emulator::runtime::DrmScanoutTracker>("scratch");
-      const std::string ssPlaneJson = "C:/qemu_work/swiftshader_" +
-                                      std::to_string(m_activeCpuCores) +
-                                      "core_scatterlist.json";
+      const bool useFastScatter =
+          (m_activeGraphicsMode == "swiftshader" &&
+           std::filesystem::exists("C:/qemu_work/swiftshader_fast_scatterlist.json") &&
+           m_activeCpuCores == 4 &&
+           (core::ConfigManager::getSelectedSnapshotOverlay().find("fast") != std::string::npos ||
+            (core::ConfigManager::getSelectedSnapshotOverlay() == "auto" &&
+             std::filesystem::exists("C:/qemu_work/emmc_overlay_swiftshader_fast.qcow2"))));
+      const std::string ssPlaneJson = useFastScatter
+          ? "C:/qemu_work/swiftshader_fast_scatterlist.json"
+          : ("C:/qemu_work/swiftshader_" + std::to_string(m_activeCpuCores) +
+             "core_scatterlist.json");
       if (useStaticAdrenoScatter &&
           drmSrc.LoadScatterlistJson(
               "scratch/stage1_scatterlist_result.json")) {

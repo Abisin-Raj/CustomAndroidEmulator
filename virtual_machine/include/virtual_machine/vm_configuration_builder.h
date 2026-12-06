@@ -9,6 +9,8 @@ struct VmLaunchOptions {
     int cpuCores = 4;                         // 1, 2, 4, 8
     bool enableMttcg = true;                  // -accel tcg,thread=multi when cpuCores > 1
     bool coldBoot = false;                    // Force cold boot instead of -loadvm
+    std::string snapshotOverlayPath = "auto"; // "auto", "__cold_boot__", or explicit .qcow2 path
+    std::string snapshotName;                 // Snapshot tag for -loadvm
 
     static VmLaunchOptions fromSettings();
 };

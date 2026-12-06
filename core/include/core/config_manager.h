@@ -34,6 +34,12 @@ public:
     static bool getMttcgEnabled();
     static void setMttcgEnabled(bool enabled);
 
+    static std::string getSelectedSnapshotOverlay();
+    static void setSelectedSnapshotOverlay(const std::string& overlayPath);
+
+    static std::string getSelectedSnapshotName();
+    static void setSelectedSnapshotName(const std::string& snapshotName);
+
     static std::string normalizeGraphicsMode(const std::string& mode);
     static int normalizeCpuCores(int cores);
 
