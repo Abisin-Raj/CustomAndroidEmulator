@@ -218,3 +218,5 @@ phase7_*.md
 .agents/skills/phase-autopilot/SKILL.md
 .agents/autopilot/handoff.md
 docs/gpu_backlog.md
+docs/deep_implementation_plan.md
+docs/implementation_plan.md
