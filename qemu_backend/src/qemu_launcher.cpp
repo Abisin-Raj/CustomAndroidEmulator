@@ -60,6 +60,16 @@ void QemuLauncher::stop() {
     }
 }
 
+bool QemuLauncher::waitForFinished(int timeoutMs) {
+    if (!m_process) {
+        return true;
+    }
+    if (m_process->state() == QProcess::NotRunning) {
+        return true;
+    }
+    return m_process->waitForFinished(timeoutMs);
+}
+
 bool QemuLauncher::isRunning() const {
     return m_process && m_process->state() == QProcess::Running;
 }

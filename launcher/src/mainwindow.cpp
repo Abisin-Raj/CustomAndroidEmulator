@@ -369,6 +369,11 @@ void MainWindow::setupRomsPage() {
           &MainWindow::onRemoveClicked);
   actionLayout->addWidget(m_removeBtn);
 
+  m_wipeDataBtn = new QPushButton("Wipe Data", this);
+  connect(m_wipeDataBtn, &QPushButton::clicked, this,
+          &MainWindow::onWipeDataClicked);
+  actionLayout->addWidget(m_wipeDataBtn);
+
   m_infoBtn = new QPushButton("ROM Info", this);
   connect(m_infoBtn, &QPushButton::clicked, this,
           &MainWindow::onRomInfoClicked);
@@ -408,6 +413,8 @@ void MainWindow::loadRomsList() {
 
   bool hasRows = roms.size() > 0;
   m_removeBtn->setEnabled(hasRows);
+  if (m_wipeDataBtn)
+    m_wipeDataBtn->setEnabled(hasRows);
   m_infoBtn->setEnabled(hasRows);
   m_launchBtn->setEnabled(hasRows);
   if (m_dashLaunchBtn)
@@ -577,6 +584,8 @@ void MainWindow::onVmStateChanged(bool running) {
           "background-color: #f85149; }");
     }
     m_removeBtn->setEnabled(false);
+    if (m_wipeDataBtn)
+      m_wipeDataBtn->setEnabled(false);
     m_infoBtn->setEnabled(false);
     m_romsTable->setEnabled(false);
     setHardwareControlsEnabled(false);
@@ -1438,6 +1447,53 @@ void MainWindow::setupAboutPage() {
 
   layout->addStretch();
   m_stackedWidget->addWidget(page);
+}
+
+void MainWindow::closeEvent(QCloseEvent *event) {
+  if (m_vmManager && m_vmManager->isVmRunning()) {
+    m_statusLabel->setText("Status: Saving state and stopping VM...");
+    m_vmManager->stopVm();
+  }
+  event->accept();
+}
+
+void MainWindow::onWipeDataClicked() {
+  int row = m_romsTable->currentRow();
+  if (row < 0)
+    return;
+  if (m_vmManager && m_vmManager->isVmRunning()) {
+    QMessageBox::warning(this, "VM Running",
+                         "Stop the virtual machine before wiping persistent data.");
+    return;
+  }
+  QString romName = m_romsTable->item(row, 0)->text();
+  if (QMessageBox::question(
+          this, "Wipe Persistent Data",
+          QString("Delete persistent /data overlays for '%1'?\nNext boot will "
+                  "start from a fresh baseline.")
+              .arg(romName),
+          QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) {
+    return;
+  }
+  std::filesystem::path romDir =
+      (QCoreApplication::applicationDirPath() + "/roms/" + romName)
+          .toStdString();
+  int removed = 0;
+  std::error_code ec;
+  if (std::filesystem::exists(romDir, ec)) {
+    for (const auto &entry : std::filesystem::directory_iterator(romDir, ec)) {
+      std::string fn = entry.path().filename().string();
+      if (fn.rfind("persistent_overlay", 0) == 0 &&
+          entry.path().extension() == ".qcow2") {
+        if (std::filesystem::remove(entry.path(), ec))
+          ++removed;
+      }
+    }
+  }
+  m_statusLabel->setText(
+      QString("Status: Wiped %1 persistent overlay(s) for %2.")
+          .arg(removed)
+          .arg(romName));
 }
 
 void MainWindow::autoLaunchRom(const QString &romName) {

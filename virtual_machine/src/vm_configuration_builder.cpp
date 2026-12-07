@@ -42,6 +42,7 @@ VmLaunchOptions VmLaunchOptions::fromSettings() {
     opts.snapshotOverlayPath = core::ConfigManager::getSelectedSnapshotOverlay();
     opts.snapshotName = core::ConfigManager::getSelectedSnapshotName();
     opts.coldBoot = (opts.snapshotOverlayPath == "__cold_boot__");
+    opts.persistentMode = true;
     return opts;
 }
 

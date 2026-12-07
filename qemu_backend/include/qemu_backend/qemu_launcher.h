@@ -21,6 +21,7 @@ public:
 
     bool start(const std::string& qemuPath, const QStringList& args);
     void stop();
+    bool waitForFinished(int timeoutMs);
     bool isRunning() const;
     void writeData(const QByteArray& data);
 

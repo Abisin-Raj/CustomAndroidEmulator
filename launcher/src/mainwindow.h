@@ -11,6 +11,7 @@
 #include <QTabWidget>
 #include <QComboBox>
 #include <QCheckBox>
+#include <QCloseEvent>
 #include <memory>
 #include "rom_manager/rom_manager.h"
 #include "virtual_machine/vm_manager.h"
@@ -24,6 +25,9 @@ public:
     
     void autoLaunchRom(const QString& romName);
 
+protected:
+    void closeEvent(QCloseEvent* event) override;
+
 private slots:
     void onSidebarSelectionChanged(QListWidgetItem* current, QListWidgetItem* previous);
     
@@ -31,6 +35,7 @@ private slots:
     void onInstallRomClicked();
     void onLaunchClicked();
     void onRemoveClicked();
+    void onWipeDataClicked();
     void onRefreshClicked();
     void onRomInfoClicked();
     
@@ -96,6 +101,7 @@ private:
     QTableWidget* m_romsTable = nullptr;
     QPushButton* m_launchBtn = nullptr;
     QPushButton* m_removeBtn = nullptr;
+    QPushButton* m_wipeDataBtn = nullptr;
     QPushButton* m_infoBtn = nullptr;
     QPushButton* m_displayLaunchBtn = nullptr;
     

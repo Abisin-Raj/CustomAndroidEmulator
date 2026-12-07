@@ -206,8 +206,53 @@ bool VmManager::startVm(const std::string &romName,
   m_activeGraphicsMode = params.graphicsMode;
   m_activeCpuCores = std::stoi(params.smp.empty() ? "1" : params.smp);
 
-  // Protect master images with per-session ephemeral QCOW2 overlays
+  // Protect master images with per-ROM persistent QCOW2 overlays (or ephemeral overlays)
   m_ephemeralOverlayPath.clear();
+  const std::filesystem::path persistentOv =
+      romDir / ("persistent_overlay_" + params.graphicsMode + ".qcow2");
+  const bool canUsePersistent =
+      options.persistentMode &&
+      (std::filesystem::exists(persistentOv) || params.loadVmSnapshot.empty());
+  if (canUsePersistent && std::filesystem::exists(persistentOv)) {
+    params.loadVmSnapshot.clear();
+    params.diskImagePath = persistentOv.string();
+    LOG_QEMU_INFO("VmManager: Reusing persistent QCOW2 overlay: {}",
+                  params.diskImagePath);
+  } else if (canUsePersistent) {
+    std::string backingPath;
+    std::string backingFmt;
+    if (!params.diskImagePath.empty() &&
+        std::filesystem::exists(params.diskImagePath)) {
+      backingPath = params.diskImagePath;
+      backingFmt = "qcow2";
+    } else if (!params.baseDiskPath.empty() &&
+               std::filesystem::exists(params.baseDiskPath)) {
+      backingPath = params.baseDiskPath;
+      backingFmt = "raw";
+    }
+    std::string qemuImg = findQemuImgPath(qemuPath);
+    if (!backingPath.empty() && !qemuImg.empty()) {
+      QProcess qimgProc;
+      qimgProc.start(QString::fromStdString(qemuImg),
+                     {"create", "-f", "qcow2", "-b",
+                      QString::fromStdString(backingPath), "-F",
+                      QString::fromStdString(backingFmt),
+                      QString::fromStdString(persistentOv.string())});
+      if (qimgProc.waitForFinished(10000) && qimgProc.exitCode() == 0 &&
+          std::filesystem::exists(persistentOv)) {
+        params.diskImagePath = persistentOv.string();
+        LOG_QEMU_INFO(
+            "VmManager: Created persistent QCOW2 overlay backed by {}: {}",
+            backingPath, params.diskImagePath);
+      } else {
+        LOG_QEMU_ERROR("VmManager: qemu-img failed to create persistent "
+                       "overlay: {}",
+                       persistentOv.string());
+        BootAssetLoader::cleanTempAssets(tempDir);
+        return false;
+      }
+    }
+  } else {
   auto tsMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                   std::chrono::steady_clock::now().time_since_epoch())
                   .count();
@@ -279,6 +324,7 @@ bool VmManager::startVm(const std::string &romName,
         return false;
       }
     }
+  }
   }
 
   // Build original command line arguments before console args replacement
@@ -512,6 +558,18 @@ bool VmManager::startVm(const std::string &romName,
   }
 
   void VmManager::stopVm() {
+    if (m_launcher && m_launcher->isRunning() && m_inputSocket &&
+        m_inputSocket->state() == QAbstractSocket::ConnectedState) {
+      LOG_QEMU_INFO("VmManager: Sending SYS_OFF to guest for clean /data flush...");
+      m_inputSocket->write("SYS_OFF\n");
+      m_inputSocket->flush();
+      m_inputSocket->waitForBytesWritten(500);
+      if (m_launcher->waitForFinished(8000)) {
+        LOG_QEMU_INFO("VmManager: Guest powered off cleanly via SYS_OFF.");
+      } else {
+        LOG_QEMU_WARN("VmManager: Guest did not exit within 8s after SYS_OFF; forcing stop.");
+      }
+    }
     stopDrmWorker();
   if (m_angleServer) {
     m_angleServer->Stop();
