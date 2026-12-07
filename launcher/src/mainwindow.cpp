@@ -72,6 +72,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   // Track active VM state changes
   connect(m_vmManager, &VmManager::vmStateChanged, this,
           &MainWindow::onVmStateChanged);
+  connect(m_vmManager, &VmManager::aotFinished, this,
+          &MainWindow::onAotFinished);
 
   // Connect real-time Boot Pipeline callbacks
   connect(m_vmManager->getDispatcher(), &EventDispatcher::eventDispatched, this,
@@ -203,6 +205,12 @@ void MainWindow::setupDisplayPage() {
   connect(m_displayLaunchBtn, &QPushButton::clicked, this,
           &MainWindow::onLaunchClicked);
   headerLayout->addWidget(m_displayLaunchBtn);
+
+  m_aotBtn = new QPushButton("Optimize Apps (AOT)", this);
+  m_aotBtn->setEnabled(false);
+  connect(m_aotBtn, &QPushButton::clicked, this,
+          &MainWindow::onAotOptimizeClicked);
+  headerLayout->addWidget(m_aotBtn);
 
   layout->addLayout(headerLayout);
 
@@ -583,6 +591,10 @@ void MainWindow::onVmStateChanged(bool running) {
           "bold; padding: 6px 16px; border-radius: 4px; } QPushButton:hover { "
           "background-color: #f85149; }");
     }
+    if (m_aotBtn) {
+      m_aotBtn->setEnabled(true);
+      m_aotBtn->setText("Optimize Apps (AOT)");
+    }
     m_removeBtn->setEnabled(false);
     if (m_wipeDataBtn)
       m_wipeDataBtn->setEnabled(false);
@@ -602,6 +614,10 @@ void MainWindow::onVmStateChanged(bool running) {
           "QPushButton { background-color: #238636; color: white; font-weight: "
           "bold; padding: 6px 16px; border-radius: 4px; } QPushButton:hover { "
           "background-color: #2ea44f; }");
+    }
+    if (m_aotBtn) {
+      m_aotBtn->setEnabled(false);
+      m_aotBtn->setText("Optimize Apps (AOT)");
     }
 
     // Re-enable tabs
@@ -1494,6 +1510,46 @@ void MainWindow::onWipeDataClicked() {
       QString("Status: Wiped %1 persistent overlay(s) for %2.")
           .arg(removed)
           .arg(romName));
+}
+
+void MainWindow::onAotOptimizeClicked() {
+  if (!m_vmManager || !m_vmManager->isVmRunning())
+    return;
+  if (QMessageBox::question(
+          this, "Optimize Apps (AOT)",
+          "Compile core Android framework & apps to native ARM64 machine code "
+          "(dex2oat --compiler-filter=speed)?\n\n"
+          "This takes several minutes in the background and saves compiled "
+          ".odex files to your persistent storage so future launches are much "
+          "faster.",
+          QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) {
+    return;
+  }
+  if (m_aotBtn) {
+    m_aotBtn->setEnabled(false);
+    m_aotBtn->setText("Optimizing (AOT)...");
+  }
+  m_statusLabel->setText("Status: Running AOT compilation inside guest...");
+  if (!m_vmManager->triggerAotCompile()) {
+    if (m_aotBtn) {
+      m_aotBtn->setEnabled(m_vmManager->isVmRunning());
+      m_aotBtn->setText("Optimize Apps (AOT)");
+    }
+    m_statusLabel->setText("Status: Failed to start AOT compilation.");
+  }
+}
+
+void MainWindow::onAotFinished(bool success, const QString &summary) {
+  if (m_aotBtn) {
+    m_aotBtn->setEnabled(m_vmManager && m_vmManager->isVmRunning());
+    m_aotBtn->setText("Optimize Apps (AOT)");
+  }
+  m_statusLabel->setText("Status: " + summary);
+  if (success) {
+    QMessageBox::information(this, "AOT Optimization Complete", summary);
+  } else {
+    QMessageBox::warning(this, "AOT Optimization", summary);
+  }
 }
 
 void MainWindow::autoLaunchRom(const QString &romName) {

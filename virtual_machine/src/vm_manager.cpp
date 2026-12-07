@@ -601,6 +601,57 @@ bool VmManager::startVm(const std::string &romName,
     return m_isRunning && m_launcher->isRunning();
   }
 
+  bool VmManager::triggerAotCompile() {
+    if (!isVmRunning()) {
+      return false;
+    }
+    LOG_QEMU_INFO("VmManager: Triggering guest AOT_COMPILE via 127.0.0.1:7777...");
+    std::thread([this]() {
+      QTcpSocket sock;
+      sock.connectToHost("127.0.0.1", 7777);
+      if (!sock.waitForConnected(5000)) {
+        LOG_QEMU_ERROR("VmManager: AOT_COMPILE failed to connect to input_bridge on :7777");
+        QMetaObject::invokeMethod(
+            this,
+            [this]() {
+              emit aotFinished(false, "Could not connect to guest input_bridge on port 7777.");
+            },
+            Qt::QueuedConnection);
+        return;
+      }
+      sock.write("AOT_COMPILE\n");
+      sock.flush();
+      sock.waitForBytesWritten(2000);
+
+      QByteArray allOut;
+      bool done = false;
+      while (!done && m_isRunning) {
+        if (sock.waitForReadyRead(5000)) {
+          QByteArray chunk = sock.readAll();
+          allOut.append(chunk);
+          if (allOut.contains("---AOT_DONE---")) {
+            done = true;
+            break;
+          }
+        } else if (sock.state() != QAbstractSocket::ConnectedState) {
+          break;
+        }
+      }
+      LOG_QEMU_INFO("VmManager: AOT_COMPILE finished (done={}, bytes={}).", done,
+                    allOut.size());
+      QMetaObject::invokeMethod(
+          this,
+          [this, done]() {
+            emit aotFinished(
+                done,
+                done ? "AOT compilation completed and synced to persistent /data."
+                     : "AOT compilation connection closed before completion.");
+          },
+          Qt::QueuedConnection);
+    }).detach();
+    return true;
+  }
+
   void VmManager::sendPointerEvent(int x, int y, uint8_t buttonMask) {
     if (m_vncReceiver) {
       QMetaObject::invokeMethod(m_vncReceiver, "sendPointerEvent",

@@ -52,6 +52,8 @@ private slots:
 
     // VM State Slot Callbacks
     void onVmStateChanged(bool running);
+    void onAotOptimizeClicked();
+    void onAotFinished(bool success, const QString& summary);
 
     // Boot Pipeline Real-time Callbacks
     void onBootEventDispatched(const BootEvent& event);
@@ -104,6 +106,7 @@ private:
     QPushButton* m_wipeDataBtn = nullptr;
     QPushButton* m_infoBtn = nullptr;
     QPushButton* m_displayLaunchBtn = nullptr;
+    QPushButton* m_aotBtn = nullptr;
     
     // Page 3: Settings
     QLineEdit* m_qemuPathLineEdit = nullptr;

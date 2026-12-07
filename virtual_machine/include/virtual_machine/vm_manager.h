@@ -45,6 +45,8 @@ public:
      */
     bool isVmRunning() const;
 
+    bool triggerAotCompile();
+
     EventDispatcher* getDispatcher() const { return m_dispatcher; }
     BootPipelineManager* getPipelineManager() const { return m_pipelineManager; }
 
@@ -66,6 +68,7 @@ public:
 signals:
     void vmStateChanged(bool running);
     void vmFinished(int exitCode);
+    void aotFinished(bool success, const QString& summary);
     void frameReady(int width, int height, int stride, const uint8_t* pixels);
     void frameBufferReady(int width, int height, int stride, const QByteArray& pixels);
 
