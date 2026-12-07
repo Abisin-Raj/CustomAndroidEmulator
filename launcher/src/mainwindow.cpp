@@ -23,6 +23,7 @@
 #include <QSignalBlocker>
 #include <QDir>
 #include <QFileInfo>
+#include <thread>
 #include <QProcess>
 #include <QRegularExpression>
 #include <fstream>
@@ -138,7 +139,9 @@ void MainWindow::onSidebarSelectionChanged(QListWidgetItem* current, QListWidget
         loadRomsList();
     } else if (text == "Snapshots") {
         m_stackedWidget->setCurrentIndex(3);
-        refreshSnapshotsList();
+        if (m_snapshotsTable && m_snapshotsTable->rowCount() == 0) {
+            refreshSnapshotsList();
+        }
     } else if (text == "Settings") {
         m_stackedWidget->setCurrentIndex(4);
     } else if (text == "Logs") {
@@ -922,60 +925,75 @@ void MainWindow::refreshSnapshotsList() {
         QString vmSize;
         QString date;
     };
-    QList<SnapEntry> entries;
-    QDir workDir("C:/qemu_work");
-    QStringList qcow2Files = workDir.entryList({"*.qcow2"}, QDir::Files, QDir::Name);
-    QString qemuImg = "C:/msys64/mingw64/bin/qemu-img.exe";
-    if (!QFileInfo::exists(qemuImg)) {
-        qemuImg = "qemu-img.exe";
+    if (m_snapshotStatusLabel) {
+        m_snapshotStatusLabel->setText("Scanning QCOW2 overlays in background...");
+    }
+    if (m_refreshSnapshotsBtn) {
+        m_refreshSnapshotsBtn->setEnabled(false);
     }
 
-    for (const QString& fn : qcow2Files) {
-        if (fn.startsWith("session_")) continue;
-        QString fullPath = workDir.absoluteFilePath(fn);
-        QProcess proc;
-        proc.start(qemuImg, {"snapshot", "-l", fullPath});
-        if (!proc.waitForFinished(3000)) continue;
-        QString out = QString::fromUtf8(proc.readAllStandardOutput());
-        for (const QString& line : out.split('\n', Qt::SkipEmptyParts)) {
-            QString trimmed = line.trimmed();
-            if (trimmed.isEmpty() || trimmed.startsWith("Snapshot list:") || trimmed.startsWith("ID ")) continue;
-            QStringList cols = trimmed.split(QRegularExpression("\\s+"));
-            if (cols.size() >= 5) {
-                entries.push_back({fn, fullPath, cols[1], cols[2], cols[3] + " " + cols[4]});
+    std::thread([this]() {
+        QList<SnapEntry> entries;
+        QDir workDir("C:/qemu_work");
+        QStringList qcow2Files = workDir.entryList({"*.qcow2"}, QDir::Files, QDir::Name);
+        QString qemuImg = "C:/msys64/mingw64/bin/qemu-img.exe";
+        if (!QFileInfo::exists(qemuImg)) {
+            qemuImg = "qemu-img.exe";
+        }
+
+        for (const QString& fn : qcow2Files) {
+            if (fn.startsWith("session_")) continue;
+            QString fullPath = workDir.absoluteFilePath(fn);
+            QProcess proc;
+            proc.start(qemuImg, {"snapshot", "-l", fullPath});
+            if (!proc.waitForFinished(3000)) continue;
+            QString out = QString::fromUtf8(proc.readAllStandardOutput());
+            for (const QString& line : out.split('\n', Qt::SkipEmptyParts)) {
+                QString trimmed = line.trimmed();
+                if (trimmed.isEmpty() || trimmed.startsWith("Snapshot list:") || trimmed.startsWith("ID ")) continue;
+                QStringList cols = trimmed.split(QRegularExpression("\\s+"));
+                if (cols.size() >= 5) {
+                    entries.push_back({fn, fullPath, cols[1], cols[2], cols[3] + " " + cols[4]});
+                }
             }
         }
-    }
 
-    if (m_snapshotsTable) {
-        m_snapshotsTable->setRowCount(entries.size());
-        for (int i = 0; i < entries.size(); ++i) {
-            m_snapshotsTable->setItem(i, 0, new QTableWidgetItem(entries[i].fileName));
-            m_snapshotsTable->setItem(i, 1, new QTableWidgetItem(entries[i].tag));
-            m_snapshotsTable->setItem(i, 2, new QTableWidgetItem(entries[i].vmSize));
-            m_snapshotsTable->setItem(i, 3, new QTableWidgetItem(entries[i].date));
-            m_snapshotsTable->setItem(i, 4, new QTableWidgetItem(entries[i].fullPath));
-        }
-    }
-    if (m_snapshotStatusLabel) {
-        m_snapshotStatusLabel->setText(QString("Found %1 saved VM snapshot(s) across %2 QCOW2 file(s).")
-            .arg(entries.size()).arg(qcow2Files.size()));
-    }
+        const int fileCount = qcow2Files.size();
+        QMetaObject::invokeMethod(this, [this, entries = std::move(entries), fileCount]() {
+            if (m_refreshSnapshotsBtn) {
+                m_refreshSnapshotsBtn->setEnabled(true);
+            }
+            if (m_snapshotsTable) {
+                m_snapshotsTable->setRowCount(entries.size());
+                for (int i = 0; i < entries.size(); ++i) {
+                    m_snapshotsTable->setItem(i, 0, new QTableWidgetItem(entries[i].fileName));
+                    m_snapshotsTable->setItem(i, 1, new QTableWidgetItem(entries[i].tag));
+                    m_snapshotsTable->setItem(i, 2, new QTableWidgetItem(entries[i].vmSize));
+                    m_snapshotsTable->setItem(i, 3, new QTableWidgetItem(entries[i].date));
+                    m_snapshotsTable->setItem(i, 4, new QTableWidgetItem(entries[i].fullPath));
+                }
+            }
+            if (m_snapshotStatusLabel) {
+                m_snapshotStatusLabel->setText(QString("Found %1 saved VM snapshot(s) across %2 QCOW2 file(s).")
+                    .arg(entries.size()).arg(fileCount));
+            }
 
-    auto populateSnapCombo = [&entries](QComboBox* combo) {
-        if (!combo) return;
-        QSignalBlocker blocker(combo);
-        combo->clear();
-        combo->addItem("Auto (Best for Mode)", QStringList{"auto", ""});
-        combo->addItem("Cold Boot (Fresh Ephemeral Overlay)", QStringList{"__cold_boot__", ""});
-        for (const auto& e : entries) {
-            combo->addItem(QString("%1 :: %2 (%3)").arg(e.fileName, e.tag, e.vmSize),
-                           QStringList{e.fullPath, e.tag});
-        }
-    };
-    populateSnapCombo(m_dashSnapshotCombo);
-    populateSnapCombo(m_settingsSnapshotCombo);
-    syncHardwareControlsFromConfig();
+            auto populateSnapCombo = [&entries](QComboBox* combo) {
+                if (!combo) return;
+                QSignalBlocker blocker(combo);
+                combo->clear();
+                combo->addItem("Auto (Best for Mode)", QStringList{"auto", ""});
+                combo->addItem("Cold Boot (Fresh Ephemeral Overlay)", QStringList{"__cold_boot__", ""});
+                for (const auto& e : entries) {
+                    combo->addItem(QString("%1 :: %2 (%3)").arg(e.fileName, e.tag, e.vmSize),
+                                   QStringList{e.fullPath, e.tag});
+                }
+            };
+            populateSnapCombo(m_dashSnapshotCombo);
+            populateSnapCombo(m_settingsSnapshotCombo);
+            syncHardwareControlsFromConfig();
+        }, Qt::QueuedConnection);
+    }).detach();
 }
 
 void MainWindow::onUseSelectedSnapshotClicked() {
