@@ -23,9 +23,9 @@ VncFrameReceiver::VncFrameReceiver(QObject* parent)
         }
     });
 
-    m_pollTimer->setInterval(16); // ~60 FPS poll heartbeat
+    m_pollTimer->setInterval(100); // Watchdog fallback if no update is in-flight
     connect(m_pollTimer, &QTimer::timeout, this, [this]() {
-        if (m_state == VncState::Connected) {
+        if (m_state == VncState::Connected && !m_updatePending && m_pendingRects == 0) {
             requestFramebufferUpdate(true);
         }
     });
@@ -279,14 +279,21 @@ void VncFrameReceiver::requestFramebufferUpdate(bool incremental) {
     msg[8] = static_cast<uint8_t>((m_fbHeight >> 8) & 0xFF);
     msg[9] = static_cast<uint8_t>(m_fbHeight & 0xFF);
 
+    m_updatePending = true;
     m_socket->write(reinterpret_cast<const char*>(msg), 10);
 }
 
 void VncFrameReceiver::processServerMessages() {
-    while (!m_readBuffer.isEmpty()) {
+    qsizetype offset = 0;
+    const qsizetype bufSize = m_readBuffer.size();
+    const uint8_t* const base = reinterpret_cast<const uint8_t*>(m_readBuffer.constData());
+
+    while (offset < bufSize) {
+        const qsizetype avail = bufSize - offset;
+        const uint8_t* p = base + offset;
+
         if (m_pendingRects > 0) {
-            if (m_readBuffer.size() < 12) return;
-            const uint8_t* p = reinterpret_cast<const uint8_t*>(m_readBuffer.constData());
+            if (avail < 12) break;
             uint16_t rx = (p[0] << 8) | p[1];
             uint16_t ry = (p[2] << 8) | p[3];
             uint16_t rw = (p[4] << 8) | p[5];
@@ -299,14 +306,18 @@ void VncFrameReceiver::processServerMessages() {
                 m_stride = m_fbWidth * 4;
                 m_framebuffer.resize(m_stride * m_fbHeight, 0);
                 LOG_QEMU_INFO("VncFrameReceiver: Display resolution switched to {}x{}", m_fbWidth, m_fbHeight);
-                m_readBuffer.remove(0, 12);
+                offset += 12;
                 m_pendingRects--;
                 emit frameReady(m_fbWidth, m_fbHeight, m_stride, m_framebuffer.data());
+                if (m_pendingRects == 0) {
+                    m_updatePending = false;
+                    requestFramebufferUpdate(true);
+                }
                 continue;
             } else if (encoding == 0) { // Raw
                 int pixelDataSize = rw * rh * 4;
-                if (m_readBuffer.size() < 12 + pixelDataSize) {
-                    return; // Wait for full frame tile data
+                if (avail < 12 + pixelDataSize) {
+                    break; // Wait for full frame tile data
                 }
                 const uint8_t* src = p + 12;
                 for (int y = 0; y < rh; ++y) {
@@ -317,48 +328,61 @@ void VncFrameReceiver::processServerMessages() {
                     uint8_t* dst = m_framebuffer.data() + (dstRow * m_stride) + (rx * 4);
                     std::memcpy(dst, src + (y * rw * 4), copyW * 4);
                 }
-                m_readBuffer.remove(0, 12 + pixelDataSize);
+                offset += 12 + pixelDataSize;
                 m_pendingRects--;
                 if (m_pendingRects == 0) {
                     emit frameReady(m_fbWidth, m_fbHeight, m_stride, m_framebuffer.data());
+                    m_updatePending = false;
                     requestFramebufferUpdate(true);
                 }
                 continue;
             } else {
-                LOG_QEMU_WARN("VncFrameReceiver: Skipping unsupported encoding {}", encoding);
-                m_readBuffer.remove(0, 12);
-                m_pendingRects--;
-                continue;
+                LOG_QEMU_WARN("VncFrameReceiver: Unsupported encoding {}, resetting stream", encoding);
+                m_readBuffer.clear();
+                m_pendingRects = 0;
+                m_updatePending = false;
+                requestFramebufferUpdate(false);
+                return;
             }
         }
 
-        uint8_t msgType = static_cast<uint8_t>(m_readBuffer[0]);
+        uint8_t msgType = p[0];
         if (msgType == 0) { // FramebufferUpdate
-            if (m_readBuffer.size() < 4) return;
-            uint16_t numRects = (static_cast<uint8_t>(m_readBuffer[2]) << 8) | static_cast<uint8_t>(m_readBuffer[3]);
-            m_readBuffer.remove(0, 4);
+            if (avail < 4) break;
+            uint16_t numRects = (static_cast<uint16_t>(p[2]) << 8) | static_cast<uint16_t>(p[3]);
+            offset += 4;
             m_pendingRects = numRects;
+            if (numRects == 0) {
+                m_updatePending = false;
+                requestFramebufferUpdate(true);
+            }
         } else if (msgType == 1) { // SetColourMapEntries
-            if (m_readBuffer.size() < 6) return;
-            uint16_t numColors = (static_cast<uint8_t>(m_readBuffer[4]) << 8) | static_cast<uint8_t>(m_readBuffer[5]);
+            if (avail < 6) break;
+            uint16_t numColors = (static_cast<uint16_t>(p[4]) << 8) | static_cast<uint16_t>(p[5]);
             int totalSize = 6 + (numColors * 6);
-            if (m_readBuffer.size() < totalSize) return;
-            m_readBuffer.remove(0, totalSize);
+            if (avail < totalSize) break;
+            offset += totalSize;
         } else if (msgType == 2) { // Bell
-            m_readBuffer.remove(0, 1);
+            offset += 1;
         } else if (msgType == 3) { // ServerCutText
-            if (m_readBuffer.size() < 8) return;
-            uint32_t textLen = (static_cast<uint8_t>(m_readBuffer[4]) << 24) |
-                               (static_cast<uint8_t>(m_readBuffer[5]) << 16) |
-                               (static_cast<uint8_t>(m_readBuffer[6]) << 8) |
-                               static_cast<uint8_t>(m_readBuffer[7]);
-            if (m_readBuffer.size() < 8 + static_cast<int>(textLen)) return;
-            m_readBuffer.remove(0, 8 + textLen);
+            if (avail < 8) break;
+            uint32_t textLen = (static_cast<uint32_t>(p[4]) << 24) |
+                               (static_cast<uint32_t>(p[5]) << 16) |
+                               (static_cast<uint32_t>(p[6]) << 8) |
+                               static_cast<uint32_t>(p[7]);
+            if (avail < 8 + static_cast<qsizetype>(textLen)) break;
+            offset += 8 + static_cast<qsizetype>(textLen);
         } else {
             LOG_QEMU_WARN("VncFrameReceiver: Unknown message type {}, clearing buffer", msgType);
             m_readBuffer.clear();
-            break;
+            m_pendingRects = 0;
+            m_updatePending = false;
+            return;
         }
+    }
+
+    if (offset > 0) {
+        m_readBuffer.remove(0, offset);
     }
 }
 

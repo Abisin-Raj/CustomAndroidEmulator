@@ -7,12 +7,21 @@
 
 static uint32_t qtKeyToKeysym(int key) {
     switch (key) {
-        case Qt::Key_Up:         return 0xff52; // XK_Up -> KEY_VOLUMEUP
-        case Qt::Key_Down:       return 0xff54; // XK_Down -> KEY_VOLUMEDOWN
+        case Qt::Key_Up:         return 0xff52; // XK_Up
+        case Qt::Key_Down:       return 0xff54; // XK_Down
+        case Qt::Key_Left:       return 0xff51; // XK_Left
+        case Qt::Key_Right:      return 0xff53; // XK_Right
+        case Qt::Key_Backspace:  return 0xff08; // XK_BackSpace
+        case Qt::Key_Tab:        return 0xff09; // XK_Tab
         case Qt::Key_Return:
-        case Qt::Key_Enter:      return 0xff0d; // XK_Return -> KEY_POWER / KEY_ENTER
+        case Qt::Key_Enter:      return 0xff0d; // XK_Return
         case Qt::Key_Escape:
         case Qt::Key_Back:       return 0xff1b; // XK_Escape -> KEY_BACK
+        case Qt::Key_Delete:     return 0xffff; // XK_Delete
+        case Qt::Key_Shift:      return 0xffe1; // XK_Shift_L
+        case Qt::Key_Control:    return 0xffe3; // XK_Control_L
+        case Qt::Key_Alt:        return 0xffe9; // XK_Alt_L
+        case Qt::Key_CapsLock:   return 0xffe5; // XK_Caps_Lock
         case Qt::Key_VolumeUp:   return 0x1008ff13;
         case Qt::Key_VolumeDown: return 0x1008ff11;
         case Qt::Key_PowerOff:   return 0x1008ff2a;
@@ -41,7 +50,15 @@ void DisplayViewport::updateFramebuffer(int width, int height, int stride, const
     QMutexLocker locker(&m_frameMutex);
     m_fbWidth = width;
     m_fbHeight = height;
-    m_currentFrame = QImage(pixels, width, height, stride, QImage::Format_RGBX8888).copy();
+    if (m_currentFrame.width() == width && m_currentFrame.height() == height &&
+        m_currentFrame.format() == QImage::Format_RGBX8888) {
+        const int copyBytes = std::min(stride, static_cast<int>(m_currentFrame.bytesPerLine()));
+        for (int y = 0; y < height; ++y) {
+            std::memcpy(m_currentFrame.scanLine(y), pixels + (y * stride), copyBytes);
+        }
+    } else {
+        m_currentFrame = QImage(pixels, width, height, stride, QImage::Format_RGBX8888).copy();
+    }
     m_frameCount++;
 
     if (m_frameCount % 60 == 0 || m_frameCount == 1) {
@@ -98,15 +115,16 @@ void DisplayViewport::mouseReleaseEvent(QMouseEvent* event) {
 
 void DisplayViewport::keyPressEvent(QKeyEvent* event) {
     int k = event->key();
-    if (k == Qt::Key_Up || k == Qt::Key_W) {
+    const bool ctrl = (event->modifiers() & Qt::ControlModifier) != 0;
+    if (k == Qt::Key_VolumeUp || (ctrl && k == Qt::Key_Up)) {
         emit hardwareKeyEvent(HardwareKey::VolumeUp, true);
         event->accept();
         return;
-    } else if (k == Qt::Key_Down || k == Qt::Key_S) {
+    } else if (k == Qt::Key_VolumeDown || (ctrl && k == Qt::Key_Down)) {
         emit hardwareKeyEvent(HardwareKey::VolumeDown, true);
         event->accept();
         return;
-    } else if (k == Qt::Key_Return || k == Qt::Key_Enter || k == Qt::Key_Space || k == Qt::Key_P) {
+    } else if (k == Qt::Key_PowerOff || (ctrl && k == Qt::Key_P)) {
         emit hardwareKeyEvent(HardwareKey::Power, true);
         event->accept();
         return;
@@ -124,15 +142,16 @@ void DisplayViewport::keyPressEvent(QKeyEvent* event) {
 
 void DisplayViewport::keyReleaseEvent(QKeyEvent* event) {
     int k = event->key();
-    if (k == Qt::Key_Up || k == Qt::Key_W) {
+    const bool ctrl = (event->modifiers() & Qt::ControlModifier) != 0;
+    if (k == Qt::Key_VolumeUp || (ctrl && k == Qt::Key_Up)) {
         emit hardwareKeyEvent(HardwareKey::VolumeUp, false);
         event->accept();
         return;
-    } else if (k == Qt::Key_Down || k == Qt::Key_S) {
+    } else if (k == Qt::Key_VolumeDown || (ctrl && k == Qt::Key_Down)) {
         emit hardwareKeyEvent(HardwareKey::VolumeDown, false);
         event->accept();
         return;
-    } else if (k == Qt::Key_Return || k == Qt::Key_Enter || k == Qt::Key_Space || k == Qt::Key_P) {
+    } else if (k == Qt::Key_PowerOff || (ctrl && k == Qt::Key_P)) {
         emit hardwareKeyEvent(HardwareKey::Power, false);
         event->accept();
         return;
@@ -152,7 +171,6 @@ void DisplayViewport::paintEvent(QPaintEvent* event) {
     Q_UNUSED(event);
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
-    painter.setRenderHint(QPainter::SmoothPixmapTransform);
 
     // Background
     painter.fillRect(rect(), QColor("#0d1117"));

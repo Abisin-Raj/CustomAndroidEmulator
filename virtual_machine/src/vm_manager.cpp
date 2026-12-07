@@ -527,6 +527,7 @@ bool VmManager::startVm(const std::string &romName,
     }
 
     const bool pressed = (buttonMask != 0);
+    bool sentViaTcp = false;
     if (m_inputSocket &&
         m_inputSocket->state() == QAbstractSocket::ConnectedState) {
       auto pktBytes =
@@ -536,9 +537,10 @@ bool VmManager::startVm(const std::string &romName,
                      static_cast<int>(pktBytes.size()));
       m_inputSocket->write(pkt);
       m_inputSocket->flush();
+      sentViaTcp = true;
     }
 
-    if (m_launcher) {
+    if (m_launcher && !sentViaTcp) {
       const bool isDrmMode = (m_activeGraphicsMode == "angle_d3d11" ||
                               m_activeGraphicsMode == "swiftshader" ||
                               m_activeGraphicsMode == "adreno");
@@ -647,21 +649,73 @@ bool VmManager::startVm(const std::string &romName,
     }
   }
 
+  static int keysymToLinuxEvKey(uint32_t keysym) {
+    switch (keysym) {
+    case 0xff08: return 14;  // KEY_BACKSPACE
+    case 0xff09: return 15;  // KEY_TAB
+    case 0xff0d: return 28;  // KEY_ENTER
+    case 0xff1b: return 158; // KEY_BACK
+    case 0xffff: return 111; // KEY_DELETE
+    case 0xff51: return 105; // KEY_LEFT
+    case 0xff52: return 103; // KEY_UP
+    case 0xff53: return 106; // KEY_RIGHT
+    case 0xff54: return 108; // KEY_DOWN
+    case 0xffe1: return 42;  // KEY_LEFTSHIFT
+    case 0xffe3: return 29;  // KEY_LEFTCTRL
+    case 0xffe5: return 58;  // KEY_CAPSLOCK
+    case 0xffe9: return 56;  // KEY_LEFTALT
+    case ' ':    return 57;  // KEY_SPACE
+    case '-': case '_': return 12;  // KEY_MINUS
+    case '=': case '+': return 13;  // KEY_EQUAL
+    case '[': case '{': return 26;  // KEY_LEFTBRACE
+    case ']': case '}': return 27;  // KEY_RIGHTBRACE
+    case ';': case ':': return 39;  // KEY_SEMICOLON
+    case '\'': case '"': return 40; // KEY_APOSTROPHE
+    case '`': case '~': return 41;  // KEY_GRAVE
+    case '\\': case '|': return 43; // KEY_BACKSLASH
+    case ',': case '<': return 51;  // KEY_COMMA
+    case '.': case '>': return 52;  // KEY_DOT
+    case '/': case '?': return 53;  // KEY_SLASH
+    case '!': return 2;  // KEY_1
+    case '@': return 3;  // KEY_2
+    case '#': return 4;  // KEY_3
+    case '$': return 5;  // KEY_4
+    case '%': return 6;  // KEY_5
+    case '^': return 7;  // KEY_6
+    case '&': return 8;  // KEY_7
+    case '*': return 9;  // KEY_8
+    case '(': return 10; // KEY_9
+    case ')': return 11; // KEY_0
+    default: break;
+    }
+    if (keysym >= '1' && keysym <= '9') return 2 + static_cast<int>(keysym - '1');
+    if (keysym == '0') return 11;
+    uint32_t low = (keysym >= 'A' && keysym <= 'Z') ? (keysym + 32) : keysym;
+    static const char* kAlphaMap = "qwertyuiop\0\0\0\0asdfghjkl\0\0\0\0\0zxcvbnm";
+    // Map lowercase ASCII a-z to Linux QWERTY scancodes
+    switch (low) {
+    case 'q': return 16; case 'w': return 17; case 'e': return 18; case 'r': return 19;
+    case 't': return 20; case 'y': return 21; case 'u': return 22; case 'i': return 23;
+    case 'o': return 24; case 'p': return 25;
+    case 'a': return 30; case 's': return 31; case 'd': return 32; case 'f': return 33;
+    case 'g': return 34; case 'h': return 35; case 'j': return 36; case 'k': return 37;
+    case 'l': return 38;
+    case 'z': return 44; case 'x': return 45; case 'c': return 46; case 'v': return 47;
+    case 'b': return 48; case 'n': return 49; case 'm': return 50;
+    default: return 0;
+    }
+  }
+
   void VmManager::sendKeyEvent(uint32_t keysym, bool down) {
     if (m_vncReceiver) {
       m_vncReceiver->sendKeyEvent(keysym, down);
     }
-    if (m_launcher) {
-      if (keysym == 0xff52 || keysym == 'w' || keysym == 'W' || keysym == 'k' ||
-          keysym == 'K') {
-        sendHardwareKey(HardwareKey::VolumeUp, down);
-      } else if (keysym == 0xff54 || keysym == 's' || keysym == 'S' ||
-                 keysym == 'j' || keysym == 'J') {
-        sendHardwareKey(HardwareKey::VolumeDown, down);
-      } else if (keysym == 0xff0d || keysym == ' ' || keysym == 'e' ||
-                 keysym == 'E' || keysym == 'p' || keysym == 'P') {
-        sendHardwareKey(HardwareKey::Power, down);
-      }
+    const int evKey = keysymToLinuxEvKey(keysym);
+    if (evKey > 0 && m_inputSocket &&
+        m_inputSocket->state() == QAbstractSocket::ConnectedState) {
+      m_inputSocket->write(
+          QString("EV_KEY %1 %2\n").arg(evKey).arg(down ? 1 : 0).toUtf8());
+      m_inputSocket->flush();
     }
   }
 
