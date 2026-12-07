@@ -199,26 +199,46 @@ bool VmManager::startVm(const std::string &romName,
       tempDir / ("session_overlay_" + std::to_string(tsMs) + ".qcow2");
   if (!params.diskImagePath.empty() &&
       std::filesystem::exists(params.diskImagePath)) {
-    std::error_code ec;
-    std::filesystem::copy_file(
-        params.diskImagePath, sessionOv,
-        std::filesystem::copy_options::overwrite_existing, ec);
-    if (!ec) {
-      std::filesystem::permissions(sessionOv,
-                                   std::filesystem::perms::owner_write |
-                                       std::filesystem::perms::group_write |
-                                       std::filesystem::perms::others_write,
-                                   std::filesystem::perm_options::add, ec);
-      m_ephemeralOverlayPath = sessionOv;
-      params.diskImagePath = sessionOv.string();
-      LOG_QEMU_INFO("VmManager: Cloned ephemeral snapshot overlay: {}",
-                    params.diskImagePath);
-    } else {
-      LOG_QEMU_ERROR("VmManager: Failed to clone snapshot overlay ({}): "
-                     "aborting to protect baseline.",
-                     ec.message());
-      BootAssetLoader::cleanTempAssets(tempDir);
-      return false;
+    std::string qemuImg = findQemuImgPath(qemuPath);
+    bool clonedFast = false;
+    if (params.loadVmSnapshot.empty() && !qemuImg.empty()) {
+      QProcess qimgProc;
+      qimgProc.start(QString::fromStdString(qemuImg),
+                     {"create", "-f", "qcow2", "-b",
+                      QString::fromStdString(params.diskImagePath), "-F",
+                      "qcow2", QString::fromStdString(sessionOv.string())});
+      if (qimgProc.waitForFinished(10000) && qimgProc.exitCode() == 0 &&
+          std::filesystem::exists(sessionOv)) {
+        m_ephemeralOverlayPath = sessionOv;
+        params.diskImagePath = sessionOv.string();
+        clonedFast = true;
+        LOG_QEMU_INFO(
+            "VmManager: Created fast COW ephemeral overlay: {}",
+            params.diskImagePath);
+      }
+    }
+    if (!clonedFast) {
+      std::error_code ec;
+      std::filesystem::copy_file(
+          params.diskImagePath, sessionOv,
+          std::filesystem::copy_options::overwrite_existing, ec);
+      if (!ec) {
+        std::filesystem::permissions(sessionOv,
+                                     std::filesystem::perms::owner_write |
+                                         std::filesystem::perms::group_write |
+                                         std::filesystem::perms::others_write,
+                                     std::filesystem::perm_options::add, ec);
+        m_ephemeralOverlayPath = sessionOv;
+        params.diskImagePath = sessionOv.string();
+        LOG_QEMU_INFO("VmManager: Cloned ephemeral snapshot overlay: {}",
+                      params.diskImagePath);
+      } else {
+        LOG_QEMU_ERROR("VmManager: Failed to clone snapshot overlay ({}): "
+                       "aborting to protect baseline.",
+                       ec.message());
+        BootAssetLoader::cleanTempAssets(tempDir);
+        return false;
+      }
     }
   } else if (!params.baseDiskPath.empty() &&
              std::filesystem::exists(params.baseDiskPath)) {
