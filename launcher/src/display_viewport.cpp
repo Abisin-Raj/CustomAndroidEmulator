@@ -171,6 +171,7 @@ void DisplayViewport::paintEvent(QPaintEvent* event) {
     Q_UNUSED(event);
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
 
     // Background
     painter.fillRect(rect(), QColor("#0d1117"));
