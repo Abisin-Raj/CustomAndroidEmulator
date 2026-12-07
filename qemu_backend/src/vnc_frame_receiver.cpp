@@ -5,11 +5,17 @@
 namespace qemu_backend {
 
 VncFrameReceiver::VncFrameReceiver(QObject* parent)
-    : QObject(parent)
-    , m_socket(new QTcpSocket(this))
-    , m_retryTimer(new QTimer(this))
-    , m_pollTimer(new QTimer(this)) {
-    
+    : QObject(parent) {
+    m_stride = m_fbWidth * 4;
+    m_framebuffer.resize(m_stride * m_fbHeight, 0);
+}
+
+void VncFrameReceiver::initInThread() {
+    if (m_socket) return;
+    m_socket = new QTcpSocket(this);
+    m_retryTimer = new QTimer(this);
+    m_pollTimer = new QTimer(this);
+
     connect(m_socket, &QTcpSocket::connected, this, &VncFrameReceiver::onSocketConnected);
     connect(m_socket, &QTcpSocket::disconnected, this, &VncFrameReceiver::onSocketDisconnected);
     connect(m_socket, &QTcpSocket::readyRead, this, &VncFrameReceiver::onSocketReadyRead);
@@ -29,9 +35,6 @@ VncFrameReceiver::VncFrameReceiver(QObject* parent)
             requestFramebufferUpdate(true);
         }
     });
-
-    m_stride = m_fbWidth * 4;
-    m_framebuffer.resize(m_stride * m_fbHeight, 0);
 }
 
 VncFrameReceiver::~VncFrameReceiver() {
@@ -39,6 +42,7 @@ VncFrameReceiver::~VncFrameReceiver() {
 }
 
 void VncFrameReceiver::connectToServer(const QString& host, quint16 port) {
+    if (!m_socket) initInThread();
     m_host = host;
     m_port = port;
 
@@ -309,6 +313,9 @@ void VncFrameReceiver::processServerMessages() {
                 offset += 12;
                 m_pendingRects--;
                 emit frameReady(m_fbWidth, m_fbHeight, m_stride, m_framebuffer.data());
+                emit frameBufferReady(m_fbWidth, m_fbHeight, m_stride,
+                                      QByteArray(reinterpret_cast<const char*>(m_framebuffer.data()),
+                                                 static_cast<qsizetype>(m_framebuffer.size())));
                 if (m_pendingRects == 0) {
                     m_updatePending = false;
                     requestFramebufferUpdate(true);
@@ -332,6 +339,9 @@ void VncFrameReceiver::processServerMessages() {
                 m_pendingRects--;
                 if (m_pendingRects == 0) {
                     emit frameReady(m_fbWidth, m_fbHeight, m_stride, m_framebuffer.data());
+                    emit frameBufferReady(m_fbWidth, m_fbHeight, m_stride,
+                                          QByteArray(reinterpret_cast<const char*>(m_framebuffer.data()),
+                                                     static_cast<qsizetype>(m_framebuffer.size())));
                     m_updatePending = false;
                     requestFramebufferUpdate(true);
                 }

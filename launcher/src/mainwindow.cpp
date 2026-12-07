@@ -75,6 +75,7 @@ MainWindow::MainWindow(QWidget* parent)
 
     m_displayViewport = new DisplayViewport(this);
     connect(m_vmManager, &VmManager::frameReady, m_displayViewport, &DisplayViewport::updateFramebuffer);
+    connect(m_vmManager, &VmManager::frameBufferReady, m_displayViewport, &DisplayViewport::updateFramebufferBytes);
     connect(m_displayViewport, &DisplayViewport::pointerEvent, m_vmManager, &VmManager::sendPointerEvent);
     connect(m_displayViewport, &DisplayViewport::keyEvent, m_vmManager, &VmManager::sendKeyEvent);
 

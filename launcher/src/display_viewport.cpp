@@ -19,8 +19,6 @@ static uint32_t qtKeyToKeysym(int key) {
         case Qt::Key_Back:       return 0xff1b; // XK_Escape -> KEY_BACK
         case Qt::Key_Delete:     return 0xffff; // XK_Delete
         case Qt::Key_Shift:      return 0xffe1; // XK_Shift_L
-        case Qt::Key_Control:    return 0xffe3; // XK_Control_L
-        case Qt::Key_Alt:        return 0xffe9; // XK_Alt_L
         case Qt::Key_CapsLock:   return 0xffe5; // XK_Caps_Lock
         case Qt::Key_VolumeUp:   return 0x1008ff13;
         case Qt::Key_VolumeDown: return 0x1008ff11;
@@ -66,6 +64,11 @@ void DisplayViewport::updateFramebuffer(int width, int height, int stride, const
     }
 
     update(); // Trigger repaint
+}
+
+void DisplayViewport::updateFramebufferBytes(int width, int height, int stride, const QByteArray& pixels) {
+    if (pixels.isEmpty() || width <= 0 || height <= 0) return;
+    updateFramebuffer(width, height, stride, reinterpret_cast<const uint8_t*>(pixels.constData()));
 }
 
 QPoint DisplayViewport::mapToFramebuffer(const QPoint& pos) const {
@@ -165,6 +168,12 @@ void DisplayViewport::keyReleaseEvent(QKeyEvent* event) {
         return;
     }
     QWidget::keyReleaseEvent(event);
+}
+
+void DisplayViewport::focusOutEvent(QFocusEvent* event) {
+    // Release Shift if window focus is lost (e.g. Alt+Tab) so modifiers never get stuck in guest
+    emit keyEvent(0xffe1, false);
+    QWidget::focusOutEvent(event);
 }
 
 void DisplayViewport::paintEvent(QPaintEvent* event) {

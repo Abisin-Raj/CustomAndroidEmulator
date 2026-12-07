@@ -18,6 +18,7 @@ public:
      * @brief Updates the viewport with a new raw RGBA framebuffer commit.
      */
     void updateFramebuffer(int width, int height, int stride, const uint8_t* pixels);
+    void updateFramebufferBytes(int width, int height, int stride, const QByteArray& pixels);
 
 signals:
     void pointerEvent(int x, int y, uint8_t buttonMask);
@@ -31,6 +32,7 @@ protected:
     void mouseReleaseEvent(QMouseEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
     void keyReleaseEvent(QKeyEvent* event) override;
+    void focusOutEvent(QFocusEvent* event) override;
 
 private:
     QPoint mapToFramebuffer(const QPoint& pos) const;

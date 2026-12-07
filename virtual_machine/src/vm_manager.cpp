@@ -23,6 +23,7 @@
 #include <QProcess>
 #include <QStandardPaths>
 #include <QTcpSocket>
+#include <QThread>
 #include <QTimer>
 #include <chrono>
 #include <fstream>
@@ -54,8 +55,13 @@ VmManager::VmManager(QObject *parent)
     : QObject(parent), m_launcher(new QemuLauncher(this)),
       m_dispatcher(new EventDispatcher(this)),
       m_pipelineManager(new BootPipelineManager(m_dispatcher)),
-      m_vncReceiver(new qemu_backend::VncFrameReceiver(this)),
+      m_vncThread(new QThread(this)),
+      m_vncReceiver(new qemu_backend::VncFrameReceiver(nullptr)),
       m_smcDispatcher(new firmware::SmcDispatcher()), m_isRunning(false) {
+  m_vncReceiver->moveToThread(m_vncThread);
+  connect(m_vncThread, &QThread::started, m_vncReceiver,
+          &qemu_backend::VncFrameReceiver::initInThread);
+  m_vncThread->start();
   m_pipelineManager->initializeDefaultDetectors();
 
   // Register QCOM boot SCM services (handles BOOT and INFO requests)
@@ -72,13 +78,23 @@ VmManager::VmManager(QObject *parent)
           &VmManager::onLogLineRead);
 
   // Forward live 32-bit RGBA display frames from QEMU scanout to
-  // DisplayViewport
-  connect(m_vncReceiver, &qemu_backend::VncFrameReceiver::frameReady, this,
-          &VmManager::frameReady);
+  // DisplayViewport (implicitly-shared QByteArray from worker QThread)
+  connect(m_vncReceiver, &qemu_backend::VncFrameReceiver::frameBufferReady,
+          this, &VmManager::frameBufferReady, Qt::QueuedConnection);
 }
 
 VmManager::~VmManager() {
   stopVm();
+  if (m_vncThread) {
+    if (m_vncReceiver) {
+      QMetaObject::invokeMethod(m_vncReceiver, "disconnectFromServer",
+                                Qt::BlockingQueuedConnection);
+    }
+    m_vncThread->quit();
+    m_vncThread->wait(2000);
+    delete m_vncReceiver;
+    m_vncReceiver = nullptr;
+  }
   delete m_pipelineManager;
   delete m_smcDispatcher;
 }
@@ -413,7 +429,12 @@ bool VmManager::startVm(const std::string &romName,
     }
 
     // 7. Connect VNC frame receiver to QEMU display scanout (127.0.0.1:5900)
-    m_vncReceiver->connectToServer("127.0.0.1", 5900);
+    if (m_vncReceiver) {
+      QMetaObject::invokeMethod(m_vncReceiver, "connectToServer",
+                                Qt::QueuedConnection,
+                                Q_ARG(QString, "127.0.0.1"),
+                                Q_ARG(quint16, 5900));
+    }
 
     // 7b. For DRM modes (ANGLE D3D11 / SwiftShader / Adreno), stream live DRM scanout frames
     // via QMP
@@ -509,7 +530,8 @@ bool VmManager::startVm(const std::string &romName,
       m_inputSocket = nullptr;
     }
     if (m_vncReceiver) {
-      m_vncReceiver->disconnectFromServer();
+      QMetaObject::invokeMethod(m_vncReceiver, "disconnectFromServer",
+                                Qt::QueuedConnection);
     }
     if (m_smcInterceptor) {
       m_smcInterceptor->stop();
@@ -523,7 +545,9 @@ bool VmManager::startVm(const std::string &romName,
 
   void VmManager::sendPointerEvent(int x, int y, uint8_t buttonMask) {
     if (m_vncReceiver) {
-      m_vncReceiver->sendPointerEvent(x, y, buttonMask);
+      QMetaObject::invokeMethod(m_vncReceiver, "sendPointerEvent",
+                                Qt::QueuedConnection, Q_ARG(int, x),
+                                Q_ARG(int, y), Q_ARG(uint8_t, buttonMask));
     }
 
     const bool pressed = (buttonMask != 0);
@@ -591,7 +615,10 @@ bool VmManager::startVm(const std::string &romName,
     }
 
     if (vncKeysym != 0 && m_vncReceiver) {
-      m_vncReceiver->sendKeyEvent(vncKeysym, pressed);
+      QMetaObject::invokeMethod(m_vncReceiver, "sendKeyEvent",
+                                Qt::QueuedConnection,
+                                Q_ARG(uint32_t, vncKeysym),
+                                Q_ARG(bool, pressed));
     }
 
     if (linuxCode != 0) {
@@ -707,15 +734,16 @@ bool VmManager::startVm(const std::string &romName,
   }
 
   void VmManager::sendKeyEvent(uint32_t keysym, bool down) {
-    if (m_vncReceiver) {
-      m_vncReceiver->sendKeyEvent(keysym, down);
-    }
     const int evKey = keysymToLinuxEvKey(keysym);
     if (evKey > 0 && m_inputSocket &&
         m_inputSocket->state() == QAbstractSocket::ConnectedState) {
       m_inputSocket->write(
           QString("EV_KEY %1 %2\n").arg(evKey).arg(down ? 1 : 0).toUtf8());
       m_inputSocket->flush();
+    } else if (m_vncReceiver) {
+      QMetaObject::invokeMethod(m_vncReceiver, "sendKeyEvent",
+                                Qt::QueuedConnection, Q_ARG(uint32_t, keysym),
+                                Q_ARG(bool, down));
     }
   }
 

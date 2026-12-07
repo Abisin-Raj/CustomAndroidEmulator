@@ -26,14 +26,19 @@ public:
     ~VncFrameReceiver() override;
 
     /**
+     * @brief Initializes socket & timers on the receiver's own QThread.
+     */
+    Q_INVOKABLE void initInThread();
+
+    /**
      * @brief Connects to the QEMU VNC server on the specified host and port.
      */
-    void connectToServer(const QString& host = "127.0.0.1", quint16 port = 5900);
+    Q_INVOKABLE void connectToServer(const QString& host = "127.0.0.1", quint16 port = 5900);
 
     /**
      * @brief Disconnects from the VNC server.
      */
-    void disconnectFromServer();
+    Q_INVOKABLE void disconnectFromServer();
 
     /**
      * @brief Checks if actively connected and receiving frames.
@@ -43,15 +48,16 @@ public:
     /**
      * @brief Dispatches pointer (touch/mouse) events to the guest.
      */
-    void sendPointerEvent(int x, int y, uint8_t buttonMask);
+    Q_INVOKABLE void sendPointerEvent(int x, int y, uint8_t buttonMask);
 
     /**
      * @brief Dispatches key events to the guest.
      */
-    void sendKeyEvent(uint32_t keysym, bool down);
+    Q_INVOKABLE void sendKeyEvent(uint32_t keysym, bool down);
 
 signals:
     void frameReady(int width, int height, int stride, const uint8_t* pixels);
+    void frameBufferReady(int width, int height, int stride, const QByteArray& pixels);
     void connectionStateChanged(bool connected);
 
 private slots:

@@ -67,6 +67,7 @@ signals:
     void vmStateChanged(bool running);
     void vmFinished(int exitCode);
     void frameReady(int width, int height, int stride, const uint8_t* pixels);
+    void frameBufferReady(int width, int height, int stride, const QByteArray& pixels);
 
 private slots:
     void onLauncherStateChanged(bool running);
@@ -81,6 +82,7 @@ private:
     QemuLauncher*       m_launcher       = nullptr;
     EventDispatcher*    m_dispatcher     = nullptr;
     BootPipelineManager* m_pipelineManager = nullptr;
+    QThread*                        m_vncThread      = nullptr;
     qemu_backend::VncFrameReceiver* m_vncReceiver = nullptr;
 
     // Firmware compatibility layer — intercepts SMC calls via QEMU GDB stub
