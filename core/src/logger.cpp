@@ -32,10 +32,10 @@ void initLogger() {
     spdlog::set_default_logger(logger);
     
     // Flush immediately for real-time log panel updates in launcher
-    spdlog::flush_on(spdlog::level::debug);
+    spdlog::flush_on(spdlog::level::trace);
     
-    // Set default log level to debug
-    spdlog::set_level(spdlog::level::debug);
+    // Set default log level to trace for deeper terminal diagnostics
+    spdlog::set_level(spdlog::level::trace);
     
     LOG_LAUNCHER_INFO("Core logging initialized. File output written to executable's logs/launcher.log.");
 }

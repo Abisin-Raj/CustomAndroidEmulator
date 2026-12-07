@@ -10,7 +10,7 @@ QStringList QemuArguments::build(const QemuConfigParameters& params) {
 
     args << "-M" << QString::fromStdString(params.machine);
     if (params.enableMttcg && !params.smp.empty() && params.smp != "1") {
-        args << "-accel" << "tcg,thread=multi,tb-size=2048";
+        args << "-accel" << "tcg,thread=multi,tb-size=512";
     }
     args << "-cpu" << QString::fromStdString(params.cpu);
     if (!params.smp.empty()) {
@@ -96,7 +96,7 @@ QStringList QemuArguments::build(const QemuConfigParameters& params) {
 
     // eMMC SDHCI drive overlay
     if (!params.diskImagePath.empty()) {
-        args << "-drive" << QString("file=%1,if=sd,format=qcow2,id=emmc0").arg(QString::fromStdString(params.diskImagePath));
+        args << "-drive" << QString("file=%1,if=sd,format=qcow2,id=emmc0,cache=writeback,aio=threads").arg(QString::fromStdString(params.diskImagePath));
     }
 
     // Instant checkpoint resume
