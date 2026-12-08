@@ -176,7 +176,7 @@ QemuConfigParameters VmConfigurationBuilder::build(
 
     if (!options.coldBoot) {
         if (useVirtioGpu) {
-            const std::string vgFastOverlay = "C:/qemu_work/emmc_overlay_virtio_gpu_fast.qcow2";
+            const std::string vgFastOverlay = "C:/qemu_work/persistantStorage.qcow2";
             if (std::filesystem::exists(vgFastOverlay)) {
                 params.diskImagePath = vgFastOverlay;
                 if (cores == 4 && hasQcow2Snapshot(vgFastOverlay, "cp_virtio_gpu_ready")) {
