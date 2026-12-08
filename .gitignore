@@ -256,3 +256,4 @@ audit/23_android_logging_functionality_validation.md
 audit/24_tcg_runtime_performance_profile.md
 audit/25_active_android_tcg_profile.md
 audit/26_tcg_bottleneck_decision.md
+audit/27_bql_frame_correlation.md
