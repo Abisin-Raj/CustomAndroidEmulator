@@ -250,3 +250,4 @@ audit/18_logging_optimization_final_validation.md
 tests/test_qemu_logging_config.cpp
 tests/test_qemu_logging_config.cpp
 audit/20_logcat_restart_investigation.md
+audit/21_logcat_runtime_diagnosis.md
