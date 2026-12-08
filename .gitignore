@@ -244,3 +244,4 @@ audit/MASTER_AUDIT.md
 audit/16_complete_system_architecture.md
 audit/15_project_development_history.md
 audit/08_android_boot_pipeline.md
+audit/17_logging_hotpath_investigation.md
