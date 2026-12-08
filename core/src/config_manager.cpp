@@ -2,6 +2,8 @@
 #include "core/utils.h"
 #include "core/logger.h"
 #include <nlohmann/json.hpp>
+#include <algorithm>
+#include <cctype>
 #include <fstream>
 
 namespace core {
@@ -52,6 +54,58 @@ int ConfigManager::normalizeCpuCores(int cores) {
     if (cores == 2) return 2;
     if (cores <= 4) return 4;
     return 8;
+}
+
+std::string ConfigManager::normalizeLoggingMode(const std::string& mode) {
+    std::string lower = mode;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (lower == "diagnostic") {
+        return "diagnostic";
+    }
+    return "normal";
+}
+
+int ConfigManager::normalizeLogLevel(int level) {
+    return std::clamp(level, 0, 2);
+}
+
+LoggingSettings ConfigManager::getLoggingSettings() {
+    LoggingSettings s;
+    auto j = readJsonOrEmpty(getSettingsFilePath());
+    if (!j.contains("logging") || !j["logging"].is_object()) {
+        return s; // Backward compatible: old settings.json defaults to NORMAL
+    }
+    const auto& lj = j["logging"];
+    try {
+        s.mode = normalizeLoggingMode(lj.value("mode", "normal"));
+        s.sdhciLogLevel = normalizeLogLevel(lj.value("sdhci_log_level", 0));
+        s.dispccLogLevel = normalizeLogLevel(lj.value("dispcc_log_level", 0));
+        s.gicLogLevel = normalizeLogLevel(lj.value("gic_log_level", 0));
+        s.ufsLogLevel = normalizeLogLevel(lj.value("ufs_log_level", 0));
+        s.pl011CaptureEnabled = lj.value("pl011_capture_enabled", false);
+        s.pl011CapturePath = lj.value("pl011_capture_path", "C:/qemu_work/kernel_dmesg.log");
+    } catch (...) {
+        return LoggingSettings{};
+    }
+    return s;
+}
+
+void ConfigManager::setLoggingSettings(const LoggingSettings& settings) {
+    auto filepath = getSettingsFilePath();
+    auto j = readJsonOrEmpty(filepath);
+    j["logging"] = {
+        {"mode", normalizeLoggingMode(settings.mode)},
+        {"sdhci_log_level", normalizeLogLevel(settings.sdhciLogLevel)},
+        {"dispcc_log_level", normalizeLogLevel(settings.dispccLogLevel)},
+        {"gic_log_level", normalizeLogLevel(settings.gicLogLevel)},
+        {"ufs_log_level", normalizeLogLevel(settings.ufsLogLevel)},
+        {"pl011_capture_enabled", settings.pl011CaptureEnabled},
+        {"pl011_capture_path", settings.pl011CapturePath.empty()
+                                   ? "C:/qemu_work/kernel_dmesg.log"
+                                   : settings.pl011CapturePath}
+    };
+    writeJson(filepath, j);
 }
 
 std::string ConfigManager::getQemuPath() {
@@ -189,6 +243,18 @@ void ConfigManager::initializeDefaultConfigs() {
     }
     if (!settingsJson.contains("mttcg_enabled")) {
         settingsJson["mttcg_enabled"] = true;
+        settingsDirty = true;
+    }
+    if (!settingsJson.contains("logging") || !settingsJson["logging"].is_object()) {
+        settingsJson["logging"] = {
+            {"mode", "normal"},
+            {"sdhci_log_level", 0},
+            {"dispcc_log_level", 0},
+            {"gic_log_level", 0},
+            {"ufs_log_level", 0},
+            {"pl011_capture_enabled", false},
+            {"pl011_capture_path", "C:/qemu_work/kernel_dmesg.log"}
+        };
         settingsDirty = true;
     }
     if (settingsDirty) {

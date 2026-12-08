@@ -43,6 +43,7 @@ VmLaunchOptions VmLaunchOptions::fromSettings() {
     opts.snapshotName = core::ConfigManager::getSelectedSnapshotName();
     opts.coldBoot = (opts.snapshotOverlayPath == "__cold_boot__");
     opts.persistentMode = true;
+    opts.logging = core::ConfigManager::getLoggingSettings();
     return opts;
 }
 
@@ -227,6 +228,14 @@ QemuConfigParameters VmConfigurationBuilder::build(
 
     params.enableQmp = isDrmMode;
     params.qmpPort = 4444;
+
+    params.logging.mode = core::ConfigManager::normalizeLoggingMode(options.logging.mode);
+    params.logging.sdhciLogLevel = core::ConfigManager::normalizeLogLevel(options.logging.sdhciLogLevel);
+    params.logging.dispccLogLevel = core::ConfigManager::normalizeLogLevel(options.logging.dispccLogLevel);
+    params.logging.gicLogLevel = core::ConfigManager::normalizeLogLevel(options.logging.gicLogLevel);
+    params.logging.ufsLogLevel = core::ConfigManager::normalizeLogLevel(options.logging.ufsLogLevel);
+    params.logging.enablePl011Capture = options.logging.pl011CaptureEnabled;
+    params.logging.pl011CapturePath = options.logging.pl011CapturePath;
 
     if (isDrmMode) {
         params.cmdline = "rdinit=/init nokaslr norandmaps androidboot.bootdevice=7c4000.sdhci console=ttyAMA0,115200 earlycon=pl011,0x09000000 printk.devkmsg=on androidboot.mode=normal androidboot.bootmode=normal androidboot.force_normal_boot=1 androidboot.debug_level=0x4f4c androidboot.selinux=permissive enforcing=0 androidboot.crypto_state=unencrypted androidboot.hardware=qcom androidboot.hardware.platform=sm6150 ro.crypto.state=unencrypted";

@@ -1,6 +1,7 @@
 #pragma once
 #include "virtual_machine/vm_profile.h"
 #include "qemu_backend/qemu_arguments.h"
+#include "core/config_manager.h"
 #include <string>
 #include <filesystem>
 
@@ -12,6 +13,7 @@ struct VmLaunchOptions {
     bool persistentMode = true;               // Use persistent_overlay_<mode>.qcow2 across runs
     std::string snapshotOverlayPath = "auto"; // "auto", "__cold_boot__", or explicit .qcow2 path
     std::string snapshotName;                 // Snapshot tag for -loadvm
+    core::LoggingSettings logging;            // Stage 5 runtime logging configuration
 
     static VmLaunchOptions fromSettings();
 };

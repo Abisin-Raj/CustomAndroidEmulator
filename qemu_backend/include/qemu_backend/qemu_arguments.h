@@ -3,6 +3,17 @@
 #include <vector>
 #include <QStringList>
 
+struct QemuLoggingConfig {
+    std::string mode = "normal"; // "normal" or "diagnostic"
+    int sdhciLogLevel = 0;       // qcom-sdhci-msm.log-level
+    int dispccLogLevel = 0;      // qcom-dispcc-sm6150.log-level
+    int gicLogLevel = 0;         // arm-gicv3.log-level
+    int ufsLogLevel = 0;         // qcom-ufshc.log-level
+    bool enablePl011Capture = false;
+    std::string pl011CapturePath = "C:/qemu_work/kernel_dmesg.log";
+    bool supportsDeviceLogLevels = true;
+};
+
 struct QemuConfigParameters {
     std::string cpu = "cortex-a53";
     std::string machine = "virt";
@@ -42,6 +53,7 @@ struct QemuConfigParameters {
     std::string baseDiskPath;
     std::string diskImagePath;
     std::string loadVmSnapshot;
+    QemuLoggingConfig logging;
 };
 
 class QemuArguments {
@@ -50,4 +62,8 @@ public:
      * @brief Generates the command-line argument list for QEMU matching the configuration parameters.
      */
     static QStringList build(const QemuConfigParameters& params);
+
+    static std::string normalizeLoggingMode(const std::string& mode);
+    static int normalizeLogLevel(int level);
+    static std::string sanitizeSerialFilePath(const std::string& path);
 };

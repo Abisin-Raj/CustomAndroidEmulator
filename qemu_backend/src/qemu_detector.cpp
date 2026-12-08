@@ -3,7 +3,10 @@
 #include "core/logger.h"
 #include <QStandardPaths>
 #include <QFileInfo>
+#include <QProcess>
 #include <filesystem>
+#include <mutex>
+#include <unordered_map>
 #include <vector>
 
 std::string QemuDetector::detectQemuPath() {
@@ -52,4 +55,47 @@ std::string QemuDetector::detectQemuPath() {
 
     LOG_QEMU_WARN("QemuDetector: Could not detect qemu-system-aarch64.exe on system.");
     return "";
+}
+
+bool QemuDetector::supportsDeviceLogging(const std::string& qemuPath) {
+    if (qemuPath.empty() || !std::filesystem::exists(qemuPath)) {
+        return false;
+    }
+
+    static std::mutex cacheMutex;
+    static std::unordered_map<std::string, bool> cache;
+    {
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        auto it = cache.find(qemuPath);
+        if (it != cache.end()) {
+            return it->second;
+        }
+    }
+
+    auto probeDevice = [&qemuPath](const QString& device) -> bool {
+        QProcess proc;
+        proc.setProcessChannelMode(QProcess::MergedChannels);
+        proc.start(QString::fromStdString(qemuPath),
+                   QStringList() << "-M" << "virt" << "-device" << (device + ",help"));
+        if (!proc.waitForStarted(2000)) {
+            return false;
+        }
+        if (!proc.waitForFinished(3000)) {
+            proc.kill();
+            return false;
+        }
+        const QByteArray out = proc.readAllStandardOutput();
+        return out.contains("log-level=");
+    };
+
+    const bool supported = probeDevice("qcom-sdhci-msm") &&
+                           probeDevice("qcom-dispcc-sm6150") &&
+                           probeDevice("arm-gicv3") &&
+                           probeDevice("qcom-ufshc");
+
+    {
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        cache[qemuPath] = supported;
+    }
+    return supported;
 }

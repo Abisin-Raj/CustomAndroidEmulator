@@ -10,4 +10,11 @@ public:
      * @return Absolute path to the binary, or empty if not found.
      */
     static std::string detectQemuPath();
+
+    /**
+     * @brief Probes the QEMU binary to verify whether Stage 1-3 device
+     *        log-level QOM properties (e.g., qcom-sdhci-msm.log-level,
+     *        arm-gicv3.log-level) are supported.
+     */
+    static bool supportsDeviceLogging(const std::string& qemuPath);
 };

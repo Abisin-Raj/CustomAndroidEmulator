@@ -1,5 +1,38 @@
 #include "qemu_backend/qemu_arguments.h"
 #include <QString>
+#include <algorithm>
+#include <cctype>
+
+std::string QemuArguments::normalizeLoggingMode(const std::string& mode) {
+    std::string lower = mode;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return (lower == "diagnostic") ? "diagnostic" : "normal";
+}
+
+int QemuArguments::normalizeLogLevel(int level) {
+    return std::clamp(level, 0, 2);
+}
+
+std::string QemuArguments::sanitizeSerialFilePath(const std::string& path) {
+    std::string out = path;
+    while (!out.empty() && std::isspace(static_cast<unsigned char>(out.front()))) {
+        out.erase(out.begin());
+    }
+    while (!out.empty() && std::isspace(static_cast<unsigned char>(out.back()))) {
+        out.pop_back();
+    }
+    if (out.empty()) {
+        return "";
+    }
+    if (out.find('"') != std::string::npos ||
+        out.find('\n') != std::string::npos ||
+        out.find('\r') != std::string::npos) {
+        return "";
+    }
+    std::replace(out.begin(), out.end(), '\\', '/');
+    return out;
+}
 
 QStringList QemuArguments::build(const QemuConfigParameters& params) {
     QStringList args;
@@ -53,6 +86,39 @@ QStringList QemuArguments::build(const QemuConfigParameters& params) {
     }
 
     args << "-serial" << "stdio";
+
+    // Stage 5: Runtime logging configuration (NORMAL mode emits no extra logging)
+    const std::string loggingMode = normalizeLoggingMode(params.logging.mode);
+    if (loggingMode == "diagnostic") {
+        if (params.logging.supportsDeviceLogLevels) {
+            const int sdhciLevel = normalizeLogLevel(params.logging.sdhciLogLevel);
+            const int dispccLevel = normalizeLogLevel(params.logging.dispccLogLevel);
+            const int gicLevel = normalizeLogLevel(params.logging.gicLogLevel);
+            const int ufsLevel = normalizeLogLevel(params.logging.ufsLogLevel);
+            if (sdhciLevel > 0) {
+                args << "-global" << QString("qcom-sdhci-msm.log-level=%1").arg(sdhciLevel);
+            }
+            if (dispccLevel > 0) {
+                args << "-global" << QString("qcom-dispcc-sm6150.log-level=%1").arg(dispccLevel);
+            }
+            if (gicLevel > 0) {
+                args << "-global" << QString("arm-gicv3.log-level=%1").arg(gicLevel);
+            }
+            if (ufsLevel > 0) {
+                args << "-global" << QString("qcom-ufshc.log-level=%1").arg(ufsLevel);
+            }
+        }
+
+        if (params.logging.enablePl011Capture) {
+            const std::string capturePath = sanitizeSerialFilePath(params.logging.pl011CapturePath);
+            const bool extraHasSerial = (params.extraArgs.find("-serial") != std::string::npos);
+            if (!capturePath.empty() && !extraHasSerial) {
+                // serial_hd(0) is Qualcomm GENI UART (-serial stdio);
+                // serial_hd(1) is PL011 UART0 (0x09000000).
+                args << "-serial" << QString("file:%1").arg(QString::fromStdString(capturePath));
+            }
+        }
+    }
 
     // MMIO trace: log every guest access to an unmapped/unimplemented region.
     // NOTE: -d unimp only captures what QEMU considers "unimplemented". If the

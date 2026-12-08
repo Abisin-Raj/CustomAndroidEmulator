@@ -5,6 +5,16 @@
 
 namespace core {
 
+struct LoggingSettings {
+    std::string mode = "normal"; // "normal" or "diagnostic"
+    int sdhciLogLevel = 0;
+    int dispccLogLevel = 0;
+    int gicLogLevel = 0;
+    int ufsLogLevel = 0;
+    bool pl011CaptureEnabled = false;
+    std::string pl011CapturePath = "C:/qemu_work/kernel_dmesg.log";
+};
+
 struct VmProfileData {
     std::string name;
     std::string cpu = "cortex-a53";
@@ -42,6 +52,11 @@ public:
 
     static std::string normalizeGraphicsMode(const std::string& mode);
     static int normalizeCpuCores(int cores);
+    static std::string normalizeLoggingMode(const std::string& mode);
+    static int normalizeLogLevel(int level);
+
+    static LoggingSettings getLoggingSettings();
+    static void setLoggingSettings(const LoggingSettings& settings);
 
     // VM Profiles
     static std::vector<VmProfileData> loadProfiles();

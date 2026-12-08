@@ -207,6 +207,16 @@ bool VmManager::startVm(const std::string &romName,
   QemuConfigParameters params = VmConfigurationBuilder::build(
       romDir, profile, tempKernelPath.string(),
       hasRamdisk ? tempRamdiskPath.string() : "", options);
+  if (params.logging.mode == "diagnostic") {
+    params.logging.supportsDeviceLogLevels =
+        QemuDetector::supportsDeviceLogging(qemuPath);
+    if (!params.logging.supportsDeviceLogLevels) {
+      LOG_QEMU_WARN("VmManager: Selected QEMU binary '{}' does not advertise "
+                    "Stage 1-3 log-level QOM properties; omitting -global "
+                    "log-level flags.",
+                    qemuPath);
+    }
+  }
   m_activeGraphicsMode = params.graphicsMode;
   m_activeCpuCores = std::stoi(params.smp.empty() ? "1" : params.smp);
 
