@@ -254,3 +254,5 @@ audit/21_logcat_runtime_diagnosis.md
 audit/22_logcat_restart_fix_validation.md
 audit/23_android_logging_functionality_validation.md
 audit/24_tcg_runtime_performance_profile.md
+audit/25_active_android_tcg_profile.md
+audit/26_tcg_bottleneck_decision.md
