@@ -41,6 +41,8 @@ private slots:
     
     // Custom QEMU Path Browser
     void onBrowseQemuClicked();
+    void onBrowseSharedFolderClicked();
+    void onOpenSharedFolderClicked();
 
     // Switchable Graphics & Multi-Core Hardware Controls
     void onGraphicsModeChanged(int index);
@@ -111,6 +113,9 @@ private:
     // Page 3: Settings
     QLineEdit* m_qemuPathLineEdit = nullptr;
     QPushButton* m_browseQemuBtn = nullptr;
+    QLineEdit* m_sharedFolderLineEdit = nullptr;
+    QPushButton* m_browseSharedBtn = nullptr;
+    QPushButton* m_openSharedBtn = nullptr;
     QComboBox* m_settingsGraphicsCombo = nullptr;
     QComboBox* m_settingsCoresCombo = nullptr;
     QComboBox* m_settingsSnapshotCombo = nullptr;

@@ -9,6 +9,7 @@
 #include "image_parser/image_parser.h"
 #include "models/boot_report.h"
 #include <QCoreApplication>
+#include <QDesktopServices>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -21,9 +22,11 @@
 #include <QProcess>
 #include <QProgressDialog>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QSignalBlocker>
 #include <QStatusBar>
 #include <QTimer>
+#include <QUrl>
 #include <QVBoxLayout>
 #include <filesystem>
 #include <fstream>
@@ -933,6 +936,36 @@ void MainWindow::setupSettingsPage() {
 
   formLayout->addRow("Custom QEMU Path:", qemuLayout);
 
+  // Shared Folder (Windows -> Android /sdcard/Download)
+  auto *sharedLayout = new QHBoxLayout();
+  m_sharedFolderLineEdit = new QLineEdit(this);
+  QSettings settings("CustomAndroidEmulator", "Launcher");
+  QString savedShared = settings.value("sharedFolderPath", "").toString();
+  m_sharedFolderLineEdit->setText(savedShared);
+  m_sharedFolderLineEdit->setPlaceholderText(
+      "Choose Windows folder to sync -> /sdcard/Download");
+  if (m_vmManager && !savedShared.isEmpty()) {
+    m_vmManager->setSharedFolderPath(savedShared);
+  }
+  connect(m_sharedFolderLineEdit, &QLineEdit::textChanged, this,
+          [this](const QString &text) {
+            QSettings s("CustomAndroidEmulator", "Launcher");
+            s.setValue("sharedFolderPath", text.trimmed());
+            if (m_vmManager) {
+              m_vmManager->setSharedFolderPath(text.trimmed());
+            }
+          });
+  m_browseSharedBtn = new QPushButton("Browse...", this);
+  connect(m_browseSharedBtn, &QPushButton::clicked, this,
+          &MainWindow::onBrowseSharedFolderClicked);
+  m_openSharedBtn = new QPushButton("Open", this);
+  connect(m_openSharedBtn, &QPushButton::clicked, this,
+          &MainWindow::onOpenSharedFolderClicked);
+  sharedLayout->addWidget(m_sharedFolderLineEdit);
+  sharedLayout->addWidget(m_browseSharedBtn);
+  sharedLayout->addWidget(m_openSharedBtn);
+  formLayout->addRow("Shared Folder (Win->Android):", sharedLayout);
+
   QString romsDir = QCoreApplication::applicationDirPath() + "/roms";
   formLayout->addRow("ROMs Storage Path:", new QLabel(romsDir, this));
   formLayout->addRow("RAM Allocation:",
@@ -1328,6 +1361,26 @@ void MainWindow::onBrowseQemuClicked() {
     core::ConfigManager::setQemuPath(qemuFile.toStdString());
     LOG_LAUNCHER_INFO("Selected custom QEMU path: {}", qemuFile.toStdString());
   }
+}
+
+void MainWindow::onBrowseSharedFolderClicked() {
+  QString current = m_sharedFolderLineEdit ? m_sharedFolderLineEdit->text() : "";
+  QString dir = QFileDialog::getExistingDirectory(
+      this, "Select Shared Folder (Synced to /sdcard/Download)", current);
+  if (!dir.isEmpty()) {
+    m_sharedFolderLineEdit->setText(dir);
+    LOG_LAUNCHER_INFO("Selected shared folder: {}", dir.toStdString());
+  }
+}
+
+void MainWindow::onOpenSharedFolderClicked() {
+  QString dir = m_sharedFolderLineEdit ? m_sharedFolderLineEdit->text().trimmed() : "";
+  if (dir.isEmpty() || !QFileInfo::exists(dir)) {
+    QMessageBox::information(this, "Shared Folder",
+                             "Please select an existing Windows folder first.");
+    return;
+  }
+  QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
 }
 
 void MainWindow::setupLogsPage() {

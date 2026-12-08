@@ -20,6 +20,10 @@
 #include "src/runtime/qmp_session.h"
 #include "virtual_machine/vm_configuration_builder.h"
 #include "virtual_machine/vm_profile.h"
+#include <QDirIterator>
+#include <QFile>
+#include <QFileInfo>
+#include <QFileSystemWatcher>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QTcpSocket>
@@ -510,6 +514,7 @@ bool VmManager::startVm(const std::string &romName,
             "VmManager: input_bridge TCP connection established on port 7777");
         if (m_inputRetryTimer)
           m_inputRetryTimer->stop();
+        triggerSharedFolderSync();
       });
       connect(m_inputSocket, &QTcpSocket::errorOccurred, this,
               [this](QAbstractSocket::SocketError) {
@@ -552,6 +557,15 @@ bool VmManager::startVm(const std::string &romName,
     });
 
     m_isRunning = true;
+    m_sharedSyncStop = false;
+    if (!m_sharedSyncTimer) {
+      m_sharedSyncTimer = new QTimer(this);
+      m_sharedSyncTimer->setInterval(3000);
+      connect(m_sharedSyncTimer, &QTimer::timeout, this, [this]() {
+        triggerSharedFolderSync();
+      });
+    }
+    m_sharedSyncTimer->start();
     emit vmStateChanged(true);
     m_dispatcher->dispatchStateChange(BootState::VM_STARTING);
     return true;
@@ -571,6 +585,13 @@ bool VmManager::startVm(const std::string &romName,
       }
     }
     stopDrmWorker();
+    m_sharedSyncStop = true;
+    if (m_sharedSyncTimer) {
+      m_sharedSyncTimer->stop();
+    }
+    if (m_sharedSyncThread.joinable()) {
+      m_sharedSyncThread.join();
+    }
   if (m_angleServer) {
     m_angleServer->Stop();
     m_angleServer.reset();
@@ -599,6 +620,133 @@ bool VmManager::startVm(const std::string &romName,
 
   bool VmManager::isVmRunning() const {
     return m_isRunning && m_launcher->isRunning();
+  }
+
+  void VmManager::setSharedFolderPath(const QString& path) {
+    QString trimmed = path.trimmed();
+    if (m_sharedFolderPath == trimmed)
+      return;
+    m_sharedFolderPath = trimmed;
+    if (!m_sharedWatcher) {
+      m_sharedWatcher = new QFileSystemWatcher(this);
+      connect(m_sharedWatcher, &QFileSystemWatcher::directoryChanged, this,
+              [this](const QString&) { triggerSharedFolderSync(); });
+      connect(m_sharedWatcher, &QFileSystemWatcher::fileChanged, this,
+              [this](const QString&) { triggerSharedFolderSync(); });
+    }
+    if (!m_sharedWatcher->directories().isEmpty()) {
+      m_sharedWatcher->removePaths(m_sharedWatcher->directories());
+    }
+    if (!m_sharedFolderPath.isEmpty() && QFileInfo::exists(m_sharedFolderPath)) {
+      m_sharedWatcher->addPath(m_sharedFolderPath);
+      if (isVmRunning()) {
+        triggerSharedFolderSync();
+      }
+    }
+  }
+
+  void VmManager::triggerSharedFolderSync() {
+    if (!m_isRunning || m_sharedFolderPath.isEmpty())
+      return;
+    if (!QFileInfo::exists(m_sharedFolderPath))
+      return;
+    bool expected = false;
+    if (!m_sharedSyncBusy.compare_exchange_strong(expected, true))
+      return;
+    if (m_sharedSyncThread.joinable()) {
+      m_sharedSyncThread.join();
+    }
+    const QString rootDir = m_sharedFolderPath;
+    m_sharedSyncThread = std::thread([this, rootDir]() {
+      auto resetBusy = [this]() { m_sharedSyncBusy = false; };
+      QDir baseDir(rootDir);
+      QDirIterator it(rootDir, QDir::Files | QDir::NoDotAndDotDot,
+                      QDirIterator::Subdirectories);
+      struct PendingFile {
+        QString absPath;
+        QString relPath;
+        qint64 size;
+      };
+      std::vector<PendingFile> files;
+      while (it.hasNext()) {
+        if (m_sharedSyncStop.load()) {
+          resetBusy();
+          return;
+        }
+        QString abs = it.next();
+        QFileInfo fi(abs);
+        if (!fi.isFile())
+          continue;
+        QString rel = baseDir.relativeFilePath(abs).replace('\\', '/');
+        if (rel.isEmpty() || rel.startsWith("..") || rel.endsWith(".tmp"))
+          continue;
+        files.push_back({abs, rel, fi.size()});
+      }
+      if (files.empty()) {
+        resetBusy();
+        return;
+      }
+      QTcpSocket sock;
+      sock.connectToHost("127.0.0.1", 7778);
+      if (!sock.waitForConnected(1500)) {
+        resetBusy();
+        return;
+      }
+      for (const auto& f : files) {
+        if (m_sharedSyncStop.load())
+          break;
+        QByteArray statCmd =
+            QString("STAT %1 %2\n").arg(f.size).arg(f.relPath).toUtf8();
+        sock.write(statCmd);
+        sock.flush();
+        if (!sock.waitForBytesWritten(3000) || !sock.waitForReadyRead(3000))
+          break;
+        QByteArray resp = sock.readLine();
+        if (resp.startsWith("HAVE"))
+          continue;
+        if (!resp.startsWith("NEED"))
+          continue;
+        QFile file(f.absPath);
+        if (!file.open(QIODevice::ReadOnly))
+          continue;
+        QByteArray putCmd =
+            QString("PUT %1 %2\n").arg(f.size).arg(f.relPath).toUtf8();
+        sock.write(putCmd);
+        if (!sock.waitForBytesWritten(3000))
+          break;
+        QByteArray buf;
+        buf.resize(65536);
+        qint64 remaining = f.size;
+        bool writeOk = true;
+        while (remaining > 0 && !m_sharedSyncStop.load()) {
+          qint64 chunk = file.read(buf.data(), qMin<qint64>(buf.size(), remaining));
+          if (chunk <= 0) {
+            writeOk = false;
+            break;
+          }
+          sock.write(buf.constData(), chunk);
+          if (!sock.waitForBytesWritten(10000)) {
+            writeOk = false;
+            break;
+          }
+          remaining -= chunk;
+        }
+        if (!writeOk || remaining != 0)
+          break;
+        if (!sock.waitForReadyRead(10000))
+          break;
+        QByteArray putResp = sock.readLine();
+        if (putResp.startsWith("OK")) {
+          LOG_QEMU_INFO("VmManager: Synced '{}' ({} bytes) -> /sdcard/Download/{}",
+                        f.relPath.toStdString(), f.size, f.relPath.toStdString());
+        } else {
+          LOG_QEMU_WARN("VmManager: Failed syncing '{}': {}",
+                        f.relPath.toStdString(), putResp.trimmed().toStdString());
+        }
+      }
+      sock.disconnectFromHost();
+      resetBusy();
+    });
   }
 
   bool VmManager::triggerAotCompile() {
@@ -868,6 +1016,13 @@ bool VmManager::startVm(const std::string &romName,
   void VmManager::onLauncherStateChanged(bool running) {
     if (!running) {
       stopDrmWorker();
+    m_sharedSyncStop = true;
+    if (m_sharedSyncTimer) {
+      m_sharedSyncTimer->stop();
+    }
+    if (m_sharedSyncThread.joinable()) {
+      m_sharedSyncThread.join();
+    }
   if (m_angleServer) {
     m_angleServer->Stop();
     m_angleServer.reset();
@@ -971,6 +1126,13 @@ bool VmManager::startVm(const std::string &romName,
 
   void VmManager::startDrmWorker(quint16 gdbPort, bool useStaticAdrenoScatter, bool useStaticSwiftShaderScatter) {
     stopDrmWorker();
+    m_sharedSyncStop = true;
+    if (m_sharedSyncTimer) {
+      m_sharedSyncTimer->stop();
+    }
+    if (m_sharedSyncThread.joinable()) {
+      m_sharedSyncThread.join();
+    }
     m_drmStop.store(false);
 
     m_drmThread = std::thread([this, gdbPort, useStaticAdrenoScatter, useStaticSwiftShaderScatter]() {

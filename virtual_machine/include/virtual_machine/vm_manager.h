@@ -35,6 +35,10 @@ public:
     std::string activeGraphicsMode() const { return m_activeGraphicsMode; }
     int activeCpuCores() const { return m_activeCpuCores; }
 
+    void setSharedFolderPath(const QString& path);
+    QString sharedFolderPath() const { return m_sharedFolderPath; }
+    void triggerSharedFolderSync();
+
     /**
      * @brief Terminates the running virtual machine and cleans up temporary assets.
      */
@@ -110,4 +114,11 @@ private:
     QString m_fullLogText;
     class QTcpSocket* m_inputSocket      = nullptr;
     class QTimer*     m_inputRetryTimer  = nullptr;
+
+    QString m_sharedFolderPath;
+    class QFileSystemWatcher* m_sharedWatcher = nullptr;
+    class QTimer* m_sharedSyncTimer = nullptr;
+    std::atomic<bool> m_sharedSyncStop{false};
+    std::atomic<bool> m_sharedSyncBusy{false};
+    std::thread m_sharedSyncThread;
 };
