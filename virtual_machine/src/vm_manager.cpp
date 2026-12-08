@@ -692,16 +692,43 @@ bool VmManager::startVm(const std::string &romName,
         resetBusy();
         return;
       }
+      auto writeAll = [&](const char* data, qint64 len, int timeoutMs) -> bool {
+        qint64 off = 0;
+        while (off < len && !m_sharedSyncStop.load()) {
+          qint64 w = sock.write(data + off, len - off);
+          if (w < 0)
+            return false;
+          off += w;
+          while (sock.bytesToWrite() > 0) {
+            if (!sock.waitForBytesWritten(timeoutMs))
+              return false;
+          }
+        }
+        return off == len;
+      };
+      auto readLineSync = [&](int timeoutMs) -> QByteArray {
+        while (!sock.canReadLine()) {
+          if (!sock.waitForReadyRead(timeoutMs))
+            return {};
+        }
+        return sock.readLine();
+      };
       for (const auto& f : files) {
         if (m_sharedSyncStop.load())
           break;
         QByteArray statCmd =
             QString("STAT %1 %2\n").arg(f.size).arg(f.relPath).toUtf8();
-        sock.write(statCmd);
-        sock.flush();
-        if (!sock.waitForBytesWritten(3000) || !sock.waitForReadyRead(3000))
+        if (!writeAll(statCmd.constData(), statCmd.size(), 3000)) {
+          LOG_QEMU_WARN("VmManager: Shared sync STAT write failed for '{}'",
+                        f.relPath.toStdString());
           break;
-        QByteArray resp = sock.readLine();
+        }
+        QByteArray resp = readLineSync(3000);
+        if (resp.isEmpty()) {
+          LOG_QEMU_WARN("VmManager: Shared sync STAT timeout for '{}'",
+                        f.relPath.toStdString());
+          break;
+        }
         if (resp.startsWith("HAVE"))
           continue;
         if (!resp.startsWith("NEED"))
@@ -711,8 +738,7 @@ bool VmManager::startVm(const std::string &romName,
           continue;
         QByteArray putCmd =
             QString("PUT %1 %2\n").arg(f.size).arg(f.relPath).toUtf8();
-        sock.write(putCmd);
-        if (!sock.waitForBytesWritten(3000))
+        if (!writeAll(putCmd.constData(), putCmd.size(), 3000))
           break;
         QByteArray buf;
         buf.resize(65536);
@@ -720,12 +746,7 @@ bool VmManager::startVm(const std::string &romName,
         bool writeOk = true;
         while (remaining > 0 && !m_sharedSyncStop.load()) {
           qint64 chunk = file.read(buf.data(), qMin<qint64>(buf.size(), remaining));
-          if (chunk <= 0) {
-            writeOk = false;
-            break;
-          }
-          sock.write(buf.constData(), chunk);
-          if (!sock.waitForBytesWritten(10000)) {
+          if (chunk <= 0 || !writeAll(buf.constData(), chunk, 10000)) {
             writeOk = false;
             break;
           }
@@ -733,9 +754,7 @@ bool VmManager::startVm(const std::string &romName,
         }
         if (!writeOk || remaining != 0)
           break;
-        if (!sock.waitForReadyRead(10000))
-          break;
-        QByteArray putResp = sock.readLine();
+        QByteArray putResp = readLineSync(15000);
         if (putResp.startsWith("OK")) {
           LOG_QEMU_INFO("VmManager: Synced '{}' ({} bytes) -> /sdcard/Download/{}",
                         f.relPath.toStdString(), f.size, f.relPath.toStdString());
