@@ -10,7 +10,7 @@ QStringList QemuArguments::build(const QemuConfigParameters& params) {
 
     args << "-M" << QString::fromStdString(params.machine);
     if (params.enableMttcg && !params.smp.empty() && params.smp != "1") {
-        args << "-accel" << "tcg,thread=multi,tb-size=1024";
+        args << "-accel" << "tcg,thread=multi,tb-size=2048";
     }
     args << "-cpu" << QString::fromStdString(params.cpu);
     if (!params.smp.empty()) {
