@@ -251,3 +251,5 @@ tests/test_qemu_logging_config.cpp
 tests/test_qemu_logging_config.cpp
 audit/20_logcat_restart_investigation.md
 audit/21_logcat_runtime_diagnosis.md
+audit/22_logcat_restart_fix_validation.md
+audit/23_android_logging_functionality_validation.md
