@@ -111,8 +111,7 @@ QStringList QemuArguments::build(const QemuConfigParameters& params) {
 
         if (params.logging.enablePl011Capture) {
             const std::string capturePath = sanitizeSerialFilePath(params.logging.pl011CapturePath);
-            const bool extraHasSerial = (params.extraArgs.find("-serial") != std::string::npos);
-            if (!capturePath.empty() && !extraHasSerial) {
+            if (!capturePath.empty()) {
                 // serial_hd(0) is Qualcomm GENI UART (-serial stdio);
                 // serial_hd(1) is PL011 UART0 (0x09000000).
                 args << "-serial" << QString("file:%1").arg(QString::fromStdString(capturePath));
@@ -177,7 +176,27 @@ QStringList QemuArguments::build(const QemuConfigParameters& params) {
     if (!params.extraArgs.empty()) {
         QString extra = QString::fromStdString(params.extraArgs);
         QStringList extraParts = extra.split(' ', Qt::SkipEmptyParts);
-        args.append(extraParts);
+        auto isManagedLogGlobal = [](const QString& val) {
+            return val.startsWith("qcom-sdhci-msm.log-level=") ||
+                   val.startsWith("qcom-dispcc-sm6150.log-level=") ||
+                   val.startsWith("arm-gicv3.log-level=") ||
+                   val.startsWith("qcom-ufshc.log-level=");
+        };
+        for (int i = 0; i < extraParts.size(); ++i) {
+            const QString& tok = extraParts[i];
+            if (tok == "-serial") {
+                if (i + 1 < extraParts.size()) {
+                    ++i; // Skip conflicting -serial <arg>
+                }
+                continue;
+            }
+            if (tok == "-global" && i + 1 < extraParts.size() &&
+                isManagedLogGlobal(extraParts[i + 1])) {
+                ++i; // Skip conflicting -global <dev>.log-level=...
+                continue;
+            }
+            args << tok;
+        }
     }
 
     return args;

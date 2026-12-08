@@ -110,7 +110,18 @@ void testPathsWithSpacesAndInvalidConfig() {
     p.logging.sdhciLogLevel = 1;
     args = QemuArguments::build(p);
     assert(!args.contains("-global"));
-    std::cout << "[PASS] Paths with spaces, invalid config normalization, and binary compat verified\n";
+
+    // extraArgs cannot override or conflict with managed logging or serial settings
+    p.logging.mode = "normal";
+    p.logging.supportsDeviceLogLevels = true;
+    p.logging.sdhciLogLevel = 0;
+    p.extraArgs = "-global qcom-sdhci-msm.log-level=2 -serial file:C:/rogue.log -S";
+    args = QemuArguments::build(p);
+    assert(!args.contains("qcom-sdhci-msm.log-level=2"));
+    assert(!args.contains("file:C:/rogue.log"));
+    assert(countOccurrences(args, "-serial") == 1);
+    assert(args.contains("-S"));
+    std::cout << "[PASS] Paths with spaces, invalid config normalization, extraArgs guard, and binary compat verified\n";
 }
 
 void testConfigManagerDefaultsAndPersistence() {
