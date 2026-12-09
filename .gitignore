@@ -280,3 +280,4 @@ audit/43_rom_recovery.md
 audit/44_zygote_and_input_bridge_stability.md
 audit/45_shared_folder_reliability.md
 audit/46_shared_folder_validation.md
+audit/47_bulk_transfer_stall_fix.md

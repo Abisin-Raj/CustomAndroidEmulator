@@ -782,7 +782,10 @@ bool VmManager::startVm(const std::string &romName,
             transferFailed = true;
             break;
           }
-          const QByteArray resp = readLineSync(3000);
+          // The guest may be finishing bounded post-commit work before it
+          // parses the next command. Keep this wait cancellable, but tolerate
+          // the measured multi-second tail instead of abandoning the scan.
+          const QByteArray resp = readLineSync(15000);
           if (resp.isEmpty()) {
             LOG_QEMU_WARN("VmManager: Shared sync STAT timeout for '{}'",
                           f.relPath.toStdString());
