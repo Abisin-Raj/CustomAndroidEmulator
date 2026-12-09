@@ -267,3 +267,16 @@ audit/36_android_boot_timeline.md
 audit/35_optimized_boot_failure.md
 audit/34_develop_branch_promotion.md
 audit/
+!audit/45_shared_folder_reliability.md
+
+# Keep the Phase 7.12A requested report trackable.
+!audit/
+!audit/45_shared_folder_reliability.md
+audit/37_android_boot_bottleneck_isolation.md
+audit/40_mount_and_bridge_integration.md
+audit/39_boot_fix_and_art_attribution.md
+audit/41_visible_launcher_and_home_validation.md
+audit/43_rom_recovery.md
+audit/44_zygote_and_input_bridge_stability.md
+audit/45_shared_folder_reliability.md
+audit/46_shared_folder_validation.md

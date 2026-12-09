@@ -120,5 +120,6 @@ private:
     class QTimer* m_sharedSyncTimer = nullptr;
     std::atomic<bool> m_sharedSyncStop{false};
     std::atomic<bool> m_sharedSyncBusy{false};
+    std::atomic<bool> m_sharedSyncPending{false};
     std::thread m_sharedSyncThread;
 };
