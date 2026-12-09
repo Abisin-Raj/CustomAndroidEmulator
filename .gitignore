@@ -257,3 +257,8 @@ audit/24_tcg_runtime_performance_profile.md
 audit/25_active_android_tcg_profile.md
 audit/26_tcg_bottleneck_decision.md
 audit/27_bql_frame_correlation.md
+audit/28_bql_holder_attribution.md
+audit/29_sdhci_transfer_branch_profile.md
+audit/30_sdhci_optimization_experiments.md
+audit/32_cmd18_bulk_read_integration.md
+audit/31_cmd18_bulk_read_optimization.md
