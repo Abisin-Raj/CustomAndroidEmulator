@@ -262,3 +262,8 @@ audit/29_sdhci_transfer_branch_profile.md
 audit/30_sdhci_optimization_experiments.md
 audit/32_cmd18_bulk_read_integration.md
 audit/31_cmd18_bulk_read_optimization.md
+audit/33_cmd18_final_integration_decision.md
+audit/36_android_boot_timeline.md
+audit/35_optimized_boot_failure.md
+audit/34_develop_branch_promotion.md
+audit/
