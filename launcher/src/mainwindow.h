@@ -46,6 +46,9 @@ private slots:
     // Custom QEMU Path Browser
     void onBrowseQemuClicked();
     void onBrowseSharedFolderClicked();
+    void onBrowseSdStorageClicked();
+    void onChangeSdStorageLocationClicked();
+    void updateSdStorageMetrics();
     void onOpenSharedFolderClicked();
     void onCancelSdPreparationClicked();
 
@@ -135,6 +138,11 @@ private:
     QLineEdit* m_sharedFolderLineEdit = nullptr;
     QPushButton* m_browseSharedBtn = nullptr;
     QPushButton* m_openSharedBtn = nullptr;
+    QLineEdit* m_sdStoragePathLineEdit = nullptr;
+    QLabel* m_sdStorageMetricsLabel = nullptr;
+    QPushButton* m_browseSdStorageBtn = nullptr;
+    QPushButton* m_changeSdStorageBtn = nullptr;
+    QPushButton* m_moveSdStorageBtn = nullptr;
     QCheckBox* m_nativeSdSharingCheckBox = nullptr;
     QComboBox* m_storageModeCombo = nullptr;
     QLabel* m_nativeSdStatusLabel = nullptr;

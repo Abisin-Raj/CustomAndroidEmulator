@@ -12,6 +12,7 @@
 #include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDir>
+#include <QDirIterator>
 #include <QFileDialog>
 #include <QFile>
 #include <QFileInfo>
@@ -28,6 +29,7 @@
 #include <QRegularExpression>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QStorageInfo>
 #include <QSignalBlocker>
 #include <QStatusBar>
 #include <QTimer>
@@ -36,6 +38,9 @@
 #include <QVBoxLayout>
 #include <filesystem>
 #include <fstream>
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
 
 namespace {
 
@@ -61,6 +66,29 @@ QString graphicsDisplayName(const std::string &mode) {
   if (mode == "ramfb")
     return "RAMFB Legacy";
   return "SwiftShader";
+}
+
+QString defaultSdStorageDirectory() {
+  QString root = QStandardPaths::writableLocation(
+      QStandardPaths::AppLocalDataLocation);
+  if (root.isEmpty())
+    root = QDir(QStandardPaths::writableLocation(
+                   QStandardPaths::GenericDataLocation))
+               .filePath("CustomAndroidEmulator/Launcher");
+  return QDir(root).filePath("native_sd");
+}
+
+quint64 allocatedFileBytes(const QString &path) {
+#ifdef Q_OS_WIN
+  DWORD high = 0;
+  SetLastError(NO_ERROR);
+  const DWORD low = GetCompressedFileSizeW(
+      reinterpret_cast<LPCWSTR>(path.utf16()), &high);
+  if (low == INVALID_FILE_SIZE && GetLastError() != NO_ERROR) return 0;
+  return (static_cast<quint64>(high) << 32) | low;
+#else
+  return static_cast<quint64>(QFileInfo(path).size());
+#endif
 }
 
 } // namespace
@@ -621,13 +649,9 @@ void MainWindow::requestRomLaunch(const QString &romName, const QString &romDir,
     return;
   }
 
-  QString cacheRoot = QStandardPaths::writableLocation(
-      QStandardPaths::AppLocalDataLocation);
-  if (cacheRoot.isEmpty())
-    cacheRoot = QDir(QStandardPaths::writableLocation(
-                        QStandardPaths::GenericDataLocation))
-                    .filePath("CustomAndroidEmulator/Launcher");
-  const QString cache = QDir(cacheRoot).filePath("native_sd");
+  const QString cache = m_sdStoragePathLineEdit
+                            ? m_sdStoragePathLineEdit->text().trimmed()
+                            : defaultSdStorageDirectory();
   const QString tools = QCoreApplication::applicationDirPath() + "/native_sd_tools";
   m_vmManager->setSharedFolderPath(source);
   m_vmManager->setNativeSdSharingEnabled(true);
@@ -1175,6 +1199,32 @@ void MainWindow::setupSettingsPage() {
   sharedLayout->addWidget(m_openSharedBtn);
   formLayout->addRow("Windows source folder:", sharedLayout);
 
+  auto *sdLocationLayout = new QHBoxLayout();
+  m_sdStoragePathLineEdit = new QLineEdit(this);
+  const QString savedSdLocation = settings.value(
+      "nativeSdStorageDirectory", defaultSdStorageDirectory()).toString();
+  m_sdStoragePathLineEdit->setText(savedSdLocation);
+  m_sdStoragePathLineEdit->setReadOnly(true);
+  m_browseSdStorageBtn = new QPushButton("Browse...", this);
+  connect(m_browseSdStorageBtn, &QPushButton::clicked, this,
+          &MainWindow::onBrowseSdStorageClicked);
+  m_changeSdStorageBtn = new QPushButton("Change location", this);
+  connect(m_changeSdStorageBtn, &QPushButton::clicked, this,
+          &MainWindow::onChangeSdStorageLocationClicked);
+  m_moveSdStorageBtn = new QPushButton("Move existing SD card", this);
+  m_moveSdStorageBtn->setEnabled(false);
+  m_moveSdStorageBtn->setToolTip(
+      "Image migration is gated until writable SD persistence is validated.");
+  sdLocationLayout->addWidget(m_sdStoragePathLineEdit, 1);
+  sdLocationLayout->addWidget(m_browseSdStorageBtn);
+  sdLocationLayout->addWidget(m_changeSdStorageBtn);
+  sdLocationLayout->addWidget(m_moveSdStorageBtn);
+  formLayout->addRow("SD Card Storage Location:", sdLocationLayout);
+  m_sdStorageMetricsLabel = new QLabel(this);
+  m_sdStorageMetricsLabel->setWordWrap(true);
+  formLayout->addRow("SD storage:", m_sdStorageMetricsLabel);
+  updateSdStorageMetrics();
+
   auto *sdStatusLayout = new QHBoxLayout();
   m_nativeSdStatusLabel = new QLabel(this);
   m_nativeSdStatusLabel->setText(!nativeSdEnabled
@@ -1660,6 +1710,117 @@ void MainWindow::onBrowseSharedFolderClicked() {
     m_sharedFolderLineEdit->setText(dir);
     LOG_LAUNCHER_INFO("Selected shared folder: {}", dir.toStdString());
   }
+}
+
+void MainWindow::onBrowseSdStorageClicked() {
+  const QString current = m_sdStoragePathLineEdit
+                              ? m_sdStoragePathLineEdit->text().trimmed()
+                              : defaultSdStorageDirectory();
+  const QString destination = QFileDialog::getExistingDirectory(
+      this, "Choose SD Card Storage Location", current,
+      QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
+  if (!destination.isEmpty() && m_sdStoragePathLineEdit)
+    m_sdStoragePathLineEdit->setText(QDir::cleanPath(destination));
+}
+
+void MainWindow::onChangeSdStorageLocationClicked() {
+  if ((m_vmManager && m_vmManager->isVmRunning()) || m_sdImagePreparer) {
+    QMessageBox::warning(this, "SD card storage",
+                         "Stop Android and finish SD preparation before changing this location.");
+    return;
+  }
+  QSettings settings("CustomAndroidEmulator", "Launcher");
+  const QString current = settings.value(
+      "nativeSdStorageDirectory", defaultSdStorageDirectory()).toString();
+  auto restoreCurrentLocation = [this, &current]() {
+    if (m_sdStoragePathLineEdit) m_sdStoragePathLineEdit->setText(current);
+  };
+  const QString destination = m_sdStoragePathLineEdit
+                                  ? m_sdStoragePathLineEdit->text().trimmed()
+                                  : QString();
+  if (destination.isEmpty()) return;
+#ifdef Q_OS_WIN
+  if (destination.startsWith("\\\\")) {
+    QMessageBox::critical(this, "SD card storage",
+                          "Choose a writable local Windows directory, not a network share.");
+    restoreCurrentLocation();
+    return;
+  }
+#endif
+  QDir destinationDir(destination);
+  if (!destinationDir.exists() || !QFileInfo(destination).isWritable()) {
+    QMessageBox::critical(this, "SD card storage",
+                          "The selected directory does not exist or is not writable.");
+    restoreCurrentLocation();
+    return;
+  }
+  QStorageInfo storage(destination);
+  if (!storage.isValid() || !storage.isReady() || storage.bytesAvailable() < 0) {
+    QMessageBox::critical(this, "SD card storage",
+                          "Available space could not be determined for this directory.");
+    restoreCurrentLocation();
+    return;
+  }
+
+  const QString oldLocation = current;
+  const QString normalizedDestination = QDir::cleanPath(destination);
+  if (QDir::cleanPath(oldLocation).compare(normalizedDestination,
+                                            Qt::CaseInsensitive) == 0)
+    return;
+
+  QDirIterator existing(oldLocation, {"*.raw"}, QDir::Files,
+                        QDirIterator::Subdirectories);
+  if (existing.hasNext()) {
+    QMessageBox::warning(
+        this, "SD card migration is not available yet",
+        "This storage directory contains an existing SD image. Changing the path now could cause the launcher to prepare a different card and lose Android-side changes. The image-move operation will be enabled after writable persistence validation.");
+    restoreCurrentLocation();
+    return;
+  }
+
+  QDirIterator destinationImages(normalizedDestination, {"*.raw"}, QDir::Files,
+                                 QDirIterator::Subdirectories);
+  if (destinationImages.hasNext()) {
+    QMessageBox::warning(
+        this, "SD card storage is not empty",
+        "The selected directory already contains an SD image. It will not be adopted or overwritten automatically.");
+    restoreCurrentLocation();
+    return;
+  }
+
+  settings.setValue("nativeSdStorageDirectory", normalizedDestination);
+  settings.sync();
+  if (settings.status() != QSettings::NoError) {
+    QMessageBox::critical(this, "SD card storage",
+                          "Could not save the new SD storage location. The previous setting remains active.");
+    restoreCurrentLocation();
+    return;
+  }
+  if (m_sdStoragePathLineEdit)
+    m_sdStoragePathLineEdit->setText(normalizedDestination);
+  updateSdStorageMetrics();
+}
+
+void MainWindow::updateSdStorageMetrics() {
+  if (!m_sdStorageMetricsLabel || !m_sdStoragePathLineEdit) return;
+  const QString directory = m_sdStoragePathLineEdit->text().trimmed();
+  QStorageInfo storage(directory);
+  const quint64 available = storage.isValid() && storage.isReady() &&
+                                    storage.bytesAvailable() > 0
+                                ? static_cast<quint64>(storage.bytesAvailable())
+                                : 0;
+  quint64 allocated = 0;
+  QDirIterator images(directory, {"*.raw"}, QDir::Files,
+                      QDirIterator::Subdirectories);
+  while (images.hasNext()) allocated += allocatedFileBytes(images.next());
+  const double allocatedGiB = static_cast<double>(allocated) /
+                              (1024.0 * 1024.0 * 1024.0);
+  const double availableGiB = static_cast<double>(available) /
+                              (1024.0 * 1024.0 * 1024.0);
+  m_sdStorageMetricsLabel->setText(
+      QString("Virtual Capacity: 32 GiB    Actual Windows Disk Usage: %1 GiB    Available disk space: %2 GiB")
+          .arg(allocatedGiB, 0, 'f', 3)
+          .arg(availableGiB, 0, 'f', 2));
 }
 
 void MainWindow::onOpenSharedFolderClicked() {
