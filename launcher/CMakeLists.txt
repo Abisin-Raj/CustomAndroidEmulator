@@ -1,7 +1,9 @@
-add_executable(launcher
+qt_add_executable(launcher WIN32
     src/main.cpp
     src/mainwindow.cpp
     src/mainwindow.h
+    src/sd_card_image_preparer.cpp
+    src/sd_card_image_preparer.h
     src/display_viewport.cpp
     src/display_viewport.h
     src/hardware_button_widget.cpp
@@ -30,3 +32,63 @@ target_link_libraries(launcher PRIVATE
     boot_pipeline
     behavior_exploration_tool
 )
+
+if(WIN32)
+    # The launcher bundles the standard mtools utilities for offline FAT16
+    # image preparation. Their UTF-8 manifest lets MinGW tools receive Windows
+    # Unicode paths without lossy active-code-page conversion.
+    find_program(MTOOLS_MFORMAT_EXECUTABLE mformat.exe
+        PATHS "C:/msys64/mingw64/bin" REQUIRED)
+    find_program(MTOOLS_MCOPY_EXECUTABLE mcopy.exe
+        PATHS "C:/msys64/mingw64/bin" REQUIRED)
+    find_program(MTOOLS_MDIR_EXECUTABLE mdir.exe
+        PATHS "C:/msys64/mingw64/bin" REQUIRED)
+    find_program(MTOOLS_MMD_EXECUTABLE mmd.exe
+        PATHS "C:/msys64/mingw64/bin" REQUIRED)
+    find_file(MTOOLS_ICONV_DLL libiconv-2.dll
+        PATHS "C:/msys64/mingw64/bin" REQUIRED)
+    find_file(MTOOLS_COPYING COPYING
+        PATHS "C:/msys64/mingw64/share/licenses/mtools" REQUIRED)
+
+    add_executable(native_sd_manifest_patcher src/native_sd_manifest_patcher.cpp)
+    set_target_properties(native_sd_manifest_patcher PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/native_sd_build_tools")
+    if(MINGW)
+        target_link_options(native_sd_manifest_patcher PRIVATE -municode)
+    endif()
+    add_dependencies(launcher native_sd_manifest_patcher)
+
+    set(NATIVE_SD_TOOLS_DIR "$<TARGET_FILE_DIR:launcher>/native_sd_tools")
+    set(NATIVE_SD_RUNTIME_DIR "$<TARGET_FILE_DIR:launcher>/native_sd")
+    add_custom_command(TARGET launcher POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${NATIVE_SD_TOOLS_DIR}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${NATIVE_SD_RUNTIME_DIR}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${MTOOLS_MFORMAT_EXECUTABLE}" "${NATIVE_SD_TOOLS_DIR}/mformat.exe"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${MTOOLS_MCOPY_EXECUTABLE}" "${NATIVE_SD_TOOLS_DIR}/mcopy.exe"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${MTOOLS_MDIR_EXECUTABLE}" "${NATIVE_SD_TOOLS_DIR}/mdir.exe"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${MTOOLS_MMD_EXECUTABLE}" "${NATIVE_SD_TOOLS_DIR}/mmd.exe"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${MTOOLS_ICONV_DLL}" "${NATIVE_SD_TOOLS_DIR}/libiconv-2.dll"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${MTOOLS_COPYING}" "${NATIVE_SD_TOOLS_DIR}/COPYING"
+        COMMAND $<TARGET_FILE:native_sd_manifest_patcher>
+            "${NATIVE_SD_TOOLS_DIR}/mformat.exe"
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/native_sd_tools/mtools-utf8.manifest"
+        COMMAND $<TARGET_FILE:native_sd_manifest_patcher>
+            "${NATIVE_SD_TOOLS_DIR}/mcopy.exe"
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/native_sd_tools/mtools-utf8.manifest"
+        COMMAND $<TARGET_FILE:native_sd_manifest_patcher>
+            "${NATIVE_SD_TOOLS_DIR}/mdir.exe"
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/native_sd_tools/mtools-utf8.manifest"
+        COMMAND $<TARGET_FILE:native_sd_manifest_patcher>
+            "${NATIVE_SD_TOOLS_DIR}/mmd.exe"
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/native_sd_tools/mtools-utf8.manifest"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/native_sd/virt_native_sd_slot2.dtb"
+            "${NATIVE_SD_RUNTIME_DIR}/virt_native_sd_slot2.dtb"
+        VERBATIM)
+endif()

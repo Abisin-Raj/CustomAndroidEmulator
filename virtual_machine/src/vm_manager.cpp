@@ -19,6 +19,7 @@
 #include "src/runtime/guest_input_bridge.h"
 #include "src/runtime/qmp_session.h"
 #include "virtual_machine/vm_configuration_builder.h"
+#include "virtual_machine/android_storage_manager.h"
 #include "virtual_machine/vm_profile.h"
 #include <QDirIterator>
 #include <QFile>
@@ -29,7 +30,10 @@
 #include <QTcpSocket>
 #include <QThread>
 #include <QTimer>
+#include <QPointer>
+#include <QElapsedTimer>
 #include <chrono>
+#include <deque>
 #include <fstream>
 #include <nlohmann/json.hpp>
 
@@ -124,10 +128,54 @@ bool VmManager::startVm(const std::string &romName,
                 options.enableMttcg);
 
   // 1. Locate QEMU system binary
-  std::string qemuPath = QemuDetector::detectQemuPath();
+  VmLaunchOptions launchOptions = options;
+  launchOptions.nativeSdSharingEnabled = m_nativeSdSharingEnabled;
+  launchOptions.nativeSdImagePath = m_nativeSdImagePath.toStdString();
+  std::unique_ptr<QLockFile> selectedStorageLock;
+  if (m_disposableDevelopmentStorage) {
+    launchOptions.persistentMode = false;
+    launchOptions.coldBoot = false;
+    launchOptions.snapshotOverlayPath = "__disposable_persistent__";
+    launchOptions.snapshotName.clear();
+    launchOptions.mainStorageOverlayPath.clear();
+  } else {
+    launchOptions.mainStorageOverlayPath.clear();
+  }
+  std::string qemuPath = launchOptions.nativeSdSharingEnabled
+                             ? QemuDetector::detectNativeSdQemuPath()
+                             : QemuDetector::detectQemuPath();
   if (qemuPath.empty()) {
     LOG_QEMU_ERROR("VmManager: Launch failed. QEMU system binary "
                    "(qemu-system-aarch64) is not installed or configured.");
+    return false;
+  }
+  if (!m_disposableDevelopmentStorage) {
+    const QString mainOverlay =
+        AndroidStorageManager::configuredMainOverlayPath();
+    const std::string qemuImg = findQemuImgPath(qemuPath);
+    QString storageError;
+    if (!AndroidStorageManager::validateMainOverlay(
+            mainOverlay, QString::fromStdString(qemuImg), &storageError)) {
+      LOG_QEMU_ERROR("VmManager: Normal Android storage is unavailable: {}",
+                     storageError.toStdString());
+      return false;
+    }
+    selectedStorageLock = AndroidStorageManager::acquireExclusiveLock(
+        mainOverlay, &storageError);
+    if (!selectedStorageLock) {
+      LOG_QEMU_ERROR("VmManager: Cannot use normal Android storage: {}",
+                     storageError.toStdString());
+      return false;
+    }
+    launchOptions.mainStorageOverlayPath = mainOverlay.toStdString();
+    launchOptions.persistentMode = true;
+    launchOptions.coldBoot = false;
+  }
+  if (launchOptions.nativeSdSharingEnabled &&
+      (launchOptions.nativeSdImagePath.empty() ||
+       !QFileInfo(m_nativeSdImagePath).isFile())) {
+    LOG_QEMU_ERROR("VmManager: Native SD sharing is enabled but the verified "
+                   "FAT16 image is missing.");
     return false;
   }
 
@@ -206,7 +254,24 @@ bool VmManager::startVm(const std::string &romName,
   VmProfile profile = VmProfile::loadByName(profileName);
   QemuConfigParameters params = VmConfigurationBuilder::build(
       romDir, profile, tempKernelPath.string(),
-      hasRamdisk ? tempRamdiskPath.string() : "", options);
+      hasRamdisk ? tempRamdiskPath.string() : "", launchOptions);
+  if (!launchOptions.persistentMode &&
+      launchOptions.snapshotOverlayPath == "__disposable_persistent__") {
+    const std::filesystem::path initializedOverlay =
+        romDir / ("persistent_overlay_" + params.graphicsMode + ".qcow2");
+    if (!std::filesystem::is_regular_file(initializedOverlay)) {
+      LOG_QEMU_ERROR(
+          "Disposable boot refused: initialized per-ROM overlay is missing: {}",
+          initializedOverlay.string());
+      BootAssetLoader::cleanTempAssets(tempDir);
+      return false;
+    }
+    params.diskImagePath = initializedOverlay.string();
+    params.loadVmSnapshot.clear();
+    params.baseDiskPath.clear();
+    LOG_QEMU_INFO("Disposable boot backing selected: {}",
+                  initializedOverlay.string());
+  }
   if (params.logging.mode == "diagnostic") {
     params.logging.supportsDeviceLogLevels =
         QemuDetector::supportsDeviceLogging(qemuPath);
@@ -222,15 +287,21 @@ bool VmManager::startVm(const std::string &romName,
 
   // Protect master images with per-ROM persistent QCOW2 overlays (or ephemeral overlays)
   m_ephemeralOverlayPath.clear();
-  const std::filesystem::path persistentOv =
-      romDir / ("persistent_overlay_" + params.graphicsMode + ".qcow2");
+  const bool usesConfiguredMainStorage =
+      !launchOptions.mainStorageOverlayPath.empty();
+  const std::filesystem::path persistentOv = usesConfiguredMainStorage
+      ? std::filesystem::path(launchOptions.mainStorageOverlayPath)
+      : std::filesystem::path(AndroidStorageManager::developmentOverlayPath(
+            QString::fromStdString(romDir.string()),
+            QString::fromStdString(params.graphicsMode)).toStdString());
   const bool canUsePersistent =
-      options.persistentMode &&
+      (usesConfiguredMainStorage || launchOptions.persistentMode) &&
       (std::filesystem::exists(persistentOv) || params.loadVmSnapshot.empty());
   if (canUsePersistent && std::filesystem::exists(persistentOv)) {
     params.loadVmSnapshot.clear();
     params.diskImagePath = persistentOv.string();
-    LOG_QEMU_INFO("VmManager: Reusing persistent QCOW2 overlay: {}",
+    LOG_QEMU_INFO("VmManager: Reusing {} QCOW2 storage overlay: {}",
+                  usesConfiguredMainStorage ? "normal" : "development",
                   params.diskImagePath);
   } else if (canUsePersistent) {
     std::string backingPath;
@@ -379,9 +450,9 @@ bool VmManager::startVm(const std::string &romName,
   const bool isSwiftShaderLike = (m_activeGraphicsMode == "angle_d3d11" ||
                                   m_activeGraphicsMode == "swiftshader");
   const bool useFastSwiftShaderScatter =
-      (isSwiftShaderLike && !options.coldBoot &&
-       (options.snapshotOverlayPath.find("fast") != std::string::npos ||
-        (options.snapshotOverlayPath == "auto" && m_activeCpuCores == 4 &&
+      (isSwiftShaderLike && !launchOptions.coldBoot &&
+       (launchOptions.snapshotOverlayPath.find("fast") != std::string::npos ||
+        (launchOptions.snapshotOverlayPath == "auto" && m_activeCpuCores == 4 &&
          (std::filesystem::exists("C:/qemu_work/emmc_overlay_angle_d3d11_fast.qcow2") ||
           std::filesystem::exists("C:/qemu_work/emmc_overlay_swiftshader_fast.qcow2")))) &&
        std::filesystem::exists("C:/qemu_work/swiftshader_fast_scatterlist.json"));
@@ -391,10 +462,10 @@ bool VmManager::startVm(const std::string &romName,
          "core_scatterlist.json");
   const bool useStaticAdrenoScatter =
       (m_activeGraphicsMode == "adreno" && m_activeCpuCores == 1 &&
-       !options.coldBoot &&
+       !launchOptions.coldBoot &&
        std::filesystem::exists("scratch/stage1_scatterlist_result.json"));
   const bool useStaticSwiftShaderScatter =
-      (isSwiftShaderLike && !options.coldBoot &&
+      (isSwiftShaderLike && !launchOptions.coldBoot &&
        std::filesystem::exists(swiftshaderPlaneJson));
   bool interceptEnabled = false;
   if (isVirtioGpu) {
@@ -472,10 +543,6 @@ bool VmManager::startVm(const std::string &romName,
       }
     }
 
-#if defined(_WIN32) || defined(_WIN64)
-    system("powershell -Command \"Stop-Process -Name 'qemu-system-aarch64' "
-           "-Force -ErrorAction SilentlyContinue\"");
-#endif
     m_timer.start();
     if (!m_launcher->start(qemuPath, args)) {
       if (m_angleServer) {
@@ -487,6 +554,7 @@ bool VmManager::startVm(const std::string &romName,
       BootAssetLoader::cleanTempAssets(tempDir);
       return false;
     }
+    m_storageLock = std::move(selectedStorageLock);
 
     // 7. Connect VNC frame receiver to QEMU display scanout (127.0.0.1:5900)
     if (m_vncReceiver) {
@@ -582,6 +650,11 @@ bool VmManager::startVm(const std::string &romName,
   }
 
   void VmManager::stopVm() {
+    m_sharedSyncStop = true;
+    m_sharedSyncPending = false;
+    if (m_sharedSyncTimer) {
+      m_sharedSyncTimer->stop();
+    }
     if (m_launcher && m_launcher->isRunning() && m_inputSocket &&
         m_inputSocket->state() == QAbstractSocket::ConnectedState) {
       LOG_QEMU_INFO("VmManager: Sending SYS_OFF to guest for clean /data flush...");
@@ -595,10 +668,6 @@ bool VmManager::startVm(const std::string &romName,
       }
     }
     stopDrmWorker();
-    m_sharedSyncStop = true;
-    if (m_sharedSyncTimer) {
-      m_sharedSyncTimer->stop();
-    }
     if (m_sharedSyncThread.joinable()) {
       m_sharedSyncThread.join();
     }
@@ -626,6 +695,8 @@ bool VmManager::startVm(const std::string &romName,
       m_smcInterceptor->stop();
     }
     m_launcher->stop();
+    if (!m_launcher->isRunning())
+      m_storageLock.reset();
   }
 
   bool VmManager::isVmRunning() const {
@@ -637,6 +708,7 @@ bool VmManager::startVm(const std::string &romName,
     if (m_sharedFolderPath == trimmed)
       return;
     m_sharedFolderPath = trimmed;
+    m_sharedSyncPending = false;
     if (!m_sharedWatcher) {
       m_sharedWatcher = new QFileSystemWatcher(this);
       connect(m_sharedWatcher, &QFileSystemWatcher::directoryChanged, this,
@@ -656,125 +728,182 @@ bool VmManager::startVm(const std::string &romName,
   }
 
   void VmManager::triggerSharedFolderSync() {
+    if (!m_allowLegacyTcpFolderSync || m_nativeSdSharingEnabled)
+      return;
     if (!m_isRunning || m_sharedFolderPath.isEmpty())
       return;
     if (!QFileInfo::exists(m_sharedFolderPath))
       return;
     bool expected = false;
-    if (!m_sharedSyncBusy.compare_exchange_strong(expected, true))
+    if (!m_sharedSyncBusy.compare_exchange_strong(expected, true)) {
+      // Coalesce bursts into one follow-up full scan.
+      m_sharedSyncPending = true;
       return;
+    }
     if (m_sharedSyncThread.joinable()) {
       m_sharedSyncThread.join();
     }
     const QString rootDir = m_sharedFolderPath;
     m_sharedSyncThread = std::thread([this, rootDir]() {
-      auto resetBusy = [this]() { m_sharedSyncBusy = false; };
+      bool transferFailed = false;
       QDir baseDir(rootDir);
-      QDirIterator it(rootDir, QDir::Files | QDir::NoDotAndDotDot,
-                      QDirIterator::Subdirectories);
       struct PendingFile {
         QString absPath;
         QString relPath;
         qint64 size;
       };
-      std::vector<PendingFile> files;
-      while (it.hasNext()) {
-        if (m_sharedSyncStop.load()) {
-          resetBusy();
-          return;
+      QDirIterator it(rootDir, QDir::Files | QDir::NoDotAndDotDot,
+                      QDirIterator::Subdirectories);
+      std::deque<QString> paths;
+      constexpr size_t kMaxQueuedPaths = 4096;
+      constexpr size_t kMaxBatchFiles = 128;
+
+      auto finish = [this, &transferFailed]() {
+        m_sharedSyncBusy = false;
+        const bool pending = m_sharedSyncPending.exchange(false);
+        if (pending && !transferFailed && !m_sharedSyncStop.load()) {
+          QPointer<VmManager> guarded(this);
+          QMetaObject::invokeMethod(this, [guarded]() {
+            if (guarded) guarded->triggerSharedFolderSync();
+          }, Qt::QueuedConnection);
         }
-        QString abs = it.next();
-        QFileInfo fi(abs);
-        if (!fi.isFile())
+      };
+
+      while (!m_sharedSyncStop.load() && !transferFailed) {
+        while (it.hasNext() && paths.size() < kMaxQueuedPaths &&
+               !m_sharedSyncStop.load()) {
+          const QString path = it.next();
+          const QFileInfo info(path);
+          if (info.isFile() && !info.fileName().endsWith(".tmp"))
+            paths.push_back(path);
+        }
+        if (paths.empty())
+          break;
+
+        std::vector<PendingFile> files;
+        files.reserve(kMaxBatchFiles);
+        while (!paths.empty() && files.size() < kMaxBatchFiles) {
+          const QString abs = std::move(paths.front());
+          paths.pop_front();
+          QFileInfo fi(abs);
+          if (!fi.isFile())
+            continue;
+          const QString rel = baseDir.relativeFilePath(abs).replace('\\', '/');
+          if (rel.isEmpty() || rel.startsWith("..") || rel.endsWith(".tmp"))
+            continue;
+          files.push_back({abs, rel, fi.size()});
+        }
+        if (files.empty())
           continue;
-        QString rel = baseDir.relativeFilePath(abs).replace('\\', '/');
-        if (rel.isEmpty() || rel.startsWith("..") || rel.endsWith(".tmp"))
-          continue;
-        files.push_back({abs, rel, fi.size()});
-      }
-      if (files.empty()) {
-        resetBusy();
-        return;
-      }
-      QTcpSocket sock;
-      sock.connectToHost("127.0.0.1", 7778);
-      if (!sock.waitForConnected(1500)) {
-        resetBusy();
-        return;
-      }
-      auto writeAll = [&](const char* data, qint64 len, int timeoutMs) -> bool {
-        qint64 off = 0;
-        while (off < len && !m_sharedSyncStop.load()) {
-          qint64 w = sock.write(data + off, len - off);
-          if (w < 0)
-            return false;
-          off += w;
-          while (sock.bytesToWrite() > 0) {
-            if (!sock.waitForBytesWritten(timeoutMs))
+
+        QTcpSocket sock;
+        sock.setSocketOption(QAbstractSocket::SendBufferSizeSocketOption, 256 * 1024);
+        sock.setSocketOption(QAbstractSocket::ReceiveBufferSizeSocketOption, 64 * 1024);
+        sock.connectToHost("127.0.0.1", 7778);
+        if (!sock.waitForConnected(1500)) {
+          transferFailed = true;
+          break;
+        }
+        auto writeAll = [&](const char* data, qint64 len, int timeoutMs) -> bool {
+          QElapsedTimer timer;
+          timer.start();
+          qint64 off = 0;
+          while (off < len && !m_sharedSyncStop.load()) {
+            const qint64 written = sock.write(data + off, len - off);
+            if (written < 0)
               return false;
+            off += written;
+            while (sock.bytesToWrite() > 0 && !m_sharedSyncStop.load()) {
+              const int remainingMs = timeoutMs - static_cast<int>(timer.elapsed());
+              if (remainingMs <= 0 ||
+                  !sock.waitForBytesWritten(qMin(remainingMs, 1000))) {
+                if (timer.elapsed() >= timeoutMs ||
+                    sock.state() != QAbstractSocket::ConnectedState)
+                  return false;
+              }
+            }
           }
-        }
-        return off == len;
-      };
-      auto readLineSync = [&](int timeoutMs) -> QByteArray {
-        while (!sock.canReadLine()) {
-          if (!sock.waitForReadyRead(timeoutMs))
-            return {};
-        }
-        return sock.readLine();
-      };
-      for (const auto& f : files) {
-        if (m_sharedSyncStop.load())
-          break;
-        QByteArray statCmd =
-            QString("STAT %1 %2\n").arg(f.size).arg(f.relPath).toUtf8();
-        if (!writeAll(statCmd.constData(), statCmd.size(), 3000)) {
-          LOG_QEMU_WARN("VmManager: Shared sync STAT write failed for '{}'",
-                        f.relPath.toStdString());
-          break;
-        }
-        QByteArray resp = readLineSync(3000);
-        if (resp.isEmpty()) {
-          LOG_QEMU_WARN("VmManager: Shared sync STAT timeout for '{}'",
-                        f.relPath.toStdString());
-          break;
-        }
-        if (resp.startsWith("HAVE"))
-          continue;
-        if (!resp.startsWith("NEED"))
-          continue;
-        QFile file(f.absPath);
-        if (!file.open(QIODevice::ReadOnly))
-          continue;
-        QByteArray putCmd =
-            QString("PUT %1 %2\n").arg(f.size).arg(f.relPath).toUtf8();
-        if (!writeAll(putCmd.constData(), putCmd.size(), 3000))
-          break;
-        QByteArray buf;
-        buf.resize(65536);
-        qint64 remaining = f.size;
-        bool writeOk = true;
-        while (remaining > 0 && !m_sharedSyncStop.load()) {
-          qint64 chunk = file.read(buf.data(), qMin<qint64>(buf.size(), remaining));
-          if (chunk <= 0 || !writeAll(buf.constData(), chunk, 10000)) {
-            writeOk = false;
+          return off == len;
+        };
+        auto readLineSync = [&](int timeoutMs) -> QByteArray {
+          QElapsedTimer timer;
+          timer.start();
+          while (!sock.canReadLine() && !m_sharedSyncStop.load()) {
+            const int remainingMs = timeoutMs - static_cast<int>(timer.elapsed());
+            if (remainingMs <= 0)
+              return {};
+            if (!sock.waitForReadyRead(qMin(remainingMs, 1000)) &&
+                (timer.elapsed() >= timeoutMs ||
+                 sock.state() != QAbstractSocket::ConnectedState))
+              return {};
+          }
+          return sock.canReadLine() ? sock.readLine() : QByteArray{};
+        };
+
+        for (const auto& f : files) {
+          if (m_sharedSyncStop.load())
+            break;
+          const QByteArray statCmd =
+              QString("STAT %1 %2\n").arg(f.size).arg(f.relPath).toUtf8();
+          if (!writeAll(statCmd.constData(), statCmd.size(), 3000)) {
+            LOG_QEMU_WARN("VmManager: Shared sync STAT write failed for '{}'",
+                          f.relPath.toStdString());
+            transferFailed = true;
             break;
           }
-          remaining -= chunk;
+          // The guest may be finishing bounded post-commit work before it
+          // parses the next command. Keep this wait cancellable, but tolerate
+          // the measured multi-second tail instead of abandoning the scan.
+          const QByteArray resp = readLineSync(15000);
+          if (resp.isEmpty()) {
+            LOG_QEMU_WARN("VmManager: Shared sync STAT timeout for '{}'",
+                          f.relPath.toStdString());
+            transferFailed = true;
+            break;
+          }
+          if (resp.startsWith("HAVE"))
+            continue;
+          if (!resp.startsWith("NEED")) {
+            transferFailed = true;
+            break;
+          }
+          QFile file(f.absPath);
+          if (!file.open(QIODevice::ReadOnly))
+            continue;
+          const QByteArray putCmd =
+              QString("PUT %1 %2\n").arg(f.size).arg(f.relPath).toUtf8();
+          if (!writeAll(putCmd.constData(), putCmd.size(), 3000)) {
+            transferFailed = true;
+            break;
+          }
+          QByteArray buf(65536, Qt::Uninitialized);
+          qint64 remaining = f.size;
+          while (remaining > 0 && !m_sharedSyncStop.load()) {
+            const qint64 chunk = file.read(buf.data(), qMin<qint64>(buf.size(), remaining));
+            if (chunk <= 0 || !writeAll(buf.constData(), chunk, 10000)) {
+              transferFailed = true;
+              break;
+            }
+            remaining -= chunk;
+          }
+          if (transferFailed || remaining != 0) {
+            transferFailed = true;
+            break;
+          }
+          const QByteArray putResp = readLineSync(120000);
+          if (putResp.startsWith("OK")) {
+            LOG_QEMU_INFO("VmManager: Synced '{}' ({} bytes) -> /sdcard/Download/{}",
+                          f.relPath.toStdString(), f.size, f.relPath.toStdString());
+          } else {
+            LOG_QEMU_WARN("VmManager: Failed syncing '{}': {}",
+                          f.relPath.toStdString(), putResp.trimmed().toStdString());
+            transferFailed = true;
+            break;
+          }
         }
-        if (!writeOk || remaining != 0)
-          break;
-        QByteArray putResp = readLineSync(15000);
-        if (putResp.startsWith("OK")) {
-          LOG_QEMU_INFO("VmManager: Synced '{}' ({} bytes) -> /sdcard/Download/{}",
-                        f.relPath.toStdString(), f.size, f.relPath.toStdString());
-        } else {
-          LOG_QEMU_WARN("VmManager: Failed syncing '{}': {}",
-                        f.relPath.toStdString(), putResp.trimmed().toStdString());
-        }
+        sock.disconnectFromHost();
       }
-      sock.disconnectFromHost();
-      resetBusy();
+      finish();
     });
   }
 
@@ -1044,6 +1173,7 @@ bool VmManager::startVm(const std::string &romName,
 
   void VmManager::onLauncherStateChanged(bool running) {
     if (!running) {
+      m_storageLock.reset();
       stopDrmWorker();
     m_sharedSyncStop = true;
     if (m_sharedSyncTimer) {

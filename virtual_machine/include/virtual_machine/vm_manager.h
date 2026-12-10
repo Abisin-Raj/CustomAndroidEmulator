@@ -3,9 +3,11 @@
 #include "virtual_machine/vm_configuration_builder.h"
 #include "gles_remoting/angle_host_server.h"
 #include <QObject>
+#include <QLockFile>
 #include <QElapsedTimer>
 #include <QByteArray>
 #include <atomic>
+#include <memory>
 #include <thread>
 #include <filesystem>
 #include <string>
@@ -37,6 +39,9 @@ public:
 
     void setSharedFolderPath(const QString& path);
     QString sharedFolderPath() const { return m_sharedFolderPath; }
+    void setNativeSdSharingEnabled(bool enabled) { m_nativeSdSharingEnabled = enabled; }
+    void setNativeSdImagePath(const QString& path) { m_nativeSdImagePath = path; }
+    void setDisposableDevelopmentStorage(bool enabled) { m_disposableDevelopmentStorage = enabled; }
     void triggerSharedFolderSync();
 
     /**
@@ -116,9 +121,15 @@ private:
     class QTimer*     m_inputRetryTimer  = nullptr;
 
     QString m_sharedFolderPath;
+    QString m_nativeSdImagePath;
+    bool m_nativeSdSharingEnabled = false;
+    bool m_disposableDevelopmentStorage = false;
+    std::unique_ptr<QLockFile> m_storageLock;
     class QFileSystemWatcher* m_sharedWatcher = nullptr;
     class QTimer* m_sharedSyncTimer = nullptr;
     std::atomic<bool> m_sharedSyncStop{false};
     std::atomic<bool> m_sharedSyncBusy{false};
+    std::atomic<bool> m_sharedSyncPending{false};
+    bool m_allowLegacyTcpFolderSync = false;
     std::thread m_sharedSyncThread;
 };

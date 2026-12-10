@@ -159,9 +159,16 @@ QStringList QemuArguments::build(const QemuConfigParameters& params) {
              << "-device" << "virtio-blk-device,drive=vnd0";
     }
 
-    // eMMC SDHCI drive overlay
+    // eMMC SDHCI drive overlay. Keep it on SD index 0 explicitly.
     if (!params.diskImagePath.empty()) {
-        args << "-drive" << QString("file=%1,if=sd,format=qcow2,id=emmc0,cache=writeback,aio=threads").arg(QString::fromStdString(params.diskImagePath));
+        args << "-drive" << QString("file=%1,if=sd,index=0,format=qcow2,id=emmc0,cache=writeback,aio=threads").arg(QString::fromStdString(params.diskImagePath));
+    }
+
+    // The SD-card model enforces guest write protection. The block backend
+    // stays writable because this QEMU version rejects readonly SD backends.
+    if (!params.removableSdImagePath.empty()) {
+        args << "-drive" << QString("file=%1,if=sd,index=1,format=raw,id=sd1,cache=writeback,aio=threads")
+                                  .arg(QString::fromStdString(params.removableSdImagePath));
     }
 
     // Instant checkpoint resume

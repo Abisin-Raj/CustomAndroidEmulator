@@ -11,7 +11,11 @@
 #include <QTabWidget>
 #include <QComboBox>
 #include <QCheckBox>
+#include <QProgressBar>
 #include <QCloseEvent>
+#include <QList>
+#include <QProcess>
+#include <QStringList>
 #include <memory>
 #include "rom_manager/rom_manager.h"
 #include "virtual_machine/vm_manager.h"
@@ -21,7 +25,7 @@ class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
     explicit MainWindow(QWidget* parent = nullptr);
-    ~MainWindow() override = default;
+    ~MainWindow() override;
     
     void autoLaunchRom(const QString& romName);
 
@@ -42,7 +46,11 @@ private slots:
     // Custom QEMU Path Browser
     void onBrowseQemuClicked();
     void onBrowseSharedFolderClicked();
+    void onBrowseSdStorageClicked();
+    void onChangeSdStorageLocationClicked();
+    void updateSdStorageMetrics();
     void onOpenSharedFolderClicked();
+    void onCancelSdPreparationClicked();
 
     // Switchable Graphics & Multi-Core Hardware Controls
     void onGraphicsModeChanged(int index);
@@ -66,6 +74,14 @@ private slots:
     void updateDashboardStats();
 
 private:
+    struct SnapshotEntry {
+        QString fileName;
+        QString fullPath;
+        QString tag;
+        QString vmSize;
+        QString date;
+    };
+
     void setupUi();
     void setupDashboardPage();
     void setupDisplayPage();
@@ -80,6 +96,12 @@ private:
     void syncHardwareControlsFromConfig();
     void updateLaunchSummary();
     void setHardwareControlsEnabled(bool enabled);
+    void processNextSnapshotFile();
+    void completeSnapshotScan();
+    void requestRomLaunch(const QString& romName, const QString& romDir,
+                          bool showErrors = true);
+    void launchRomNow(const QString& romName, const QString& romDir,
+                      bool showErrors);
 
     std::unique_ptr<RomManager> m_romManager;
     VmManager* m_vmManager = nullptr;
@@ -116,6 +138,19 @@ private:
     QLineEdit* m_sharedFolderLineEdit = nullptr;
     QPushButton* m_browseSharedBtn = nullptr;
     QPushButton* m_openSharedBtn = nullptr;
+    QLineEdit* m_sdStoragePathLineEdit = nullptr;
+    QLabel* m_sdStorageMetricsLabel = nullptr;
+    QPushButton* m_browseSdStorageBtn = nullptr;
+    QPushButton* m_changeSdStorageBtn = nullptr;
+    QPushButton* m_moveSdStorageBtn = nullptr;
+    QCheckBox* m_nativeSdSharingCheckBox = nullptr;
+    QComboBox* m_storageModeCombo = nullptr;
+    QLabel* m_nativeSdStatusLabel = nullptr;
+    QProgressBar* m_nativeSdProgressBar = nullptr;
+    QPushButton* m_cancelSdPreparationBtn = nullptr;
+    class SdCardImagePreparer* m_sdImagePreparer = nullptr;
+    QString m_pendingRomName;
+    QString m_pendingRomDir;
     QComboBox* m_settingsGraphicsCombo = nullptr;
     QComboBox* m_settingsCoresCombo = nullptr;
     QComboBox* m_settingsSnapshotCombo = nullptr;
@@ -127,6 +162,11 @@ private:
     QPushButton* m_refreshSnapshotsBtn = nullptr;
     QPushButton* m_useSnapshotBtn = nullptr;
     QLabel* m_snapshotStatusLabel = nullptr;
+    QStringList m_snapshotScanFiles;
+    QList<SnapshotEntry> m_snapshotEntries;
+    int m_snapshotScanIndex = 0;
+    int m_snapshotScanFileCount = 0;
+    QProcess* m_snapshotScanProcess = nullptr;
 
     // Page 4: Logs (Split layout)
     QListWidget* m_timelineListWidget = nullptr;

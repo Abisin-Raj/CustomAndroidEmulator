@@ -8,11 +8,16 @@
 #include "hardware_button_widget.h"
 #include "image_parser/image_parser.h"
 #include "models/boot_report.h"
+#include "sd_card_image_preparer.h"
+#include "virtual_machine/android_storage_manager.h"
 #include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDir>
+#include <QDirIterator>
 #include <QFileDialog>
+#include <QFile>
 #include <QFileInfo>
+#include <QFile>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -21,16 +26,22 @@
 #include <QMessageBox>
 #include <QProcess>
 #include <QProgressDialog>
+#include <QProgressBar>
 #include <QRegularExpression>
 #include <QSettings>
+#include <QStandardPaths>
+#include <QStorageInfo>
 #include <QSignalBlocker>
 #include <QStatusBar>
 #include <QTimer>
+#include <QUuid>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <filesystem>
 #include <fstream>
-#include <thread>
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
 
 namespace {
 
@@ -58,6 +69,29 @@ QString graphicsDisplayName(const std::string &mode) {
   return "SwiftShader";
 }
 
+QString defaultSdStorageDirectory() {
+  QString root = QStandardPaths::writableLocation(
+      QStandardPaths::AppLocalDataLocation);
+  if (root.isEmpty())
+    root = QDir(QStandardPaths::writableLocation(
+                   QStandardPaths::GenericDataLocation))
+               .filePath("CustomAndroidEmulator/Launcher");
+  return QDir(root).filePath("native_sd");
+}
+
+quint64 allocatedFileBytes(const QString &path) {
+#ifdef Q_OS_WIN
+  DWORD high = 0;
+  SetLastError(NO_ERROR);
+  const DWORD low = GetCompressedFileSizeW(
+      reinterpret_cast<LPCWSTR>(path.utf16()), &high);
+  if (low == INVALID_FILE_SIZE && GetLastError() != NO_ERROR) return 0;
+  return (static_cast<quint64>(high) << 32) | low;
+#else
+  return static_cast<quint64>(QFileInfo(path).size());
+#endif
+}
+
 } // namespace
 
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
@@ -71,6 +105,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   QString romsDir = QCoreApplication::applicationDirPath() + "/roms";
   m_romManager = std::make_unique<RomManager>(romsDir.toStdString());
   m_vmManager = new VmManager(this);
+  LOG_LAUNCHER_INFO("MainWindow startup stage: VmManager constructed");
 
   // Track active VM state changes
   connect(m_vmManager, &VmManager::vmStateChanged, this,
@@ -95,12 +130,29 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
           &VmManager::sendKeyEvent);
 
   setupUi();
+  LOG_LAUNCHER_INFO("MainWindow startup stage: UI constructed");
   refreshSnapshotsList();
+  LOG_LAUNCHER_INFO("MainWindow startup stage: snapshot scan dispatched");
   syncHardwareControlsFromConfig();
 
   m_sidebarList->setCurrentRow(0);
   loadRomsList();
   updateDashboardStats();
+  LOG_LAUNCHER_INFO("MainWindow startup stage: ROM list and dashboard populated");
+}
+
+MainWindow::~MainWindow() {
+  if (m_snapshotScanProcess &&
+      m_snapshotScanProcess->state() != QProcess::NotRunning) {
+    m_snapshotScanProcess->kill();
+    m_snapshotScanProcess->waitForFinished(1000);
+  }
+  if (m_sdImagePreparer) {
+    m_sdImagePreparer->cancel();
+    m_sdImagePreparer->wait();
+    delete m_sdImagePreparer;
+    m_sdImagePreparer = nullptr;
+  }
 }
 
 void MainWindow::setupUi() {
@@ -433,7 +485,17 @@ void MainWindow::loadRomsList() {
   if (m_displayLaunchBtn)
     m_displayLaunchBtn->setEnabled(hasRows);
   if (hasRows && m_romsTable->currentRow() < 0) {
-    m_romsTable->selectRow(0);
+    int defaultRow = -1;
+    const QString defaultRom =
+        QStringLiteral("PixelExperience_violet-13.0-20240127-0711-OFFICIAL");
+    for (int row = 0; row < m_romsTable->rowCount(); ++row) {
+      if (m_romsTable->item(row, 0) &&
+          m_romsTable->item(row, 0)->text() == defaultRom) {
+        defaultRow = row;
+        break;
+      }
+    }
+    m_romsTable->selectRow(defaultRow >= 0 ? defaultRow : 0);
   }
 }
 
@@ -537,6 +599,7 @@ void MainWindow::onInstallRomClicked() {
 }
 
 void MainWindow::onLaunchClicked() {
+  if (m_sdImagePreparer) return;
   if (m_vmManager->isVmRunning()) {
     m_statusLabel->setText("Status: Stopping virtual machine...");
     m_vmManager->stopVm();
@@ -558,29 +621,155 @@ void MainWindow::onLaunchClicked() {
   QString romDir = QCoreApplication::applicationDirPath() + "/roms/" +
                    QString::fromStdString(name);
 
-  m_statusLabel->setText("Status: Booting guest virtual machine...");
-  QCoreApplication::processEvents();
-
   m_timelineListWidget->clear();
   m_crashAnalyzerEdit->clear();
   m_logsTextEdit->clear();
   m_logTabWidget->setCurrentIndex(0); // View timeline
   resetBootChecklist();
 
-  if (m_vmManager->startVm(name, romDir.toStdString())) {
+  requestRomLaunch(QString::fromStdString(name), romDir);
+}
+
+void MainWindow::requestRomLaunch(const QString &romName, const QString &romDir,
+                                  bool showErrors) {
+  if (m_sdImagePreparer || m_vmManager->isVmRunning()) return;
+  m_pendingRomName = romName;
+  m_pendingRomDir = romDir;
+
+  const bool nativeSdEnabled =
+      m_nativeSdSharingCheckBox && m_nativeSdSharingCheckBox->isChecked();
+  if (!nativeSdEnabled) {
+    m_vmManager->setNativeSdSharingEnabled(false);
+    m_vmManager->setNativeSdImagePath({});
+    if (m_nativeSdStatusLabel) m_nativeSdStatusLabel->setText("SD card disabled");
+    launchRomNow(romName, romDir, showErrors);
+    return;
+  }
+
+  const QString source = m_sharedFolderLineEdit
+                             ? m_sharedFolderLineEdit->text().trimmed()
+                             : QString();
+  if (!QFileInfo(source).isDir()) {
+    const QString message = source.isEmpty()
+        ? "Choose a Windows source folder before starting with SD sharing enabled."
+        : "The selected SD source folder no longer exists or is not a directory.";
+    if (m_nativeSdStatusLabel) m_nativeSdStatusLabel->setText("Error preparing card");
+    m_statusLabel->setText("Status: Error preparing SD card");
+    if (showErrors) QMessageBox::critical(this, "SD card source folder", message);
+    else LOG_LAUNCHER_ERROR("Auto-launch skipped: {}", message.toStdString());
+    return;
+  }
+
+  const QString cache = m_sdStoragePathLineEdit
+                            ? m_sdStoragePathLineEdit->text().trimmed()
+                            : defaultSdStorageDirectory();
+  const QString tools = QCoreApplication::applicationDirPath() + "/native_sd_tools";
+  m_vmManager->setSharedFolderPath(source);
+  m_vmManager->setNativeSdSharingEnabled(true);
+  m_sdImagePreparer = new SdCardImagePreparer(source, cache, tools, this);
+  if (m_nativeSdStatusLabel) m_nativeSdStatusLabel->setText("Preparing SD card");
+  if (m_nativeSdProgressBar) {
+    m_nativeSdProgressBar->setValue(0);
+    m_nativeSdProgressBar->setVisible(true);
+  }
+  if (m_cancelSdPreparationBtn) m_cancelSdPreparationBtn->setEnabled(true);
+  if (m_launchBtn) m_launchBtn->setEnabled(false);
+  if (m_dashLaunchBtn) m_dashLaunchBtn->setEnabled(false);
+  if (m_displayLaunchBtn) m_displayLaunchBtn->setEnabled(false);
+  if (m_nativeSdSharingCheckBox) m_nativeSdSharingCheckBox->setEnabled(false);
+  if (m_sharedFolderLineEdit) m_sharedFolderLineEdit->setEnabled(false);
+  if (m_browseSharedBtn) m_browseSharedBtn->setEnabled(false);
+  if (m_openSharedBtn) m_openSharedBtn->setEnabled(false);
+  m_statusLabel->setText("Status: Preparing SD card");
+
+  SdCardImagePreparer *worker = m_sdImagePreparer;
+  connect(worker, &SdCardImagePreparer::progressChanged, this,
+          [this](const QString &status, int percent) {
+            if (m_nativeSdStatusLabel) m_nativeSdStatusLabel->setText(status);
+            if (m_nativeSdProgressBar) m_nativeSdProgressBar->setValue(percent);
+            m_statusLabel->setText("Status: " + status);
+          });
+  connect(worker, &SdCardImagePreparer::preparationFinished, this,
+          [this, worker, romName, romDir, showErrors](bool success,
+                                                     const QString &imagePath,
+                                                     const QString &error) {
+            worker->wait();
+            if (m_sdImagePreparer == worker) m_sdImagePreparer = nullptr;
+            delete worker;
+            if (m_cancelSdPreparationBtn) m_cancelSdPreparationBtn->setEnabled(false);
+            if (m_nativeSdProgressBar) m_nativeSdProgressBar->setVisible(false);
+            if (m_launchBtn) m_launchBtn->setEnabled(true);
+            if (m_dashLaunchBtn) m_dashLaunchBtn->setEnabled(true);
+            if (m_displayLaunchBtn) m_displayLaunchBtn->setEnabled(true);
+            if (m_nativeSdSharingCheckBox) m_nativeSdSharingCheckBox->setEnabled(true);
+            if (m_sharedFolderLineEdit) m_sharedFolderLineEdit->setEnabled(true);
+            if (m_browseSharedBtn) m_browseSharedBtn->setEnabled(true);
+            if (m_openSharedBtn) m_openSharedBtn->setEnabled(true);
+            if (!success) {
+              m_vmManager->setNativeSdSharingEnabled(false);
+              const bool cancelled = error.contains("cancelled", Qt::CaseInsensitive);
+              if (m_nativeSdStatusLabel)
+                m_nativeSdStatusLabel->setText(cancelled
+                    ? "SD preparation cancelled"
+                    : "Error preparing card");
+              m_statusLabel->setText(cancelled
+                  ? "Status: SD preparation cancelled; Android was not started"
+                  : "Status: Error preparing SD card");
+              if (showErrors && !cancelled)
+                QMessageBox::critical(this, "Error preparing SD card", error);
+              else if (!cancelled)
+                LOG_LAUNCHER_ERROR("Auto-launch SD preparation failed: {}",
+                                   error.toStdString());
+              return;
+            }
+            m_vmManager->setNativeSdImagePath(imagePath);
+            m_vmManager->setNativeSdSharingEnabled(true);
+            if (m_nativeSdStatusLabel) m_nativeSdStatusLabel->setText("SD card ready");
+            launchRomNow(romName, romDir, showErrors);
+          });
+  worker->start();
+}
+
+void MainWindow::launchRomNow(const QString &romName, const QString &romDir,
+                              bool showErrors) {
+  m_statusLabel->setText("Status: Starting Android");
+  if (m_vmManager->startVm(romName.toStdString(), romDir.toStdString())) {
     LOG_LAUNCHER_INFO("Virtual machine launcher spawned successfully.");
-    // UI states are automatically updated in onVmStateChanged(true) via signal
-    // mapping
+    if (m_vmManager->isVmRunning() && m_nativeSdSharingCheckBox &&
+        m_nativeSdSharingCheckBox->isChecked()) {
+      if (m_nativeSdStatusLabel) m_nativeSdStatusLabel->setText("SD card attached");
+      m_statusLabel->setText("Status: Android started with native SD card");
+    }
   } else {
-    QMessageBox::critical(
-        this, "Boot VM Failed",
-        "Failed to launch the target virtual machine.\nConfirm QEMU path is "
-        "set in Settings and boot_config.json exists.");
+    const QString error =
+        "Failed to launch the target virtual machine. Confirm the verified "
+        "native-SD QEMU candidate, packaged DTB/tools, and ROM boot_config.json are available.";
+    if (showErrors) QMessageBox::critical(this, "Boot VM Failed", error);
+    else LOG_LAUNCHER_ERROR("Failed to auto-launch ROM: {}", romName.toStdString());
     m_statusLabel->setText("Status: Launch Failed");
+    if (m_nativeSdStatusLabel && m_nativeSdSharingCheckBox &&
+        m_nativeSdSharingCheckBox->isChecked())
+      m_nativeSdStatusLabel->setText("SD card ready; QEMU failed to start");
   }
 }
 
+void MainWindow::onCancelSdPreparationClicked() {
+  if (!m_sdImagePreparer) return;
+  m_sdImagePreparer->cancel();
+  if (m_cancelSdPreparationBtn) m_cancelSdPreparationBtn->setEnabled(false);
+  if (m_nativeSdStatusLabel) m_nativeSdStatusLabel->setText("Cancelling SD preparation");
+  m_statusLabel->setText("Status: Cancelling SD preparation");
+}
+
 void MainWindow::onVmStateChanged(bool running) {
+  if (m_nativeSdSharingCheckBox) m_nativeSdSharingCheckBox->setEnabled(!running);
+  if (m_sharedFolderLineEdit) m_sharedFolderLineEdit->setEnabled(!running &&
+      m_nativeSdSharingCheckBox && m_nativeSdSharingCheckBox->isChecked());
+  if (m_browseSharedBtn) m_browseSharedBtn->setEnabled(!running &&
+      m_nativeSdSharingCheckBox && m_nativeSdSharingCheckBox->isChecked());
+  if (m_openSharedBtn) m_openSharedBtn->setEnabled(!running &&
+      m_nativeSdSharingCheckBox && m_nativeSdSharingCheckBox->isChecked() &&
+      QFileInfo(m_sharedFolderLineEdit ? m_sharedFolderLineEdit->text() : QString()).isDir());
   if (running) {
     m_statusLabel->setText("Status: Virtual Machine Active");
     m_launchBtn->setText("Stop VM");
@@ -936,14 +1125,86 @@ void MainWindow::setupSettingsPage() {
 
   formLayout->addRow("Custom QEMU Path:", qemuLayout);
 
-  // Shared Folder (Windows -> Android /sdcard/Download)
+  // Offline native SD folder source (Windows -> FAT16 removable card).
+  QSettings settings("CustomAndroidEmulator", "Launcher");
+  m_nativeSdSharingCheckBox = new QCheckBox(
+      "Share folder on an offline, read-only 32 GiB FAT32 SD card", this);
+  const bool nativeSdEnabled = settings.value("nativeSdSharingEnabled", true).toBool();
+  m_nativeSdSharingCheckBox->setChecked(nativeSdEnabled);
+  m_vmManager->setNativeSdSharingEnabled(nativeSdEnabled);
+  connect(m_nativeSdSharingCheckBox, &QCheckBox::toggled, this,
+          [this](bool enabled) {
+            QSettings s("CustomAndroidEmulator", "Launcher");
+            s.setValue("nativeSdSharingEnabled", enabled);
+            if (m_vmManager) m_vmManager->setNativeSdSharingEnabled(enabled);
+            if (m_sharedFolderLineEdit) m_sharedFolderLineEdit->setEnabled(enabled);
+            if (m_browseSharedBtn) m_browseSharedBtn->setEnabled(enabled);
+            if (m_openSharedBtn)
+              m_openSharedBtn->setEnabled(enabled && m_sharedFolderLineEdit &&
+                                           QFileInfo(m_sharedFolderLineEdit->text()).isDir());
+            if (m_nativeSdStatusLabel) {
+              m_nativeSdStatusLabel->setText(enabled
+                  ? (m_sharedFolderLineEdit && !m_sharedFolderLineEdit->text().trimmed().isEmpty()
+                         ? "SD card will be prepared before the next start"
+                         : "Choose a folder to enable SD sharing")
+                  : "SD card disabled");
+            }
+          });
+  formLayout->addRow("Removable SD sharing:", m_nativeSdSharingCheckBox);
+
+  m_storageModeCombo = new QComboBox(this);
+  m_storageModeCombo->addItem(
+      "Normal Android storage (persistantStorage.qcow2)", "normal");
+  m_storageModeCombo->addItem(
+      "Development/test storage (disposable session)", "development");
+  QString savedStorageMode =
+      settings.value("androidStorageMode", "normal").toString();
+  if (savedStorageMode == "persistent")
+    savedStorageMode = "normal";
+  if (savedStorageMode != "normal" && savedStorageMode != "development")
+    savedStorageMode = "normal";
+  settings.setValue("androidStorageMode", savedStorageMode);
+  settings.setValue(
+      "androidMainStoragePath",
+      settings.value("androidMainStoragePath",
+                     AndroidStorageManager::defaultMainOverlayPath()));
+  auto *mainStoragePathLabel = new QLabel(
+      settings.value("androidMainStoragePath",
+                     AndroidStorageManager::defaultMainOverlayPath()).toString(),
+      this);
+  mainStoragePathLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  formLayout->addRow("Normal Android storage image:", mainStoragePathLabel);
+  const int storageModeIndex = m_storageModeCombo->findData(savedStorageMode);
+  m_storageModeCombo->setCurrentIndex(storageModeIndex >= 0 ? storageModeIndex : 0);
+  if (m_vmManager) {
+    m_vmManager->setDisposableDevelopmentStorage(
+        m_storageModeCombo->currentData().toString() == "development");
+  }
+  connect(m_storageModeCombo,
+          QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+          [this](int index) {
+            const QString mode = m_storageModeCombo->itemData(index).toString();
+            QSettings s("CustomAndroidEmulator", "Launcher");
+            s.setValue("androidStorageMode", mode);
+            if (m_vmManager)
+              m_vmManager->setDisposableDevelopmentStorage(mode == "development");
+            setHardwareControlsEnabled(!m_vmManager->isVmRunning());
+            updateLaunchSummary();
+          });
+  const bool developmentStorageSelected =
+      m_storageModeCombo->currentData().toString() == "development";
+  if (m_dashSnapshotCombo)
+    m_dashSnapshotCombo->setEnabled(developmentStorageSelected);
+  if (m_settingsSnapshotCombo)
+    m_settingsSnapshotCombo->setEnabled(developmentStorageSelected);
+  formLayout->addRow("Android storage mode:", m_storageModeCombo);
+
   auto *sharedLayout = new QHBoxLayout();
   m_sharedFolderLineEdit = new QLineEdit(this);
-  QSettings settings("CustomAndroidEmulator", "Launcher");
   QString savedShared = settings.value("sharedFolderPath", "").toString();
   m_sharedFolderLineEdit->setText(savedShared);
   m_sharedFolderLineEdit->setPlaceholderText(
-      "Choose Windows folder to sync -> /sdcard/Download");
+      "Choose a Windows folder; files are imported while Android is off");
   if (m_vmManager && !savedShared.isEmpty()) {
     m_vmManager->setSharedFolderPath(savedShared);
   }
@@ -953,6 +1214,14 @@ void MainWindow::setupSettingsPage() {
             s.setValue("sharedFolderPath", text.trimmed());
             if (m_vmManager) {
               m_vmManager->setSharedFolderPath(text.trimmed());
+            }
+            if (m_openSharedBtn)
+              m_openSharedBtn->setEnabled(QFileInfo(text.trimmed()).isDir());
+            if (m_nativeSdStatusLabel && m_nativeSdSharingCheckBox &&
+                m_nativeSdSharingCheckBox->isChecked()) {
+              m_nativeSdStatusLabel->setText(text.trimmed().isEmpty()
+                  ? "Choose a folder to enable SD sharing"
+                  : "SD card will be prepared before the next start");
             }
           });
   m_browseSharedBtn = new QPushButton("Browse...", this);
@@ -964,7 +1233,55 @@ void MainWindow::setupSettingsPage() {
   sharedLayout->addWidget(m_sharedFolderLineEdit);
   sharedLayout->addWidget(m_browseSharedBtn);
   sharedLayout->addWidget(m_openSharedBtn);
-  formLayout->addRow("Shared Folder (Win->Android):", sharedLayout);
+  formLayout->addRow("Windows source folder:", sharedLayout);
+
+  auto *sdLocationLayout = new QHBoxLayout();
+  m_sdStoragePathLineEdit = new QLineEdit(this);
+  const QString savedSdLocation = settings.value(
+      "nativeSdStorageDirectory", defaultSdStorageDirectory()).toString();
+  m_sdStoragePathLineEdit->setText(savedSdLocation);
+  m_sdStoragePathLineEdit->setReadOnly(true);
+  m_browseSdStorageBtn = new QPushButton("Browse...", this);
+  connect(m_browseSdStorageBtn, &QPushButton::clicked, this,
+          &MainWindow::onBrowseSdStorageClicked);
+  m_changeSdStorageBtn = new QPushButton("Change location", this);
+  connect(m_changeSdStorageBtn, &QPushButton::clicked, this,
+          &MainWindow::onChangeSdStorageLocationClicked);
+  m_moveSdStorageBtn = new QPushButton("Move existing SD card", this);
+  m_moveSdStorageBtn->setEnabled(false);
+  m_moveSdStorageBtn->setToolTip(
+      "Image migration is gated until writable SD persistence is validated.");
+  sdLocationLayout->addWidget(m_sdStoragePathLineEdit, 1);
+  sdLocationLayout->addWidget(m_browseSdStorageBtn);
+  sdLocationLayout->addWidget(m_changeSdStorageBtn);
+  sdLocationLayout->addWidget(m_moveSdStorageBtn);
+  formLayout->addRow("SD Card Storage Location:", sdLocationLayout);
+  m_sdStorageMetricsLabel = new QLabel(this);
+  m_sdStorageMetricsLabel->setWordWrap(true);
+  formLayout->addRow("SD storage:", m_sdStorageMetricsLabel);
+  updateSdStorageMetrics();
+
+  auto *sdStatusLayout = new QHBoxLayout();
+  m_nativeSdStatusLabel = new QLabel(this);
+  m_nativeSdStatusLabel->setText(!nativeSdEnabled
+      ? "SD card disabled"
+      : (savedShared.isEmpty() ? "Choose a folder to enable SD sharing"
+                               : "SD card will be prepared before the next start"));
+  m_nativeSdProgressBar = new QProgressBar(this);
+  m_nativeSdProgressBar->setRange(0, 100);
+  m_nativeSdProgressBar->setValue(0);
+  m_nativeSdProgressBar->setVisible(false);
+  m_cancelSdPreparationBtn = new QPushButton("Cancel", this);
+  m_cancelSdPreparationBtn->setEnabled(false);
+  connect(m_cancelSdPreparationBtn, &QPushButton::clicked, this,
+          &MainWindow::onCancelSdPreparationClicked);
+  sdStatusLayout->addWidget(m_nativeSdStatusLabel, 1);
+  sdStatusLayout->addWidget(m_nativeSdProgressBar, 2);
+  sdStatusLayout->addWidget(m_cancelSdPreparationBtn);
+  formLayout->addRow("SD image status:", sdStatusLayout);
+  m_sharedFolderLineEdit->setEnabled(nativeSdEnabled);
+  m_browseSharedBtn->setEnabled(nativeSdEnabled);
+  m_openSharedBtn->setEnabled(nativeSdEnabled && QFileInfo(savedShared).isDir());
 
   QString romsDir = QCoreApplication::applicationDirPath() + "/roms";
   formLayout->addRow("ROMs Storage Path:", new QLabel(romsDir, this));
@@ -1098,13 +1415,14 @@ void MainWindow::setupSnapshotsPage() {
 }
 
 void MainWindow::refreshSnapshotsList() {
-  struct SnapEntry {
-    QString fileName;
-    QString fullPath;
-    QString tag;
-    QString vmSize;
-    QString date;
-  };
+  if (m_snapshotScanProcess &&
+      m_snapshotScanProcess->state() != QProcess::NotRunning) {
+    return;
+  }
+  if (m_snapshotScanProcess) {
+    m_snapshotScanProcess->deleteLater();
+    m_snapshotScanProcess = nullptr;
+  }
   if (m_snapshotStatusLabel) {
     m_snapshotStatusLabel->setText("Scanning QCOW2 overlays in background...");
   }
@@ -1112,88 +1430,145 @@ void MainWindow::refreshSnapshotsList() {
     m_refreshSnapshotsBtn->setEnabled(false);
   }
 
-  std::thread([this]() {
-    QList<SnapEntry> entries;
-    QDir workDir("C:/qemu_work");
-    QStringList qcow2Files =
-        workDir.entryList({"*.qcow2"}, QDir::Files, QDir::Name);
-    QString qemuImg = "C:/msys64/mingw64/bin/qemu-img.exe";
-    if (!QFileInfo::exists(qemuImg)) {
-      qemuImg = "qemu-img.exe";
-    }
+  m_snapshotEntries.clear();
+  m_snapshotScanIndex = 0;
+  QDir workDir("C:/qemu_work");
+  m_snapshotScanFiles =
+      workDir.entryList({"*.qcow2"}, QDir::Files, QDir::Name);
+  m_snapshotScanFileCount = m_snapshotScanFiles.size();
+  processNextSnapshotFile();
+}
 
-    for (const QString &fn : qcow2Files) {
-      if (fn.startsWith("session_"))
-        continue;
-      QString fullPath = workDir.absoluteFilePath(fn);
-      QProcess proc;
-      proc.start(qemuImg, {"snapshot", "-l", fullPath});
-      if (!proc.waitForFinished(3000))
-        continue;
-      QString out = QString::fromUtf8(proc.readAllStandardOutput());
-      for (const QString &line : out.split('\n', Qt::SkipEmptyParts)) {
-        QString trimmed = line.trimmed();
-        if (trimmed.isEmpty() || trimmed.startsWith("Snapshot list:") ||
-            trimmed.startsWith("ID "))
-          continue;
-        QStringList cols = trimmed.split(QRegularExpression("\\s+"));
-        if (cols.size() >= 5) {
-          entries.push_back(
-              {fn, fullPath, cols[1], cols[2], cols[3] + " " + cols[4]});
-        }
-      }
-    }
+void MainWindow::processNextSnapshotFile() {
+  while (m_snapshotScanIndex < m_snapshotScanFiles.size() &&
+         m_snapshotScanFiles[m_snapshotScanIndex].startsWith("session_")) {
+    ++m_snapshotScanIndex;
+  }
+  if (m_snapshotScanIndex >= m_snapshotScanFiles.size()) {
+    completeSnapshotScan();
+    return;
+  }
 
-    const int fileCount = qcow2Files.size();
-    QMetaObject::invokeMethod(
-        this,
-        [this, entries = std::move(entries), fileCount]() {
-          if (m_refreshSnapshotsBtn) {
-            m_refreshSnapshotsBtn->setEnabled(true);
-          }
-          if (m_snapshotsTable) {
-            m_snapshotsTable->setRowCount(entries.size());
-            for (int i = 0; i < entries.size(); ++i) {
-              m_snapshotsTable->setItem(
-                  i, 0, new QTableWidgetItem(entries[i].fileName));
-              m_snapshotsTable->setItem(i, 1,
-                                        new QTableWidgetItem(entries[i].tag));
-              m_snapshotsTable->setItem(
-                  i, 2, new QTableWidgetItem(entries[i].vmSize));
-              m_snapshotsTable->setItem(i, 3,
-                                        new QTableWidgetItem(entries[i].date));
-              m_snapshotsTable->setItem(
-                  i, 4, new QTableWidgetItem(entries[i].fullPath));
+  const QString fileName = m_snapshotScanFiles[m_snapshotScanIndex];
+  const QString fullPath =
+      QDir("C:/qemu_work").absoluteFilePath(fileName);
+  QString qemuImg = "C:/msys64/mingw64/bin/qemu-img.exe";
+  if (!QFileInfo::exists(qemuImg)) qemuImg = "qemu-img.exe";
+  const QStringList args{"snapshot", "-l", fullPath};
+  const QString outputPath = QDir(QDir::tempPath()).filePath(
+      "launcher-snapshot-" +
+      QUuid::createUuid().toString(QUuid::WithoutBraces) + ".log");
+
+  auto *process = new QProcess(this);
+  m_snapshotScanProcess = process;
+  process->setProcessChannelMode(QProcess::MergedChannels);
+  process->setStandardInputFile(QProcess::nullDevice());
+  process->setStandardOutputFile(outputPath, QIODevice::Truncate);
+  connect(process,
+          qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+          [this, process, fileName, fullPath, outputPath](int exitCode,
+                                               QProcess::ExitStatus status) {
+            if (process != m_snapshotScanProcess) return;
+            QFile outputFile(outputPath);
+            QByteArray outputBytes;
+            if (outputFile.open(QIODevice::ReadOnly)) {
+              outputBytes = outputFile.readAll();
+              outputFile.close();
             }
-          }
-          if (m_snapshotStatusLabel) {
-            m_snapshotStatusLabel->setText(
-                QString(
-                    "Found %1 saved VM snapshot(s) across %2 QCOW2 file(s).")
-                    .arg(entries.size())
-                    .arg(fileCount));
-          }
-
-          auto populateSnapCombo = [&entries](QComboBox *combo) {
-            if (!combo)
+            QFile::remove(outputPath);
+            const QString output = QString::fromUtf8(outputBytes);
+            if (status == QProcess::NormalExit && exitCode == 0) {
+              for (const QString &line : output.split('\n', Qt::SkipEmptyParts)) {
+                const QString trimmed = line.trimmed();
+                if (trimmed.isEmpty() || trimmed.startsWith("Snapshot list:") ||
+                    trimmed.startsWith("ID "))
+                  continue;
+                const QStringList cols =
+                    trimmed.split(QRegularExpression("\\s+"));
+                if (cols.size() >= 5) {
+                  m_snapshotEntries.push_back(
+                      {fileName, fullPath, cols[1], cols[2],
+                       cols[3] + " " + cols[4]});
+                }
+              }
+            } else {
+              LOG_LAUNCHER_WARN(
+                  "Snapshot scan failed: executable='{}', args='{}', "
+                  "exitCode={}, output='{}'",
+                  process->program().toStdString(),
+                  process->arguments().join(" ").toStdString(), exitCode,
+                  output.trimmed().toStdString());
+            }
+            process->deleteLater();
+            m_snapshotScanProcess = nullptr;
+            ++m_snapshotScanIndex;
+            QTimer::singleShot(0, this, &MainWindow::processNextSnapshotFile);
+          });
+  connect(process, &QProcess::errorOccurred, this,
+          [this, process, fullPath, outputPath](QProcess::ProcessError error) {
+            if (error != QProcess::FailedToStart ||
+                process != m_snapshotScanProcess)
               return;
-            QSignalBlocker blocker(combo);
-            combo->clear();
-            combo->addItem("Auto (Best for Mode)", QStringList{"auto", ""});
-            combo->addItem("Cold Boot (Fresh Ephemeral Overlay)",
-                           QStringList{"__cold_boot__", ""});
-            for (const auto &e : entries) {
-              combo->addItem(
-                  QString("%1 :: %2 (%3)").arg(e.fileName, e.tag, e.vmSize),
-                  QStringList{e.fullPath, e.tag});
-            }
-          };
-          populateSnapCombo(m_dashSnapshotCombo);
-          populateSnapCombo(m_settingsSnapshotCombo);
-          syncHardwareControlsFromConfig();
-        },
-        Qt::QueuedConnection);
-  }).detach();
+            LOG_LAUNCHER_ERROR(
+                "Snapshot qemu-img did not start: executable='{}', args='{}', "
+                "cwd='{}', errorCode={}, error='{}'",
+                process->program().toStdString(),
+                process->arguments().join(" ").toStdString(),
+                QDir::currentPath().toStdString(), static_cast<int>(error),
+                process->errorString().toStdString());
+            QFile::remove(outputPath);
+            process->deleteLater();
+            m_snapshotScanProcess = nullptr;
+            ++m_snapshotScanIndex;
+            QTimer::singleShot(0, this, &MainWindow::processNextSnapshotFile);
+          });
+  process->start(qemuImg, args);
+  QTimer::singleShot(5000, this, [this, process, fullPath]() {
+    if (process == m_snapshotScanProcess &&
+        process->state() != QProcess::NotRunning) {
+      LOG_LAUNCHER_WARN("Snapshot qemu-img timed out for '{}'",
+                        fullPath.toStdString());
+      process->kill();
+    }
+  });
+}
+
+void MainWindow::completeSnapshotScan() {
+  if (m_refreshSnapshotsBtn) m_refreshSnapshotsBtn->setEnabled(true);
+  if (m_snapshotsTable) {
+    m_snapshotsTable->setRowCount(m_snapshotEntries.size());
+    for (int i = 0; i < m_snapshotEntries.size(); ++i) {
+      const auto &entry = m_snapshotEntries[i];
+      m_snapshotsTable->setItem(i, 0, new QTableWidgetItem(entry.fileName));
+      m_snapshotsTable->setItem(i, 1, new QTableWidgetItem(entry.tag));
+      m_snapshotsTable->setItem(i, 2, new QTableWidgetItem(entry.vmSize));
+      m_snapshotsTable->setItem(i, 3, new QTableWidgetItem(entry.date));
+      m_snapshotsTable->setItem(i, 4, new QTableWidgetItem(entry.fullPath));
+    }
+  }
+  if (m_snapshotStatusLabel) {
+    m_snapshotStatusLabel->setText(
+        QString("Found %1 saved VM snapshot(s) across %2 QCOW2 file(s).")
+            .arg(m_snapshotEntries.size())
+            .arg(m_snapshotScanFileCount));
+  }
+
+  auto populateSnapCombo = [this](QComboBox *combo) {
+    if (!combo) return;
+    QSignalBlocker blocker(combo);
+    combo->clear();
+    combo->addItem("Auto (Best for Mode)", QStringList{"auto", ""});
+    combo->addItem("Cold Boot (Fresh Ephemeral Overlay)",
+                   QStringList{"__cold_boot__", ""});
+    for (const auto &entry : m_snapshotEntries) {
+      combo->addItem(QString("%1 :: %2 (%3)")
+                         .arg(entry.fileName, entry.tag, entry.vmSize),
+                     QStringList{entry.fullPath, entry.tag});
+    }
+  };
+  populateSnapCombo(m_dashSnapshotCombo);
+  populateSnapCombo(m_settingsSnapshotCombo);
+  syncHardwareControlsFromConfig();
 }
 
 void MainWindow::onUseSelectedSnapshotClicked() {
@@ -1277,10 +1652,13 @@ void MainWindow::setHardwareControlsEnabled(bool enabled) {
     m_displayCoresCombo->setEnabled(enabled);
   if (m_settingsCoresCombo)
     m_settingsCoresCombo->setEnabled(enabled);
+  const bool developmentStorageSelected =
+      m_storageModeCombo &&
+      m_storageModeCombo->currentData().toString() == "development";
   if (m_dashSnapshotCombo)
-    m_dashSnapshotCombo->setEnabled(enabled);
+    m_dashSnapshotCombo->setEnabled(enabled && developmentStorageSelected);
   if (m_settingsSnapshotCombo)
-    m_settingsSnapshotCombo->setEnabled(enabled);
+    m_settingsSnapshotCombo->setEnabled(enabled && developmentStorageSelected);
   if (m_mttcgCheckBox)
     m_mttcgCheckBox->setEnabled(enabled &&
                                 core::ConfigManager::getCpuCores() > 1);
@@ -1295,7 +1673,12 @@ void MainWindow::updateLaunchSummary() {
   const std::string selOverlay =
       core::ConfigManager::getSelectedSnapshotOverlay();
   const std::string selSnap = core::ConfigManager::getSelectedSnapshotName();
-  if (selOverlay == "__cold_boot__") {
+  const bool developmentStorageSelected =
+      m_storageModeCombo &&
+      m_storageModeCombo->currentData().toString() == "development";
+  if (!developmentStorageSelected) {
+    strategy = "Normal Android storage (persistantStorage.qcow2)";
+  } else if (selOverlay == "__cold_boot__") {
     strategy = QString("Forced Cold Boot (%1 · %2 Cores%3)")
                    .arg(graphicsDisplayName(mode))
                    .arg(cores)
@@ -1366,11 +1749,122 @@ void MainWindow::onBrowseQemuClicked() {
 void MainWindow::onBrowseSharedFolderClicked() {
   QString current = m_sharedFolderLineEdit ? m_sharedFolderLineEdit->text() : "";
   QString dir = QFileDialog::getExistingDirectory(
-      this, "Select Shared Folder (Synced to /sdcard/Download)", current);
+      this, "Select Windows Folder for Offline SD Import", current);
   if (!dir.isEmpty()) {
     m_sharedFolderLineEdit->setText(dir);
     LOG_LAUNCHER_INFO("Selected shared folder: {}", dir.toStdString());
   }
+}
+
+void MainWindow::onBrowseSdStorageClicked() {
+  const QString current = m_sdStoragePathLineEdit
+                              ? m_sdStoragePathLineEdit->text().trimmed()
+                              : defaultSdStorageDirectory();
+  const QString destination = QFileDialog::getExistingDirectory(
+      this, "Choose SD Card Storage Location", current,
+      QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
+  if (!destination.isEmpty() && m_sdStoragePathLineEdit)
+    m_sdStoragePathLineEdit->setText(QDir::cleanPath(destination));
+}
+
+void MainWindow::onChangeSdStorageLocationClicked() {
+  if ((m_vmManager && m_vmManager->isVmRunning()) || m_sdImagePreparer) {
+    QMessageBox::warning(this, "SD card storage",
+                         "Stop Android and finish SD preparation before changing this location.");
+    return;
+  }
+  QSettings settings("CustomAndroidEmulator", "Launcher");
+  const QString current = settings.value(
+      "nativeSdStorageDirectory", defaultSdStorageDirectory()).toString();
+  auto restoreCurrentLocation = [this, &current]() {
+    if (m_sdStoragePathLineEdit) m_sdStoragePathLineEdit->setText(current);
+  };
+  const QString destination = m_sdStoragePathLineEdit
+                                  ? m_sdStoragePathLineEdit->text().trimmed()
+                                  : QString();
+  if (destination.isEmpty()) return;
+#ifdef Q_OS_WIN
+  if (destination.startsWith("\\\\")) {
+    QMessageBox::critical(this, "SD card storage",
+                          "Choose a writable local Windows directory, not a network share.");
+    restoreCurrentLocation();
+    return;
+  }
+#endif
+  QDir destinationDir(destination);
+  if (!destinationDir.exists() || !QFileInfo(destination).isWritable()) {
+    QMessageBox::critical(this, "SD card storage",
+                          "The selected directory does not exist or is not writable.");
+    restoreCurrentLocation();
+    return;
+  }
+  QStorageInfo storage(destination);
+  if (!storage.isValid() || !storage.isReady() || storage.bytesAvailable() < 0) {
+    QMessageBox::critical(this, "SD card storage",
+                          "Available space could not be determined for this directory.");
+    restoreCurrentLocation();
+    return;
+  }
+
+  const QString oldLocation = current;
+  const QString normalizedDestination = QDir::cleanPath(destination);
+  if (QDir::cleanPath(oldLocation).compare(normalizedDestination,
+                                            Qt::CaseInsensitive) == 0)
+    return;
+
+  QDirIterator existing(oldLocation, {"*.raw"}, QDir::Files,
+                        QDirIterator::Subdirectories);
+  if (existing.hasNext()) {
+    QMessageBox::warning(
+        this, "SD card migration is not available yet",
+        "This storage directory contains an existing SD image. Changing the path now could cause the launcher to prepare a different card and lose Android-side changes. The image-move operation will be enabled after writable persistence validation.");
+    restoreCurrentLocation();
+    return;
+  }
+
+  QDirIterator destinationImages(normalizedDestination, {"*.raw"}, QDir::Files,
+                                 QDirIterator::Subdirectories);
+  if (destinationImages.hasNext()) {
+    QMessageBox::warning(
+        this, "SD card storage is not empty",
+        "The selected directory already contains an SD image. It will not be adopted or overwritten automatically.");
+    restoreCurrentLocation();
+    return;
+  }
+
+  settings.setValue("nativeSdStorageDirectory", normalizedDestination);
+  settings.sync();
+  if (settings.status() != QSettings::NoError) {
+    QMessageBox::critical(this, "SD card storage",
+                          "Could not save the new SD storage location. The previous setting remains active.");
+    restoreCurrentLocation();
+    return;
+  }
+  if (m_sdStoragePathLineEdit)
+    m_sdStoragePathLineEdit->setText(normalizedDestination);
+  updateSdStorageMetrics();
+}
+
+void MainWindow::updateSdStorageMetrics() {
+  if (!m_sdStorageMetricsLabel || !m_sdStoragePathLineEdit) return;
+  const QString directory = m_sdStoragePathLineEdit->text().trimmed();
+  QStorageInfo storage(directory);
+  const quint64 available = storage.isValid() && storage.isReady() &&
+                                    storage.bytesAvailable() > 0
+                                ? static_cast<quint64>(storage.bytesAvailable())
+                                : 0;
+  quint64 allocated = 0;
+  QDirIterator images(directory, {"*.raw"}, QDir::Files,
+                      QDirIterator::Subdirectories);
+  while (images.hasNext()) allocated += allocatedFileBytes(images.next());
+  const double allocatedGiB = static_cast<double>(allocated) /
+                              (1024.0 * 1024.0 * 1024.0);
+  const double availableGiB = static_cast<double>(available) /
+                              (1024.0 * 1024.0 * 1024.0);
+  m_sdStorageMetricsLabel->setText(
+      QString("Virtual Capacity: 32 GiB    Actual Windows Disk Usage: %1 GiB    Available disk space: %2 GiB")
+          .arg(allocatedGiB, 0, 'f', 3)
+          .arg(availableGiB, 0, 'f', 2));
 }
 
 void MainWindow::onOpenSharedFolderClicked() {
@@ -1606,6 +2100,7 @@ void MainWindow::onAotFinished(bool success, const QString &summary) {
 }
 
 void MainWindow::autoLaunchRom(const QString &romName) {
+  if (m_sdImagePreparer) return;
   QString romDir = QCoreApplication::applicationDirPath() + "/roms/" + romName;
   m_timelineListWidget->clear();
   m_crashAnalyzerEdit->clear();
@@ -1614,10 +2109,5 @@ void MainWindow::autoLaunchRom(const QString &romName) {
   resetBootChecklist();
 
   LOG_LAUNCHER_INFO("Auto-launching ROM: {}", romName.toStdString());
-  if (m_vmManager->startVm(romName.toStdString(), romDir.toStdString())) {
-    LOG_LAUNCHER_INFO(
-        "Virtual machine launcher spawned successfully via auto-launch.");
-  } else {
-    LOG_LAUNCHER_ERROR("Failed to auto-launch ROM: {}", romName.toStdString());
-  }
+  requestRomLaunch(romName, romDir, false);
 }

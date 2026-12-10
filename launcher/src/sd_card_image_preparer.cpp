@@ -1,0 +1,699 @@
+#include "sd_card_image_preparer.h"
+
+#include <QCryptographicHash>
+#include <QDir>
+#include <QDirIterator>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
+#include <QProcessEnvironment>
+#include <QSet>
+#include <QStandardPaths>
+#include <QSaveFile>
+#include <QStorageInfo>
+#include <QTemporaryDir>
+#include <QThread>
+#include <QtEndian>
+
+#include <algorithm>
+#include <functional>
+#include <limits>
+#include <map>
+#include <set>
+#include <vector>
+
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <winioctl.h>
+#include <io.h>
+#endif
+
+namespace {
+
+constexpr quint64 kCardBytes = 32ULL * 1024 * 1024 * 1024;
+constexpr quint64 kSectorBytes = 512;
+constexpr quint64 kPartitionStart = 2048;
+constexpr quint64 kPartitionSectors = kCardBytes / kSectorBytes - kPartitionStart;
+constexpr quint64 kClusterBytes = 64 * kSectorBytes;
+constexpr quint64 kVerifyReserveBytes = 16ULL * 1024 * 1024;
+constexpr int kCopyBatchSize = 40;
+constexpr quint64 kFat32MaxFileBytes = 0xffffffffULL;
+
+bool markSparse(QFile &file, QString *error) {
+#ifdef Q_OS_WIN
+  const intptr_t osHandle = _get_osfhandle(file.handle());
+  if (osHandle == -1 ||
+      !DeviceIoControl(reinterpret_cast<HANDLE>(osHandle), FSCTL_SET_SPARSE,
+                       nullptr, 0, nullptr, 0, nullptr, nullptr)) {
+    *error = QString("Could not mark the SD image sparse (Win32 error %1).")
+                 .arg(GetLastError());
+    return false;
+  }
+  return true;
+#else
+  Q_UNUSED(file);
+  *error = "Sparse SD image creation is currently supported only on Windows.";
+  return false;
+#endif
+}
+
+struct Entry {
+  QString absolutePath;
+  QString relativePath;
+  bool directory = false;
+  quint64 size = 0;
+  QByteArray sha256;
+};
+
+struct SourceManifest {
+  std::vector<Entry> entries;
+  QByteArray sha256;
+  quint64 fileBytes = 0;
+  quint64 estimatedAllocatedBytes = 0;
+  quint64 rootDirectorySlots = 1; // volume-label entry
+};
+
+QString toFatPath(QString path) {
+  path = QDir::fromNativeSeparators(path);
+  while (path.startsWith('/')) path.remove(0, 1);
+  return path;
+}
+
+bool hashFile(const QString &path, QByteArray *digest, quint64 *size,
+              QString *error) {
+  QFile file(path);
+  if (!file.open(QIODevice::ReadOnly)) {
+    *error = QString("Cannot read '%1': %2").arg(path, file.errorString());
+    return false;
+  }
+
+  QCryptographicHash hash(QCryptographicHash::Sha256);
+  quint64 total = 0;
+  QByteArray buffer(1024 * 1024, Qt::Uninitialized);
+  while (!file.atEnd()) {
+    const qint64 got = file.read(buffer.data(), buffer.size());
+    if (got < 0) {
+      *error = QString("Read failed for '%1': %2").arg(path, file.errorString());
+      return false;
+    }
+    if (got == 0) break;
+    hash.addData(buffer.constData(), got);
+    total += static_cast<quint64>(got);
+  }
+  *digest = hash.result();
+  *size = total;
+  return true;
+}
+
+quint64 roundUp(quint64 value, quint64 unit) {
+  return value == 0 ? 0 : ((value + unit - 1) / unit) * unit;
+}
+
+int longNameSlots(const QString &name) {
+  // One short-name entry plus the VFAT UTF-16 long-name entries.
+  return 1 + (name.size() + 12) / 13;
+}
+
+bool isValidFatName(const QString &name, QString *reason) {
+  if (name.isEmpty() || name == "." || name == "..") {
+    *reason = "empty or reserved path component";
+    return false;
+  }
+  if (name.endsWith('.') || name.endsWith(' ')) {
+    *reason = "FAT does not preserve trailing dots or spaces";
+    return false;
+  }
+  if (name.size() > 255) {
+    *reason = "FAT long filenames are limited to 255 UTF-16 code units";
+    return false;
+  }
+  for (QChar ch : name) {
+    if (ch.unicode() < 0x20 || QStringLiteral("<>:\"/\\|?*").contains(ch)) {
+      *reason = "contains a character that FAT/Windows cannot represent";
+      return false;
+    }
+  }
+
+  QString base = name.section('.', 0, 0).toUpper();
+  static const QSet<QString> reserved = {
+      "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4",
+      "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3",
+      "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"};
+  if (reserved.contains(base)) {
+    *reason = "uses a reserved Windows device name";
+    return false;
+  }
+  return true;
+}
+
+bool hashSourceTree(const QString &rootPath, SourceManifest *manifest,
+                    const std::atomic<bool> &cancel, QString *error,
+                    const std::function<void(const QString &, int)> &progress) {
+  const QFileInfo rootInfo(rootPath);
+  if (!rootInfo.exists() || !rootInfo.isDir() || rootInfo.isSymLink()) {
+    *error = "Choose an existing Windows directory that is not a symbolic link.";
+    return false;
+  }
+
+  const QDir root(rootPath);
+  std::vector<Entry> entries;
+  QDirIterator it(rootPath,
+                  QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden |
+                      QDir::System,
+                  QDirIterator::Subdirectories);
+  std::map<QString, std::set<QString>> siblingNames;
+  quint64 fileBytes = 0;
+  quint64 allocated = 0;
+  quint64 rootSlots = 1;
+
+  while (it.hasNext()) {
+    if (cancel.load()) {
+      *error = "SD image preparation was cancelled.";
+      return false;
+    }
+    const QString absolute = QDir::cleanPath(it.next());
+    const QFileInfo info(absolute);
+    if (info.isSymLink() || (info.isFile() && !info.isReadable())) {
+      *error = QString("Unsupported or unreadable source path: %1").arg(absolute);
+      return false;
+    }
+    if (!info.isFile() && !info.isDir()) {
+      *error = QString("Unsupported filesystem object: %1").arg(absolute);
+      return false;
+    }
+
+    const QString relative = toFatPath(root.relativeFilePath(absolute));
+    if (relative.isEmpty() || relative.startsWith("../") ||
+        relative.size() > 240) {
+      *error = QString("Path is too long or escapes the selected folder: %1")
+                   .arg(relative);
+      return false;
+    }
+    const QString name = relative.section('/', -1);
+    QString nameReason;
+    if (!isValidFatName(name, &nameReason)) {
+      *error = QString("Unsupported FAT filename '%1': %2")
+                   .arg(relative, nameReason);
+      return false;
+    }
+
+    const QString parent = relative.contains('/')
+                               ? relative.section('/', 0, -2).normalized(QString::NormalizationForm_C).toCaseFolded()
+                               : QString();
+    const QString collisionKey = name.normalized(QString::NormalizationForm_C)
+                                     .toCaseFolded();
+    auto &names = siblingNames[parent];
+    if (!names.insert(collisionKey).second) {
+      *error = QString("FAT case/Unicode name collision at '%1'").arg(relative);
+      return false;
+    }
+
+    Entry entry;
+    entry.absolutePath = absolute;
+    entry.relativePath = relative;
+    entry.directory = info.isDir();
+    if (entry.directory) {
+      // Reserve one cluster for each directory, plus a conservative entry
+      // allowance that covers dot entries and long filenames.
+      allocated += kClusterBytes;
+      const QString parentPath = relative.contains('/')
+                                     ? relative.section('/', 0, -2)
+                                     : QString();
+      // Per-directory capacity is checked below using sibling counts.
+      Q_UNUSED(parentPath);
+    } else {
+      QByteArray ignored;
+      if (!hashFile(absolute, &entry.sha256, &entry.size, error)) return false;
+      if (entry.size > kFat32MaxFileBytes) {
+        *error = QString("File exceeds FAT32's 4 GiB minus 1 byte limit: %1")
+                     .arg(relative);
+        return false;
+      }
+      fileBytes += entry.size;
+      allocated += qMax<quint64>(kClusterBytes, roundUp(entry.size, kClusterBytes));
+    }
+
+    if (!relative.contains('/')) rootSlots += longNameSlots(name);
+    entries.push_back(std::move(entry));
+    if ((entries.size() & 31) == 0) {
+      progress(QString("Scanning and hashing %1 items").arg(entries.size()), 10);
+    }
+  }
+
+  Q_UNUSED(rootSlots);
+  // Add conservative directory-entry cluster slack. The actual mcopy pass
+  // remains the authoritative capacity check.
+  for (const auto &kv : siblingNames) {
+    const quint64 directoryEntries = kv.second.size() * 21ULL + 2;
+    allocated += roundUp(directoryEntries * 32ULL, kClusterBytes);
+  }
+  const quint64 usableDataEstimate =
+      kCardBytes - kPartitionStart * kSectorBytes - 128ULL * 1024 * 1024;
+  if (allocated > usableDataEstimate) {
+    *error = QString("The selected folder needs approximately %1 GiB, beyond "
+                     "the safe FAT32 capacity of this 32 GiB card.")
+                 .arg(static_cast<double>(allocated) / (1024.0 * 1024 * 1024),
+                      0, 'f', 2);
+    return false;
+  }
+
+  std::sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
+    const QString ak = a.relativePath.normalized(QString::NormalizationForm_C)
+                           .toCaseFolded();
+    const QString bk = b.relativePath.normalized(QString::NormalizationForm_C)
+                           .toCaseFolded();
+    return ak < bk;
+  });
+
+  QCryptographicHash treeHash(QCryptographicHash::Sha256);
+  for (const auto &entry : entries) {
+    treeHash.addData(entry.directory ? "D\0" : "F\0", 2);
+    const QByteArray relative = entry.relativePath.toUtf8();
+    treeHash.addData(QByteArray::number(relative.size()));
+    treeHash.addData(":", 1);
+    treeHash.addData(relative);
+    treeHash.addData(":", 1);
+    if (entry.directory) {
+      treeHash.addData("0:", 2);
+    } else {
+      treeHash.addData(QByteArray::number(entry.size));
+      treeHash.addData(":", 1);
+      treeHash.addData(entry.sha256);
+    }
+  }
+
+  manifest->entries = std::move(entries);
+  manifest->sha256 = treeHash.result();
+  manifest->fileBytes = fileBytes;
+  manifest->estimatedAllocatedBytes = allocated;
+  manifest->rootDirectorySlots = rootSlots;
+  return true;
+}
+
+QString executablePath(const QString &toolsDirectory, const QString &name) {
+  const QString bundled = QDir(toolsDirectory).filePath(name + ".exe");
+  if (QFileInfo::exists(bundled)) return bundled;
+  return QStandardPaths::findExecutable(name + ".exe");
+}
+
+bool runTool(const QString &program, const QStringList &arguments,
+             const QString &workingDirectory, const std::atomic<bool> &cancel,
+             QString *error) {
+  if (program.isEmpty()) {
+    *error = "The bundled FAT image tools are missing. Rebuild the launcher.";
+    return false;
+  }
+  QProcess process;
+  if (!workingDirectory.isEmpty()) process.setWorkingDirectory(workingDirectory);
+  QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+  environment.insert("LC_ALL", "C.UTF-8");
+  environment.insert("LANG", "C.UTF-8");
+  process.setProcessEnvironment(environment);
+  process.start(program, arguments);
+  if (!process.waitForStarted(5000)) {
+    *error = QString("Could not start %1: %2").arg(program, process.errorString());
+    return false;
+  }
+  while (!process.waitForFinished(100)) {
+    if (cancel.load()) {
+      process.kill();
+      process.waitForFinished(3000);
+      *error = "SD image preparation was cancelled.";
+      return false;
+    }
+  }
+  const QByteArray output = process.readAllStandardOutput();
+  const QByteArray errors = process.readAllStandardError();
+  if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
+    const QString detail = QString::fromLocal8Bit(errors + output).trimmed();
+    *error = detail.isEmpty()
+                 ? QString("%1 failed with exit code %2").arg(program).arg(process.exitCode())
+                 : detail;
+    return false;
+  }
+  return true;
+}
+
+bool readAt(QFile &file, quint64 offset, char *data, qint64 length) {
+  if (!file.seek(static_cast<qint64>(offset))) return false;
+  return file.read(data, length) == length;
+}
+
+bool verifyFat32Image(const QString &imagePath, QString *error) {
+  QFile image(imagePath);
+  if (!image.open(QIODevice::ReadOnly) ||
+      static_cast<quint64>(image.size()) != kCardBytes) {
+    *error = "Generated SD image has the wrong size or cannot be read.";
+    return false;
+  }
+  QByteArray mbr(512, Qt::Uninitialized);
+  QByteArray boot(512, Qt::Uninitialized);
+  if (!readAt(image, 0, mbr.data(), mbr.size()) ||
+      !readAt(image, kPartitionStart * kSectorBytes, boot.data(), boot.size())) {
+    *error = "Could not read the generated SD partition and boot sectors.";
+    return false;
+  }
+  const auto u16 = [](const QByteArray &b, int pos) {
+    return qFromLittleEndian<quint16>(reinterpret_cast<const uchar *>(b.constData() + pos));
+  };
+  const auto u32 = [](const QByteArray &b, int pos) {
+    return qFromLittleEndian<quint32>(reinterpret_cast<const uchar *>(b.constData() + pos));
+  };
+  if (static_cast<uchar>(mbr[510]) != 0x55 || static_cast<uchar>(mbr[511]) != 0xaa ||
+      static_cast<uchar>(mbr[450]) != 0x0c || u32(mbr, 454) != kPartitionStart ||
+      u32(mbr, 458) != kPartitionSectors) {
+    *error = "Generated SD image does not contain the expected FAT32 MBR partition.";
+    return false;
+  }
+  const quint16 bytesPerSector = u16(boot, 11);
+  const quint8 sectorsPerCluster = static_cast<quint8>(boot[13]);
+  const quint16 reserved = u16(boot, 14);
+  const quint8 fatCount = static_cast<quint8>(boot[16]);
+  const quint32 totalSectors = u16(boot, 19) ? u16(boot, 19) : u32(boot, 32);
+  const quint32 fatSectors = u32(boot, 36);
+  if (static_cast<uchar>(boot[510]) != 0x55 || static_cast<uchar>(boot[511]) != 0xaa ||
+      bytesPerSector != 512 || sectorsPerCluster != 64 || reserved == 0 ||
+      fatCount != 2 || u16(boot, 17) != 0 || u16(boot, 22) != 0 ||
+      totalSectors != kPartitionSectors || fatSectors == 0 ||
+      QString::fromLatin1(boot.constData() + 82, 8).trimmed() != "FAT32") {
+    *error = "Generated image is not a compatible FAT32 volume or its BPB is invalid.";
+    return false;
+  }
+  const quint32 dataSectors = totalSectors - reserved - fatCount * fatSectors;
+  const quint32 clusters = dataSectors / sectorsPerCluster;
+  if (clusters < 65525 || clusters > 0x0ffffff5U) {
+    *error = "Generated FAT32 cluster count is outside the FAT32 range.";
+    return false;
+  }
+  return true;
+}
+
+bool sha256File(const QString &path, QByteArray *digest, QString *error) {
+  quint64 ignoredSize = 0;
+  return hashFile(path, digest, &ignoredSize, error);
+}
+
+bool verifyCopiedFiles(const SourceManifest &manifest, const QString &imagePath,
+                       const QString &toolsDirectory, const QString &scratchRoot,
+                       const std::atomic<bool> &cancel,
+                       const std::function<void(const QString &, int)> &progress,
+                       QString *error) {
+  const QString mcopy = executablePath(toolsDirectory, "mcopy");
+  const QString device = imagePath + "@@" + QString::number(kPartitionStart * kSectorBytes);
+  QDir scratch(scratchRoot);
+  quint64 verified = 0;
+  quint64 fileCount = 0;
+  for (const auto &entry : manifest.entries) if (!entry.directory) ++fileCount;
+  for (const auto &expected : manifest.entries) {
+    if (expected.directory) continue;
+    if (cancel.load()) {
+      *error = "SD image preparation was cancelled.";
+      return false;
+    }
+    // Use an ASCII host-side filename. The FAT path remains Unicode and is
+    // decoded by the bundled UTF-8 mtools manifest; this avoids relying on
+    // Windows ANSI filename conversion while extracting long names.
+    const QString extractedName = QString("verify_%1.bin").arg(verified, 8, 10, QLatin1Char('0'));
+    if (!runTool(mcopy, {"-i", device,
+                         QStringLiteral("::/") + expected.relativePath,
+                         extractedName},
+                 scratchRoot, cancel, error)) {
+      *error = QString("Could not read FAT file '%1' back: %2")
+                   .arg(expected.relativePath, *error);
+      return false;
+    }
+    const QString extracted = scratch.filePath(extractedName);
+    QByteArray digest;
+    quint64 size = 0;
+    if (!hashFile(extracted, &digest, &size, error)) return false;
+    QFile::remove(extracted);
+    if (size != expected.size || digest != expected.sha256) {
+      *error = QString("FAT readback does not match source file '%1'.")
+                   .arg(expected.relativePath);
+      return false;
+    }
+    ++verified;
+    if ((verified % 16) == 0 || verified == fileCount) {
+      const int percent = fileCount == 0
+                              ? 88
+                              : 55 + static_cast<int>((verified * 35) / fileCount);
+      progress(QString("Verifying file contents (%1/%2)").arg(verified).arg(fileCount),
+               percent);
+    }
+  }
+  const QString mdir = executablePath(toolsDirectory, "mdir");
+  return runTool(mdir, {"-i", device, "::/"}, scratchRoot, cancel, error);
+}
+
+} // namespace
+
+SdCardImagePreparer::SdCardImagePreparer(QString sourceDirectory,
+                                         QString cacheDirectory,
+                                         QString toolsDirectory,
+                                         QObject *parent)
+    : QThread(parent), m_sourceDirectory(std::move(sourceDirectory)),
+      m_cacheDirectory(std::move(cacheDirectory)),
+      m_toolsDirectory(std::move(toolsDirectory)) {}
+
+void SdCardImagePreparer::cancel() {
+  m_cancelRequested.store(true);
+}
+
+void SdCardImagePreparer::run() {
+  auto progress = [this](const QString &status, int percent) {
+    emit progressChanged(status, qBound(0, percent, 100));
+  };
+  QString error;
+  SourceManifest manifest;
+  progress("Scanning and hashing the selected folder", 2);
+  if (!hashSourceTree(m_sourceDirectory, &manifest, m_cancelRequested, &error,
+                      progress)) {
+    emit preparationFinished(false, {}, error);
+    return;
+  }
+
+  if (m_cancelRequested.load()) {
+    emit preparationFinished(false, {}, "SD image preparation was cancelled.");
+    return;
+  }
+
+  QDir cache(m_cacheDirectory);
+  if (!cache.mkpath(".")) {
+    emit preparationFinished(false, {}, "Could not create the SD image cache directory.");
+    return;
+  }
+  const QByteArray manifestHex = manifest.sha256.toHex();
+  const QString metadataPath = cache.filePath("manifest_" + QString::fromLatin1(manifestHex) + ".json");
+  QFile metadataFile(metadataPath);
+  if (metadataFile.open(QIODevice::ReadOnly)) {
+    const QJsonDocument doc = QJsonDocument::fromJson(metadataFile.readAll());
+    const QJsonObject obj = doc.object();
+    const QString cachedImage = obj.value("image_path").toString();
+    QString cacheError;
+    if (obj.value("source_sha256").toString().toLatin1() == manifestHex &&
+        QFileInfo(cachedImage).size() == static_cast<qint64>(kCardBytes) &&
+        verifyFat32Image(cachedImage, &cacheError)) {
+      const QString mdir = executablePath(m_toolsDirectory, "mdir");
+      const QString device = cachedImage + "@@" + QString::number(kPartitionStart * kSectorBytes);
+      if (runTool(mdir, {"-i", device, "::/"}, {}, m_cancelRequested, &cacheError)) {
+        progress("SD card ready (reusing verified image)", 100);
+        emit preparationFinished(true, cachedImage, {});
+        return;
+      }
+    }
+  }
+
+  QStorageInfo storage(m_cacheDirectory);
+  const quint64 requiredFree = manifest.fileBytes + manifest.estimatedAllocatedBytes +
+                               128ULL * 1024 * 1024 + kVerifyReserveBytes;
+  if (!storage.isValid() || !storage.isReady() || storage.bytesAvailable() < 0 ||
+      static_cast<quint64>(storage.bytesAvailable()) < requiredFree) {
+    emit preparationFinished(false, {},
+        QString("Not enough free disk space. Need approximately %1 MiB for file "
+                "data, FAT allocation, bounded readback, and safety margin.")
+            .arg((requiredFree + 1024 * 1024 - 1) / (1024 * 1024)));
+    return;
+  }
+
+  QTemporaryDir staging(cache.filePath(".sdcard-candidate-XXXXXX"));
+  staging.setAutoRemove(true);
+  if (!staging.isValid()) {
+    emit preparationFinished(false, {}, "Could not create a temporary SD image workspace.");
+    return;
+  }
+  const QString candidatePath = QDir(staging.path()).filePath("candidate.raw");
+  QFile candidate(candidatePath);
+  if (!candidate.open(QIODevice::ReadWrite)) {
+    emit preparationFinished(false, {},
+        QString("Could not create the SD image candidate at '%1': %2")
+            .arg(candidatePath, candidate.errorString()));
+    return;
+  }
+  if (!markSparse(candidate, &error)) {
+    candidate.close();
+    emit preparationFinished(false, {}, error);
+    return;
+  }
+  if (!candidate.resize(kCardBytes)) {
+    emit preparationFinished(false, {},
+        QString("Could not size the sparse 32 GiB SD image candidate at '%1': %2")
+            .arg(candidatePath, candidate.errorString()));
+    return;
+  }
+
+  QByteArray mbr(512, '\0');
+  mbr[446 + 1] = static_cast<char>(0xfe); // LBA-only protective CHS values
+  mbr[446 + 2] = static_cast<char>(0xff);
+  mbr[446 + 3] = static_cast<char>(0xff);
+  mbr[450] = static_cast<char>(0x0c); // FAT32 with LBA
+  mbr[446 + 5] = static_cast<char>(0xfe);
+  mbr[446 + 6] = static_cast<char>(0xff);
+  mbr[446 + 7] = static_cast<char>(0xff);
+  qToLittleEndian<quint32>(kPartitionStart, reinterpret_cast<uchar *>(mbr.data() + 454));
+  qToLittleEndian<quint32>(kPartitionSectors, reinterpret_cast<uchar *>(mbr.data() + 458));
+  mbr[510] = static_cast<char>(0x55);
+  mbr[511] = static_cast<char>(0xaa);
+  if (candidate.write(mbr) != mbr.size() || !candidate.flush()) {
+    emit preparationFinished(false, {}, "Could not write the SD partition table.");
+    return;
+  }
+  candidate.close();
+
+  const QString mformat = executablePath(m_toolsDirectory, "mformat");
+  const QString mcopy = executablePath(m_toolsDirectory, "mcopy");
+  const QString mmd = executablePath(m_toolsDirectory, "mmd");
+  const QString device = candidatePath + "@@" + QString::number(kPartitionStart * kSectorBytes);
+  progress("Formatting a sparse 32 GiB FAT32 card", 18);
+  if (!runTool(mformat,
+               {"-i", device, "-H", QString::number(kPartitionStart),
+                "-F", "-c", "64", "-v", "NATIVE_SD", "::"},
+               {}, m_cancelRequested, &error)) {
+    emit preparationFinished(false, {}, error);
+    return;
+  }
+  if (!verifyFat32Image(candidatePath, &error)) {
+    emit preparationFinished(false, {}, error);
+    return;
+  }
+
+  std::vector<const Entry *> directories;
+  std::map<QString, std::vector<const Entry *>> filesByParent;
+  for (const auto &entry : manifest.entries) {
+    if (entry.directory) directories.push_back(&entry);
+    else {
+      const QString parent = entry.relativePath.contains('/')
+                                 ? entry.relativePath.section('/', 0, -2)
+                                 : QString();
+      filesByParent[parent].push_back(&entry);
+    }
+  }
+  std::sort(directories.begin(), directories.end(), [](const Entry *a, const Entry *b) {
+    const int da = a->relativePath.count('/');
+    const int db = b->relativePath.count('/');
+    return da == db ? a->relativePath < b->relativePath : da < db;
+  });
+
+  progress("Creating folders", 22);
+  for (const Entry *directory : directories) {
+    if (m_cancelRequested.load()) {
+      emit preparationFinished(false, {}, "SD image preparation was cancelled.");
+      return;
+    }
+    if (!runTool(mmd, {"-i", device, "::/" + directory->relativePath},
+                 {}, m_cancelRequested, &error)) {
+      emit preparationFinished(false, {}, error);
+      return;
+    }
+  }
+
+  quint64 copied = 0;
+  quint64 fileCount = 0;
+  for (const auto &kv : filesByParent) fileCount += kv.second.size();
+  for (const auto &group : filesByParent) {
+    const auto &files = group.second;
+    const QString target = group.first.isEmpty() ? "::/" : "::/" + group.first;
+    for (int begin = 0; begin < static_cast<int>(files.size()); begin += kCopyBatchSize) {
+      if (m_cancelRequested.load()) {
+        emit preparationFinished(false, {}, "SD image preparation was cancelled.");
+        return;
+      }
+      QStringList arguments{"-i", device, "-m"};
+      const int end = qMin(begin + kCopyBatchSize, static_cast<int>(files.size()));
+      for (int i = begin; i < end; ++i) arguments << files[i]->absolutePath;
+      arguments << target;
+      if (!runTool(mcopy, arguments, {}, m_cancelRequested, &error)) {
+        emit preparationFinished(false, {}, error);
+        return;
+      }
+      copied += static_cast<quint64>(end - begin);
+      progress(QString("Copying files (%1/%2)").arg(copied).arg(fileCount),
+               fileCount == 0 ? 50 : 22 + static_cast<int>((copied * 28) / fileCount));
+    }
+  }
+
+  SourceManifest finalManifest;
+  progress("Checking the source folder did not change", 52);
+  if (!hashSourceTree(m_sourceDirectory, &finalManifest, m_cancelRequested,
+                      &error, progress) ||
+      finalManifest.sha256 != manifest.sha256) {
+    emit preparationFinished(false, {}, error.isEmpty()
+        ? "The source folder changed during image preparation; retry after it is stable."
+        : error);
+    return;
+  }
+
+  progress("Reading files back from the FAT image", 55);
+  QTemporaryDir verifyDir(QDir(staging.path()).filePath("verify-XXXXXX"));
+  verifyDir.setAutoRemove(true);
+  if (!verifyDir.isValid() ||
+      !verifyCopiedFiles(manifest, candidatePath, m_toolsDirectory,
+                         verifyDir.path(), m_cancelRequested, progress, &error)) {
+    emit preparationFinished(false, {}, error.isEmpty()
+        ? "Could not create the temporary file-readback workspace."
+        : error);
+    return;
+  }
+  if (!verifyFat32Image(candidatePath, &error)) {
+    emit preparationFinished(false, {}, error);
+    return;
+  }
+
+  progress("Finalizing the sparse SD image", 94);
+  const QString finalName = QString("sdcard32_%1.raw")
+                                .arg(QString::fromLatin1(manifestHex));
+  const QString finalPath = cache.filePath(finalName);
+  if (QFileInfo::exists(finalPath)) {
+    QString ignored;
+    if (QFileInfo(finalPath).size() != static_cast<qint64>(kCardBytes) ||
+        !verifyFat32Image(finalPath, &ignored)) {
+      emit preparationFinished(false, {}, "A conflicting image already occupies the verified cache name.");
+      return;
+    }
+  } else if (!QFile::rename(candidatePath, finalPath)) {
+    emit preparationFinished(false, {}, "Could not atomically activate the verified SD image.");
+    return;
+  }
+
+  QJsonObject metadata;
+  metadata.insert("source_sha256", QString::fromLatin1(manifestHex));
+  metadata.insert("image_format", "FAT32");
+  metadata.insert("virtual_capacity_bytes", static_cast<qint64>(kCardBytes));
+  metadata.insert("image_path", finalPath);
+  metadata.insert("file_count", static_cast<qint64>(fileCount));
+  metadata.insert("file_bytes", static_cast<qint64>(manifest.fileBytes));
+  QSaveFile metadataOut(metadataPath);
+  if (!metadataOut.open(QIODevice::WriteOnly) ||
+      metadataOut.write(QJsonDocument(metadata).toJson(QJsonDocument::Compact)) < 0 ||
+      !metadataOut.commit()) {
+    emit preparationFinished(false, {}, "The image is valid, but its reuse metadata could not be saved.");
+    return;
+  }
+
+  progress("SD card ready", 100);
+  emit preparationFinished(true, finalPath, {});
+}

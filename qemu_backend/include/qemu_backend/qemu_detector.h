@@ -10,6 +10,7 @@ public:
      * @return Absolute path to the binary, or empty if not found.
      */
     static std::string detectQemuPath();
+    static std::string detectNativeSdQemuPath();
 
     /**
      * @brief Probes the QEMU binary to verify whether Stage 1-3 device
