@@ -137,7 +137,11 @@ scratch/test_ramoops.ps1
 # ----------------------------------------------------------------------------
 # Debug/trace scripts folder (one-off GDB/QEMU session scripts)
 # ----------------------------------------------------------------------------
-scripts/
+scripts/*
+!scripts/pre_init.c
+!scripts/build_virtio_gpu_ramdisk.py
+!scripts/app_debloat_catalog.json
+!scripts/app_debloat_custom.example.json
 
 # ----------------------------------------------------------------------------
 # Loose root-level debug artifacts
@@ -262,7 +266,9 @@ audit/33_cmd18_final_integration_decision.md
 audit/36_android_boot_timeline.md
 audit/35_optimized_boot_failure.md
 audit/34_develop_branch_promotion.md
-audit/
+audit/*
+!audit/97_selective_debloat_validation.md
+!audit/99_chrome_interactive_validation.md
 audit/45_shared_folder_reliability.md
 
 # Keep the Phase 7.12A requested report trackable.
@@ -276,3 +282,12 @@ audit/44_zygote_and_input_bridge_stability.md
 audit/45_shared_folder_reliability.md
 audit/46_shared_folder_validation.md
 audit/47_bulk_transfer_stall_fix.md
+.agents/skills/phase-autopilot/scripts/autopilot_state.py
+.agents/skills/phase-autopilot/scripts/stop_guard.py
+.agents/skills/phase-autopilot/scripts/handoff.py
+.agents/skills/phase-autopilot/scripts/test_autopilot.py
+audit/97_selective_debloat_validation.md
+audit/99_chrome_interactive_validation.md
+tests/test_app_debloat_profiles.py
+scripts/app_debloat_custom.example.json
+scripts/app_debloat_catalog.json
