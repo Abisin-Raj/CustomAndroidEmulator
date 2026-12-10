@@ -6,6 +6,7 @@
 #include <QLockFile>
 #include <QElapsedTimer>
 #include <QByteArray>
+#include <QTimer>
 #include <atomic>
 #include <memory>
 #include <thread>
@@ -88,6 +89,7 @@ private slots:
     void onDrmFrameCaptured(int width, int height, const QByteArray& rgbaPixels);
 
 private:
+    enum class DisplayBackendState { Vnc, Drm };
     void startDrmWorker(quint16 gdbPort, bool useStaticAdrenoScatter, bool useStaticSwiftShaderScatter);
     void stopDrmWorker();
 
@@ -107,6 +109,9 @@ private:
     std::string m_activeGraphicsMode = "swiftshader";
     int m_activeCpuCores = 4;
     bool m_isRunning = false;
+    std::atomic<DisplayBackendState> m_displayBackend{DisplayBackendState::Vnc};
+    std::atomic<qint64> m_lastDrmFrameMs{0};
+    QTimer* m_displayFallbackTimer = nullptr;
 
     std::thread m_drmThread;
     std::atomic<bool> m_drmStop{false};

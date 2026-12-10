@@ -348,7 +348,8 @@ bool DrmScanoutTracker::DiscoverWithGdb(const std::string& gdb_host,
                                         uint16_t gdb_port,
                                         QmpSession& qmp,
                                         AndroidDrmPixelSource& source,
-                                        int wait_seconds) {
+                                        int wait_seconds,
+                                        const std::atomic<bool>* cancel) {
     if (!qmp.IsConnected()) {
         return false;
     }
@@ -388,10 +389,13 @@ bool DrmScanoutTracker::DiscoverWithGdb(const std::string& gdb_host,
     LOG_QEMU_INFO("DrmScanoutTracker: DRM discovery breakpoint installed; guest execution continues while waiting.");
 
     bool found = false;
-    const int per_hit_wait = std::max(5, std::min(wait_seconds, 30));
+    // Poll GDB in short intervals so VM shutdown can cancel even an explicit
+    // long diagnostic discovery without leaving a worker blocked for minutes.
+    constexpr int per_hit_wait = 1;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(std::max(1, wait_seconds));
 
-    while (std::chrono::steady_clock::now() < deadline) {
+    while ((!cancel || !cancel->load()) &&
+           std::chrono::steady_clock::now() < deadline) {
         hit_crtc_ptr = 0;
         auto stop = gdb.ContinueUntilStop(per_hit_wait);
         if (!stop.pc.has_value()) {
@@ -435,10 +439,13 @@ bool DrmScanoutTracker::DiscoverWithGdb(const std::string& gdb_host,
         gdb.StepPastBreakpoint(kCommitHookVa, true);
     }
 
-    if (!found) {
+    if (!found && (!cancel || !cancel->load())) {
         gdb.Interrupt();
         LOG_QEMU_WARN("DrmScanoutTracker: DRM discovery deadline expired after {} seconds.",
                       wait_seconds);
+    } else if (!found) {
+        gdb.Interrupt();
+        LOG_QEMU_INFO("DrmScanoutTracker: DRM discovery cancelled during shutdown.");
     } else {
         LOG_QEMU_INFO("DrmScanoutTracker: DRM scanout discovery completed.");
     }

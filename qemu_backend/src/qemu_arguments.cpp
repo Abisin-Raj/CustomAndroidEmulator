@@ -1,4 +1,6 @@
 #include "qemu_backend/qemu_arguments.h"
+#include <QCoreApplication>
+#include <QDir>
 #include <QString>
 #include <algorithm>
 #include <cctype>
@@ -144,8 +146,12 @@ QStringList QemuArguments::build(const QemuConfigParameters& params) {
     if (params.diskImagePath.find("fast") != std::string::npos ||
         params.ramdiskPath.find("fast") != std::string::npos ||
         params.ramdiskPath.find("virtio_gpu") != std::string::npos) {
+        QDir appDir(QCoreApplication::applicationDirPath());
+        appDir.mkpath("logs");
+        const QString guestLogPath = QDir::fromNativeSeparators(
+            appDir.filePath("logs/guest_logcat.log"));
         args << "-device" << "virtio-serial-pci"
-             << "-chardev" << "file,id=log0,path=logs/guest_logcat.log"
+             << "-chardev" << QString("file,id=log0,path=%1").arg(guestLogPath)
              << "-device" << "virtconsole,chardev=log0";
     }
 

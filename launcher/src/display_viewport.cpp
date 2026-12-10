@@ -46,6 +46,7 @@ void DisplayViewport::updateFramebuffer(int width, int height, int stride, const
     if (!pixels || width <= 0 || height <= 0) return;
 
     QMutexLocker locker(&m_frameMutex);
+    const bool resolutionChanged = m_fbWidth != width || m_fbHeight != height;
     m_fbWidth = width;
     m_fbHeight = height;
     if (m_currentFrame.width() == width && m_currentFrame.height() == height &&
@@ -59,7 +60,7 @@ void DisplayViewport::updateFramebuffer(int width, int height, int stride, const
     }
     m_frameCount++;
 
-    if (m_frameCount % 60 == 0 || m_frameCount == 1) {
+    if (resolutionChanged || m_frameCount % 60 == 0 || m_frameCount == 1) {
         LOG_LAUNCHER_INFO("DisplayViewport: Frame #{} rendered [{}x{} RGBX_8888]", m_frameCount, width, height);
     }
 

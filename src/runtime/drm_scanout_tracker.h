@@ -3,6 +3,7 @@
 #include "android_drm_pixel_source.h"
 #include "qmp_session.h"
 #include <cstdint>
+#include <atomic>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -31,7 +32,8 @@ public:
                          uint16_t gdb_port,
                          QmpSession& qmp,
                          AndroidDrmPixelSource& source,
-                         int wait_seconds = 120);
+                         int wait_seconds = 120,
+                         const std::atomic<bool>* cancel = nullptr);
 
     bool PollAndConfigureActiveFb(QmpSession& qmp, AndroidDrmPixelSource& source);
     bool LoadPlaneStateJson(const std::string& json_path, AndroidDrmPixelSource& source);

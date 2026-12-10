@@ -269,6 +269,7 @@ audit/34_develop_branch_promotion.md
 audit/*
 !audit/97_selective_debloat_validation.md
 !audit/99_chrome_interactive_validation.md
+!audit/100_display_pipeline_recovery.md
 audit/45_shared_folder_reliability.md
 
 # Keep the Phase 7.12A requested report trackable.
@@ -291,3 +292,4 @@ audit/99_chrome_interactive_validation.md
 tests/test_app_debloat_profiles.py
 scripts/app_debloat_custom.example.json
 scripts/app_debloat_catalog.json
+audit/100_display_pipeline_recovery.md

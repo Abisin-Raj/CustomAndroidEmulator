@@ -59,18 +59,6 @@ void populateCoresCombo(QComboBox *combo) {
   combo->addItem("8 Cores (SM6150 Octa)", 8);
 }
 
-QString resolvedQemuWorkDir() {
-  const QString overridePath =
-      qEnvironmentVariable("CUSTOM_ANDROID_QEMU_WORK_DIR").trimmed();
-  if (!overridePath.isEmpty()) return QDir::cleanPath(overridePath);
-
-  const QStringList candidates = {"Z:/Projects/qemu_work", "C:/qemu_work"};
-  for (const QString &candidate : candidates) {
-    if (QDir(candidate).exists()) return QDir::cleanPath(candidate);
-  }
-  return QDir::cleanPath(candidates.first());
-}
-
 QString resolvedQemuImgPath() {
   const QString overridePath =
       qEnvironmentVariable("CUSTOM_ANDROID_QEMU_IMG").trimmed();
@@ -1490,9 +1478,14 @@ void MainWindow::refreshSnapshotsList() {
 
   m_snapshotEntries.clear();
   m_snapshotScanIndex = 0;
-  const QDir workDir(resolvedQemuWorkDir());
-  m_snapshotScanFiles =
-      workDir.entryList({"*.qcow2"}, QDir::Files, QDir::Name);
+  const QString configuredStorage =
+      AndroidStorageManager::configuredMainOverlayPath();
+  const QFileInfo storageInfo(configuredStorage);
+  LOG_LAUNCHER_INFO("Snapshot scan restricted to configured Android storage: '{}'",
+                    configuredStorage.toStdString());
+  m_snapshotScanFiles = storageInfo.isFile()
+                            ? QStringList{storageInfo.fileName()}
+                            : QStringList{};
   m_snapshotScanFileCount = m_snapshotScanFiles.size();
   processNextSnapshotFile();
 }
@@ -1508,7 +1501,7 @@ void MainWindow::processNextSnapshotFile() {
   }
 
   const QString fileName = m_snapshotScanFiles[m_snapshotScanIndex];
-  const QString fullPath = QDir(resolvedQemuWorkDir()).absoluteFilePath(fileName);
+  const QString fullPath = AndroidStorageManager::configuredMainOverlayPath();
   const QString qemuImg = resolvedQemuImgPath();
   if (qemuImg.isEmpty()) {
     LOG_LAUNCHER_WARN("Snapshot scan skipped for '{}': qemu-img was not found.",

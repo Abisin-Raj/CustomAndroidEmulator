@@ -71,6 +71,20 @@ VmManager::VmManager(QObject *parent)
       m_vncThread(new QThread(this)),
       m_vncReceiver(new qemu_backend::VncFrameReceiver(nullptr)),
       m_smcDispatcher(new firmware::SmcDispatcher()), m_isRunning(false) {
+  m_displayFallbackTimer = new QTimer(this);
+  m_displayFallbackTimer->setInterval(500);
+  connect(m_displayFallbackTimer, &QTimer::timeout, this, [this]() {
+    if (m_displayBackend.load() != DisplayBackendState::Drm) return;
+    const qint64 lastFrameMs = m_lastDrmFrameMs.load();
+    const qint64 nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (lastFrameMs > 0 && nowMs - lastFrameMs > 1500) {
+      m_displayBackend.store(DisplayBackendState::Vnc);
+      LOG_QEMU_WARN(
+          "VmManager: DRM frames stalled; presentation returned to the connected VNC source.");
+    }
+  });
+  m_displayFallbackTimer->start();
   m_vncReceiver->moveToThread(m_vncThread);
   connect(m_vncThread, &QThread::started, m_vncReceiver,
           &qemu_backend::VncFrameReceiver::initInThread);
@@ -93,7 +107,11 @@ VmManager::VmManager(QObject *parent)
   // Forward live 32-bit RGBA display frames from QEMU scanout to
   // DisplayViewport (implicitly-shared QByteArray from worker QThread)
   connect(m_vncReceiver, &qemu_backend::VncFrameReceiver::frameBufferReady,
-          this, &VmManager::frameBufferReady, Qt::QueuedConnection);
+          this, [this](int width, int height, int stride,
+                       const QByteArray &pixels) {
+            if (m_displayBackend.load() == DisplayBackendState::Vnc)
+              emit frameBufferReady(width, height, stride, pixels);
+          }, Qt::QueuedConnection);
 }
 
 VmManager::~VmManager() {
@@ -482,6 +500,7 @@ bool VmManager::startVm(const std::string &romName,
   const bool isDrmMode = (!isVirtioGpu && (m_activeGraphicsMode == "angle_d3d11" ||
                           m_activeGraphicsMode == "swiftshader" ||
                           m_activeGraphicsMode == "adreno"));
+  m_displayBackend.store(DisplayBackendState::Vnc);
   const bool isSwiftShaderLike = (m_activeGraphicsMode == "angle_d3d11" ||
                                   m_activeGraphicsMode == "swiftshader");
   const bool useFastSwiftShaderScatter =
@@ -579,6 +598,8 @@ bool VmManager::startVm(const std::string &romName,
     }
 
     m_timer.start();
+    LOG_QEMU_INFO("VmManager: Launching QEMU with display backend='{}', VNC={}, QMP={}",
+                  params.displayDevice, params.enableVnc, params.enableQmp);
     if (!m_launcher->start(qemuPath, args)) {
       if (m_angleServer) {
         m_angleServer->Stop();
@@ -589,6 +610,8 @@ bool VmManager::startVm(const std::string &romName,
       BootAssetLoader::cleanTempAssets(tempDir);
       return false;
     }
+    LOG_QEMU_INFO("VmManager: QEMU process started {} ms after launch sequence began.",
+                  m_timer.elapsed());
     m_storageLock = std::move(selectedStorageLock);
 
     // 7. Connect VNC frame receiver to QEMU display scanout (127.0.0.1:5900)
@@ -599,10 +622,11 @@ bool VmManager::startVm(const std::string &romName,
                                 Q_ARG(quint16, 5900));
     }
 
-    // 7b. For DRM modes (ANGLE D3D11 / SwiftShader / Adreno), stream live DRM scanout frames
-    // via QMP
+    // 7b. VirtIO-GPU uses VNC directly. Legacy DRM modes also run a capture
+    // worker, but VNC reception remains independent and stays connected.
     if (isDrmMode) {
-      startDrmWorker(interceptEnabled ? 1238 : 1294, useStaticAdrenoScatter, useStaticSwiftShaderScatter);
+      startDrmWorker(interceptEnabled ? 1238 : 1294,
+                     useStaticAdrenoScatter, useStaticSwiftShaderScatter);
     }
 
     // 8. Start SMC interceptor thread (connects to QEMU's GDB stub if required)
@@ -1390,8 +1414,17 @@ bool VmManager::startVm(const std::string &romName,
         LOG_QEMU_INFO(
             "VmManager: Discovering active DRM scanout plane via GDB :{}...",
             gdbPort);
-        const bool discovered =
-            tracker->DiscoverWithGdb("127.0.0.1", gdbPort, *qmp, drmSrc, 900);
+        const int discoveryTimeoutSeconds =
+            qEnvironmentVariableIntValue("CUSTOM_ANDROID_DRM_DEBUG_LONG_TIMEOUT") == 1
+                ? 900
+                : 5;
+        LOG_QEMU_INFO(
+            "VmManager: DRM discovery timeout is {} seconds{}.",
+            discoveryTimeoutSeconds,
+            discoveryTimeoutSeconds == 900 ? " (explicit debug mode)" : "");
+        const bool discovered = tracker->DiscoverWithGdb(
+            "127.0.0.1", gdbPort, *qmp, drmSrc, discoveryTimeoutSeconds,
+            &m_drmStop);
         if (discovered) {
           LOG_QEMU_INFO(
               "VmManager: Active DRM scanout plane discovered successfully.");
@@ -1418,11 +1451,12 @@ bool VmManager::startVm(const std::string &romName,
       }
 
       std::string lastNonZeroSha;
-      bool vncHandedOff = false;
       emulator::runtime::PixelFrame frame;
       while (!m_drmStop.load()) {
         if (drmSrc.AcquireFrame(frame, std::chrono::milliseconds(50)) &&
             frame.is_valid && !frame.data.empty()) {
+          m_lastDrmFrameMs.store(std::chrono::duration_cast<std::chrono::milliseconds>(
+              std::chrono::steady_clock::now().time_since_epoch()).count());
           bool hasNonZero = false;
           const size_t step = std::max<size_t>(1, frame.data.size() / 4096);
           for (size_t i = 0; i < frame.data.size(); i += step) {
@@ -1433,17 +1467,9 @@ bool VmManager::startVm(const std::string &romName,
           }
           if (hasNonZero && frame.sha256 != lastNonZeroSha) {
             lastNonZeroSha = frame.sha256;
-            if (!vncHandedOff) {
-              vncHandedOff = true;
-              QMetaObject::invokeMethod(
-                  this,
-                  [this]() {
-                    if (m_vncReceiver) {
-                      m_vncReceiver->disconnectFromServer();
-                    }
-                  },
-                  Qt::QueuedConnection);
-            }
+            // Switch presentation to DRM only after a valid frame. VNC keeps
+            // receiving in the background as a recovery source.
+            m_displayBackend.store(DisplayBackendState::Drm);
             QByteArray payload(
                 reinterpret_cast<const char *>(frame.data.data()),
                 static_cast<int>(frame.data.size()));

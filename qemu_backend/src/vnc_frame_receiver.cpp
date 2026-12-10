@@ -45,6 +45,7 @@ void VncFrameReceiver::connectToServer(const QString& host, quint16 port) {
     if (!m_socket) initInThread();
     m_host = host;
     m_port = port;
+    m_reconnectEnabled = true;
 
     if (m_socket->state() == QAbstractSocket::ConnectedState || m_socket->state() == QAbstractSocket::ConnectingState) {
         return;
@@ -57,6 +58,7 @@ void VncFrameReceiver::connectToServer(const QString& host, quint16 port) {
 }
 
 void VncFrameReceiver::disconnectFromServer() {
+    m_reconnectEnabled = false;
     m_retryTimer->stop();
     m_pollTimer->stop();
     if (m_socket->isOpen()) {
@@ -73,13 +75,17 @@ bool VncFrameReceiver::isConnected() const {
 void VncFrameReceiver::onSocketConnected() {
     m_retryTimer->stop();
     m_state = VncState::WaitingProtocolVersion;
+    m_connectionClock.start();
     LOG_QEMU_INFO("VncFrameReceiver: Connected to QEMU display server at {}:{}", m_host.toStdString(), m_port);
 }
 
 void VncFrameReceiver::onSocketDisconnected() {
     LOG_QEMU_WARN("VncFrameReceiver: Disconnected from QEMU display server.");
     m_state = VncState::Disconnected;
+    m_updatePending = false;
+    m_pendingRects = 0;
     emit connectionStateChanged(false);
+    if (m_reconnectEnabled && m_retryTimer) m_retryTimer->start();
 }
 
 void VncFrameReceiver::onSocketError(QAbstractSocket::SocketError error) {
@@ -210,8 +216,12 @@ void VncFrameReceiver::processServerInit() {
     m_fbHeight = fbH > 0 ? fbH : 1920;
     m_stride = m_fbWidth * 4;
     m_framebuffer.resize(m_stride * m_fbHeight, 0);
+    m_updatePending = false;
+    m_pendingRects = 0;
 
     LOG_QEMU_INFO("VncFrameReceiver: Server initialized '{}' [{}x{}]", serverName, m_fbWidth, m_fbHeight);
+    LOG_QEMU_INFO("VncFrameReceiver: ServerInit received {} ms after TCP connection.",
+                  m_connectionClock.elapsed());
 
     // Send SetPixelFormat (32-bit RGBA)
     sendPixelFormat();
@@ -312,10 +322,6 @@ void VncFrameReceiver::processServerMessages() {
                 LOG_QEMU_INFO("VncFrameReceiver: Display resolution switched to {}x{}", m_fbWidth, m_fbHeight);
                 offset += 12;
                 m_pendingRects--;
-                emit frameReady(m_fbWidth, m_fbHeight, m_stride, m_framebuffer.data());
-                emit frameBufferReady(m_fbWidth, m_fbHeight, m_stride,
-                                      QByteArray(reinterpret_cast<const char*>(m_framebuffer.data()),
-                                                 static_cast<qsizetype>(m_framebuffer.size())));
                 if (m_pendingRects == 0) {
                     m_updatePending = false;
                     requestFramebufferUpdate(true);
@@ -338,6 +344,12 @@ void VncFrameReceiver::processServerMessages() {
                 offset += 12 + pixelDataSize;
                 m_pendingRects--;
                 if (m_pendingRects == 0) {
+                    ++m_frameCount;
+                    if (m_frameCount == 1 || m_frameCount % 60 == 0) {
+                        LOG_QEMU_INFO("VncFrameReceiver: Frame #{} received at {}x{} ({} ms after TCP connection).",
+                                      m_frameCount, m_fbWidth, m_fbHeight,
+                                      m_connectionClock.elapsed());
+                    }
                     emit frameReady(m_fbWidth, m_fbHeight, m_stride, m_framebuffer.data());
                     emit frameBufferReady(m_fbWidth, m_fbHeight, m_stride,
                                           QByteArray(reinterpret_cast<const char*>(m_framebuffer.data()),

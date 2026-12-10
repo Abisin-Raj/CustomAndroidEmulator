@@ -4,6 +4,7 @@
 #include <QTcpSocket>
 #include <QByteArray>
 #include <QTimer>
+#include <QElapsedTimer>
 #include <vector>
 #include <cstdint>
 
@@ -92,6 +93,9 @@ private:
     QTimer* m_pollTimer = nullptr;
     QString m_host = "127.0.0.1";
     quint16 m_port = 5900;
+    bool m_reconnectEnabled = false;
+    QElapsedTimer m_connectionClock;
+    quint64 m_frameCount = 0;
 };
 
 } // namespace qemu_backend
