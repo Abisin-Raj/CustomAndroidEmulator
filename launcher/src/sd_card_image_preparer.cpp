@@ -507,6 +507,9 @@ void SdCardImagePreparer::run() {
       }
     }
   }
+  // Release the Windows read handle before QSaveFile atomically replaces this
+  // manifest later in the run. Keeping it open can make the final rename fail.
+  metadataFile.close();
 
   QStorageInfo storage(m_cacheDirectory);
   const quint64 requiredFree = manifest.fileBytes + manifest.estimatedAllocatedBytes +
