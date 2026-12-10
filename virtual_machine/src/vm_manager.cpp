@@ -127,10 +127,22 @@ bool VmManager::startVm(const std::string &romName,
                 options.enableMttcg);
 
   // 1. Locate QEMU system binary
-  std::string qemuPath = QemuDetector::detectQemuPath();
+  VmLaunchOptions launchOptions = options;
+  launchOptions.nativeSdSharingEnabled = m_nativeSdSharingEnabled;
+  launchOptions.nativeSdImagePath = m_nativeSdImagePath.toStdString();
+  std::string qemuPath = launchOptions.nativeSdSharingEnabled
+                             ? QemuDetector::detectNativeSdQemuPath()
+                             : QemuDetector::detectQemuPath();
   if (qemuPath.empty()) {
     LOG_QEMU_ERROR("VmManager: Launch failed. QEMU system binary "
                    "(qemu-system-aarch64) is not installed or configured.");
+    return false;
+  }
+  if (launchOptions.nativeSdSharingEnabled &&
+      (launchOptions.nativeSdImagePath.empty() ||
+       !QFileInfo(m_nativeSdImagePath).isFile())) {
+    LOG_QEMU_ERROR("VmManager: Native SD sharing is enabled but the verified "
+                   "FAT16 image is missing.");
     return false;
   }
 
@@ -209,7 +221,7 @@ bool VmManager::startVm(const std::string &romName,
   VmProfile profile = VmProfile::loadByName(profileName);
   QemuConfigParameters params = VmConfigurationBuilder::build(
       romDir, profile, tempKernelPath.string(),
-      hasRamdisk ? tempRamdiskPath.string() : "", options);
+      hasRamdisk ? tempRamdiskPath.string() : "", launchOptions);
   if (params.logging.mode == "diagnostic") {
     params.logging.supportsDeviceLogLevels =
         QemuDetector::supportsDeviceLogging(qemuPath);
@@ -661,6 +673,8 @@ bool VmManager::startVm(const std::string &romName,
   }
 
   void VmManager::triggerSharedFolderSync() {
+    if (!m_allowLegacyTcpFolderSync || m_nativeSdSharingEnabled)
+      return;
     if (!m_isRunning || m_sharedFolderPath.isEmpty())
       return;
     if (!QFileInfo::exists(m_sharedFolderPath))

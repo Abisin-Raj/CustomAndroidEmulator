@@ -52,6 +52,8 @@ struct QemuConfigParameters {
     int glesRemotingPort = 7780;
     std::string baseDiskPath;
     std::string diskImagePath;
+    // Optional removable card attached to the second Qualcomm SDHCI host.
+    std::string removableSdImagePath;
     std::string loadVmSnapshot;
     QemuLoggingConfig logging;
 };

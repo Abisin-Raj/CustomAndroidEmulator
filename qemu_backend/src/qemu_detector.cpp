@@ -2,6 +2,8 @@
 #include "core/config_manager.h"
 #include "core/logger.h"
 #include <QStandardPaths>
+#include <QCoreApplication>
+#include <QDir>
 #include <QFileInfo>
 #include <QProcess>
 #include <filesystem>
@@ -54,6 +56,20 @@ std::string QemuDetector::detectQemuPath() {
     }
 
     LOG_QEMU_WARN("QemuDetector: Could not detect qemu-system-aarch64.exe on system.");
+    return "";
+}
+
+std::string QemuDetector::detectNativeSdQemuPath() {
+    const QString candidate = QDir::cleanPath(
+        QCoreApplication::applicationDirPath() +
+        "/../../../CustomAndroidQEMU/build/qemu-system-aarch64-phase712q-final.exe");
+    if (QFileInfo::exists(candidate)) {
+        LOG_QEMU_INFO("QemuDetector: Selecting verified native-SD QEMU candidate: {}",
+                      candidate.toStdString());
+        return candidate.toStdString();
+    }
+    LOG_QEMU_ERROR("QemuDetector: Verified native-SD QEMU candidate is missing at '{}'",
+                   candidate.toStdString());
     return "";
 }
 

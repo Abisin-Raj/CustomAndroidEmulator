@@ -11,6 +11,7 @@
 #include <QTabWidget>
 #include <QComboBox>
 #include <QCheckBox>
+#include <QProgressBar>
 #include <QCloseEvent>
 #include <memory>
 #include "rom_manager/rom_manager.h"
@@ -21,7 +22,7 @@ class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
     explicit MainWindow(QWidget* parent = nullptr);
-    ~MainWindow() override = default;
+    ~MainWindow() override;
     
     void autoLaunchRom(const QString& romName);
 
@@ -43,6 +44,7 @@ private slots:
     void onBrowseQemuClicked();
     void onBrowseSharedFolderClicked();
     void onOpenSharedFolderClicked();
+    void onCancelSdPreparationClicked();
 
     // Switchable Graphics & Multi-Core Hardware Controls
     void onGraphicsModeChanged(int index);
@@ -80,6 +82,10 @@ private:
     void syncHardwareControlsFromConfig();
     void updateLaunchSummary();
     void setHardwareControlsEnabled(bool enabled);
+    void requestRomLaunch(const QString& romName, const QString& romDir,
+                          bool showErrors = true);
+    void launchRomNow(const QString& romName, const QString& romDir,
+                      bool showErrors);
 
     std::unique_ptr<RomManager> m_romManager;
     VmManager* m_vmManager = nullptr;
@@ -116,6 +122,13 @@ private:
     QLineEdit* m_sharedFolderLineEdit = nullptr;
     QPushButton* m_browseSharedBtn = nullptr;
     QPushButton* m_openSharedBtn = nullptr;
+    QCheckBox* m_nativeSdSharingCheckBox = nullptr;
+    QLabel* m_nativeSdStatusLabel = nullptr;
+    QProgressBar* m_nativeSdProgressBar = nullptr;
+    QPushButton* m_cancelSdPreparationBtn = nullptr;
+    class SdCardImagePreparer* m_sdImagePreparer = nullptr;
+    QString m_pendingRomName;
+    QString m_pendingRomDir;
     QComboBox* m_settingsGraphicsCombo = nullptr;
     QComboBox* m_settingsCoresCombo = nullptr;
     QComboBox* m_settingsSnapshotCombo = nullptr;

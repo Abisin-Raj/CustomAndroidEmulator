@@ -237,10 +237,6 @@ audit/13_build_dependency_audit.md
 audit/12_performance_bottleneck_audit.md
 audit/10_display_gpu_architecture.md
 audit/MASTER_AUDIT.md
-.gitignore
-.gitignore
-.gitignore
-.gitignore
 audit/16_complete_system_architecture.md
 audit/15_project_development_history.md
 audit/08_android_boot_pipeline.md
@@ -267,10 +263,9 @@ audit/36_android_boot_timeline.md
 audit/35_optimized_boot_failure.md
 audit/34_develop_branch_promotion.md
 audit/
-!audit/45_shared_folder_reliability.md
+audit/45_shared_folder_reliability.md
 
 # Keep the Phase 7.12A requested report trackable.
-!audit/
 !audit/45_shared_folder_reliability.md
 audit/37_android_boot_bottleneck_isolation.md
 audit/40_mount_and_bridge_integration.md

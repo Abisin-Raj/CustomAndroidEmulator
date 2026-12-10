@@ -1,6 +1,9 @@
 #include "virtual_machine/vm_configuration_builder.h"
 #include "core/config_manager.h"
 #include "core/logger.h"
+#include <QCoreApplication>
+#include <QDir>
+#include <QProcessEnvironment>
 #include <nlohmann/json.hpp>
 #include <cstdio>
 #include <fstream>
@@ -43,6 +46,22 @@ VmLaunchOptions VmLaunchOptions::fromSettings() {
     opts.snapshotName = core::ConfigManager::getSelectedSnapshotName();
     opts.coldBoot = (opts.snapshotOverlayPath == "__cold_boot__");
     opts.persistentMode = true;
+    const auto disposableEnv = QProcessEnvironment::systemEnvironment();
+    const auto disposableSession = disposableEnv.value(
+        "CUSTOM_ANDROID_EMULATOR_DISPOSABLE_SESSION");
+    if (disposableSession == "1" || disposableSession == "2") {
+        opts.persistentMode = false;
+        const auto disposableBacking = disposableEnv.value(
+            "CUSTOM_ANDROID_EMULATOR_DISPOSABLE_BACKING");
+        if (disposableSession == "2" && !disposableBacking.isEmpty()) {
+            opts.coldBoot = false;
+            opts.snapshotOverlayPath = disposableBacking.toStdString();
+        } else {
+            opts.coldBoot = true;
+            opts.snapshotOverlayPath = "__cold_boot__";
+        }
+        opts.snapshotName.clear();
+    }
     opts.logging = core::ConfigManager::getLoggingSettings();
     return opts;
 }
@@ -81,6 +100,10 @@ QemuConfigParameters VmConfigurationBuilder::build(
     params.qmpPort = 4444;
     params.graphicsMode = mode;
     params.biosPath = "C:/Users/ABISIN RAJ/Desktop/Projects/CustomAndroidQEMU/pc-bios";
+
+    if (options.nativeSdSharingEnabled) {
+        params.removableSdImagePath = options.nativeSdImagePath;
+    }
 
     const bool useVirtioGpu =
         (mode == "angle_d3d11" &&
@@ -170,13 +193,27 @@ QemuConfigParameters VmConfigurationBuilder::build(
         params.dtbPath = firstExistingPath(dtbCandidates);
     }
 
+    // Native SD requires the corrected slot-2 alias. Apply it after the
+    // graphics-mode DTB choice so the latter cannot replace this DTB.
+    if (options.nativeSdSharingEnabled) {
+        params.dtbPath = QDir::cleanPath(
+            QCoreApplication::applicationDirPath() +
+            "/native_sd/virt_native_sd_slot2.dtb").toStdString();
+    }
+
     // Storage & Snapshot selection (master images remain read-only; VmManager creates ephemeral overlays)
     if (std::filesystem::exists("C:/qemu_work/emmc.img")) {
         params.baseDiskPath = "C:/qemu_work/emmc.img";
     }
 
     if (!options.coldBoot) {
-        if (useVirtioGpu) {
+        if (!options.snapshotOverlayPath.empty() &&
+            options.snapshotOverlayPath != "auto" &&
+            options.snapshotOverlayPath != "__cold_boot__" &&
+            std::filesystem::exists(options.snapshotOverlayPath)) {
+            params.diskImagePath = options.snapshotOverlayPath;
+            params.loadVmSnapshot = options.snapshotName;
+        } else if (useVirtioGpu) {
             const std::string vgFastOverlay = "C:/qemu_work/persistantStorage.qcow2";
             if (std::filesystem::exists(vgFastOverlay)) {
                 params.diskImagePath = vgFastOverlay;
@@ -184,12 +221,6 @@ QemuConfigParameters VmConfigurationBuilder::build(
                     params.loadVmSnapshot = "cp_virtio_gpu_ready";
                 }
             }
-        } else if (!options.snapshotOverlayPath.empty() &&
-            options.snapshotOverlayPath != "auto" &&
-            options.snapshotOverlayPath != "__cold_boot__" &&
-            std::filesystem::exists(options.snapshotOverlayPath)) {
-            params.diskImagePath = options.snapshotOverlayPath;
-            params.loadVmSnapshot = options.snapshotName;
         } else if (isSwiftShaderLike) {
             const std::string angleFastOverlay = "C:/qemu_work/emmc_overlay_angle_d3d11_fast.qcow2";
             const std::string fastOverlay = "C:/qemu_work/emmc_overlay_swiftshader_fast.qcow2";
