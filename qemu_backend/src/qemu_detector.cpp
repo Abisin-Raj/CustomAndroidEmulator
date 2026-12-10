@@ -60,6 +60,13 @@ std::string QemuDetector::detectQemuPath() {
 }
 
 std::string QemuDetector::detectNativeSdQemuPath() {
+    const QString developmentOverride =
+        qEnvironmentVariable("CUSTOM_ANDROID_NATIVE_SD_QEMU").trimmed();
+    if (!developmentOverride.isEmpty() && QFileInfo::exists(developmentOverride)) {
+        LOG_QEMU_INFO("QemuDetector: Selecting process-scoped native-SD override: {}",
+                      developmentOverride.toStdString());
+        return developmentOverride.toStdString();
+    }
     const QString candidate = QDir::cleanPath(
         QCoreApplication::applicationDirPath() +
         "/../../../CustomAndroidQEMU/build/qemu-system-aarch64-phase712q-final.exe");
