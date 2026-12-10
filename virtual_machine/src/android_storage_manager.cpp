@@ -14,7 +14,7 @@ namespace {
 constexpr auto kSettingsOrg = "CustomAndroidEmulator";
 constexpr auto kSettingsApp = "Launcher";
 constexpr auto kMainOverlayKey = "androidMainStoragePath";
-constexpr auto kDefaultMainOverlay = "C:/qemu_work/persistantStorage.qcow2";
+constexpr auto kDefaultMainOverlay = "Z:/Projects/qemu_work/persistantStorage.qcow2";
 
 QString normalizedPath(const QString& path) {
     return QDir::cleanPath(QFileInfo(path).absoluteFilePath());

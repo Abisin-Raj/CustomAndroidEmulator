@@ -813,7 +813,7 @@ void runRealBootForDiagnostic(int durationSeconds) {
 
     VmManager vmManager;
     std::string romName = "PixelExperience_violet-13.0-20240127-0711-OFFICIAL";
-    std::filesystem::path romDir = "C:/Users/ABISIN RAJ/Desktop/Projects/CustomAndroidEmulator/build/launcher/roms/PixelExperience_violet-13.0-20240127-0711-OFFICIAL";
+    std::filesystem::path romDir = "Z:/Projects/CustomAndroidEmulator/build/launcher/roms/PixelExperience_violet-13.0-20240127-0711-OFFICIAL";
     
     std::cout << "Starting VM for ROM: " << romName << " at " << romDir.string() << std::endl;
     bool started = vmManager.startVm(romName, romDir);
@@ -902,10 +902,10 @@ void testSwitchableGraphicsAndCores() {
         TEST_ASSERT(q.smp == "4" && q.enableMttcg == true, "Builder applies 4-core MTTCG for swiftshader");
         TEST_ASSERT(q.enableQmp == true && q.qmpPort == 4444, "Builder enables QMP on :4444 for swiftshader");
         TEST_ASSERT(q.cmdline.find("console=ttyAMA0,115200") != std::string::npos && q.cmdline.find("earlycon=pl011,0x09000000") != std::string::npos, "Builder uses clean pl011 console for swiftshader");
-        if (std::filesystem::exists("C:/qemu_work/boot_ramdisk_swiftshader.gz")) {
+        if (std::filesystem::exists("Z:/Projects/qemu_work/boot_ramdisk_swiftshader.gz")) {
             TEST_ASSERT(q.ramdiskPath.find("boot_ramdisk_swiftshader.gz") != std::string::npos, "Builder picks SwiftShader ramdisk");
         }
-        if (std::filesystem::exists("C:/qemu_work/virt_hw442_4core.dtb")) {
+        if (std::filesystem::exists("Z:/Projects/qemu_work/virt_hw442_4core.dtb")) {
             TEST_ASSERT(q.dtbPath.find("virt_hw442_4core.dtb") != std::string::npos, "Builder picks 4-core DRM DTB");
         }
     }

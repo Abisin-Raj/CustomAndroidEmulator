@@ -56,7 +56,7 @@ void testDiagnosticModeAndSerialMapping() {
     p.logging.gicLogLevel = 0; // Omitted when 0
     p.logging.ufsLogLevel = 1;
     p.logging.enablePl011Capture = true;
-    p.logging.pl011CapturePath = "C:/qemu_work/kernel_dmesg.log";
+    p.logging.pl011CapturePath = "Z:/Projects/qemu_work/kernel_dmesg.log";
 
     const QStringList args = QemuArguments::build(p);
     assert(args.contains("qcom-sdhci-msm.log-level=1"));
@@ -69,7 +69,7 @@ void testDiagnosticModeAndSerialMapping() {
     const int firstSerial = args.indexOf("-serial");
     const int secondSerial = args.indexOf("-serial", firstSerial + 1);
     assert(args[firstSerial + 1] == "stdio");
-    assert(args[secondSerial + 1] == "file:C:/qemu_work/kernel_dmesg.log");
+    assert(args[secondSerial + 1] == "file:Z:/Projects/qemu_work/kernel_dmesg.log");
 
     // QMP and VNC remain unchanged
     const int qmpIdx = args.indexOf("-qmp");
@@ -131,7 +131,7 @@ void testConfigManagerDefaultsAndPersistence() {
     assert(core::ConfigManager::normalizeLogLevel(5) == 2);
 
     const std::string qemuExe =
-        "C:\\Users\\ABISIN RAJ\\Desktop\\Projects\\CustomAndroidQEMU\\build\\qemu-system-aarch64.exe";
+        "Z:\\Projects\\CustomAndroidQEMU\\build\\qemu-system-aarch64.exe";
     if (std::filesystem::exists(qemuExe)) {
         assert(QemuDetector::supportsDeviceLogging(qemuExe) == true);
     }

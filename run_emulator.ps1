@@ -32,17 +32,19 @@ Write-Host ""
 # -----------------------------------------------------------------------------
 # Path Configuration
 # -----------------------------------------------------------------------------
-$QEMU_EXE   = "C:\Users\ABISIN RAJ\Desktop\Projects\CustomAndroidQEMU\build\qemu-system-aarch64.exe"
+$PROJECTS_ROOT = Split-Path -Parent $PSScriptRoot
+$WORK_DIR = Join-Path $PROJECTS_ROOT "qemu_work"
+$QEMU_EXE   = Join-Path $PROJECTS_ROOT "CustomAndroidQEMU\build\qemu-system-aarch64.exe"
 $QEMU_IMG   = "C:\msys64\mingw64\bin\qemu-img.exe"
-$PC_BIOS    = "C:\Users\ABISIN RAJ\Desktop\Projects\CustomAndroidQEMU\pc-bios"
-$KERNEL_IMG = "C:\qemu_work\kernel_kgsl_d8_8.img"
-$INITRD_IMG = "C:\qemu_work\boot_ramdisk_dri.gz"
-$DTB_IMG    = "C:\qemu_work\virt_hw442.dtb"
-$BASE_DISK  = "C:\qemu_work\emmc.img"
+$PC_BIOS    = Join-Path $PROJECTS_ROOT "CustomAndroidQEMU\pc-bios"
+$KERNEL_IMG = Join-Path $WORK_DIR "kernel_kgsl_d8_8.img"
+$INITRD_IMG = Join-Path $WORK_DIR "boot_ramdisk_dri.gz"
+$DTB_IMG    = Join-Path $WORK_DIR "virt_hw442.dtb"
+$BASE_DISK  = Join-Path $WORK_DIR "emmc.img"
 $EXPECTED_BASE_SHA    = "d76c56957056991eb057d2b40d17ec5ccbf7626d054112ba3e5b28f5469e919f"
 $EXPECTED_OVERLAY_SHA = "0f6998614670dd597943827dbed7773ff2b428fa0e2134104b40d0e865ff686b"
-$BASELINE_OV= "C:\qemu_work\emmc_overlay_d8_9_baseline.qcow2"
-$CONSOLE_LOG= "C:\qemu_work\sf_console.log"
+$BASELINE_OV= Join-Path $WORK_DIR "emmc_overlay_d8_9_baseline.qcow2"
+$CONSOLE_LOG= Join-Path $WORK_DIR "sf_console.log"
 
 # -----------------------------------------------------------------------------
 # Phase 1: Mode Normalization & Immediate Validation (Pure Logic, Zero IO)
@@ -307,7 +309,7 @@ if ($canonicalMode -eq 1) {
 
     # 5. Generate unique session overlay path
     $sessionId = (Get-Date).ToString("yyyyMMdd_HHmmss") + "_" + [System.Guid]::NewGuid().ToString("N").Substring(0, 6)
-    $sessionOverlay = "C:\qemu_work\emmc_overlay_fastboot_session_$sessionId.qcow2"
+    $sessionOverlay = Join-Path $WORK_DIR "emmc_overlay_fastboot_session_$sessionId.qcow2"
 
     # 6. Create isolated session copy (Master overlay remains strictly offline)
     Write-Host "[*] Creating unique session overlay: $sessionOverlay..." -ForegroundColor Cyan
@@ -333,6 +335,17 @@ if ($canonicalMode -eq 1) {
         Write-Host "[ERROR] Snapshot tag 'cp02_sf_stable' missing from copied session overlay!" -ForegroundColor Red
         Remove-Item $sessionOverlay -Force -ErrorAction SilentlyContinue
         exit 1
+    }
+
+    # Relocate only the verified session copy; preserve the master overlay hash.
+    $sessionInfo = Get-QemuImgInfoJson $sessionOverlay
+    if ($sessionInfo.ExitCode -eq 0 -and
+        ($sessionInfo.Stdout | ConvertFrom-Json).'backing-filename' -in @("C:\qemu_work\emmc.img", "C:/qemu_work/emmc.img")) {
+        & $QEMU_IMG rebase -u -f qcow2 -F raw -b $BASE_DISK $sessionOverlay
+        if ($LASTEXITCODE -ne 0) {
+            Remove-Item $sessionOverlay -Force -ErrorAction SilentlyContinue
+            throw "Failed to relocate the session overlay backing file."
+        }
     }
 
     # 9. Independent validation of normalized backing chain directly on copied session overlay
@@ -382,7 +395,7 @@ if ($canonicalMode -eq 1) {
 
     # 4. Generate unique disposable overlay path
     $sessionId = (Get-Date).ToString("yyyyMMdd_HHmmss") + "_" + [System.Guid]::NewGuid().ToString("N").Substring(0, 6)
-    $disposableOverlay = "C:\qemu_work\emmc_overlay_coldboot_disposable_$sessionId.qcow2"
+    $disposableOverlay = Join-Path $WORK_DIR "emmc_overlay_coldboot_disposable_$sessionId.qcow2"
 
     # 5. Create fresh disposable overlay backed by base disk
     Write-Host "[*] Creating unique disposable overlay: $disposableOverlay..." -ForegroundColor Cyan
@@ -439,7 +452,7 @@ if ($canonicalMode -eq 1) {
 
     # 4. Generate unique disposable overlay path
     $sessionId = (Get-Date).ToString("yyyyMMdd_HHmmss") + "_" + [System.Guid]::NewGuid().ToString("N").Substring(0, 6)
-    $disposableOverlay = "C:\qemu_work\emmc_overlay_coldboot_disposable_$sessionId.qcow2"
+    $disposableOverlay = Join-Path $WORK_DIR "emmc_overlay_coldboot_disposable_$sessionId.qcow2"
 
     # 5. Create fresh disposable overlay backed by base disk
     Write-Host "[*] Creating unique disposable overlay: $disposableOverlay..." -ForegroundColor Cyan

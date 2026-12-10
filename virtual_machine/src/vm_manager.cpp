@@ -378,6 +378,36 @@ bool VmManager::startVm(const std::string &romName,
         params.diskImagePath = sessionOv.string();
         LOG_QEMU_INFO("VmManager: Cloned ephemeral snapshot overlay: {}",
                       params.diskImagePath);
+        // The copied snapshot can still reference the base disk's former drive.
+        // Repair only this disposable copy, preserving the baseline artifact.
+        if (!qemuImg.empty() && !params.baseDiskPath.empty() &&
+            std::filesystem::exists(params.baseDiskPath)) {
+          QProcess info;
+          info.start(QString::fromStdString(qemuImg),
+                     {"info", "--output=json",
+                      QString::fromStdString(sessionOv.string())});
+          if (info.waitForFinished(10000) && info.exitCode() == 0) {
+            const auto metadata = nlohmann::json::parse(
+                info.readAllStandardOutput().toStdString(), nullptr, false);
+            if (metadata.is_object() &&
+                metadata.value("backing-filename-format", "") == "raw") {
+              const auto backing = metadata.value("backing-filename", "");
+              if (backing == "C:\\qemu_work\\emmc.img" ||
+                  backing == "C:/qemu_work/emmc.img") {
+                QProcess rebase;
+                rebase.start(QString::fromStdString(qemuImg),
+                             {"rebase", "-u", "-f", "qcow2", "-F", "raw", "-b",
+                              QString::fromStdString(params.baseDiskPath),
+                              QString::fromStdString(sessionOv.string())});
+                if (!rebase.waitForFinished(10000) || rebase.exitCode() != 0) {
+                  LOG_QEMU_ERROR("VmManager: Failed to relocate session backing file");
+                  BootAssetLoader::cleanTempAssets(tempDir);
+                  return false;
+                }
+              }
+            }
+          }
+        }
       } else {
         LOG_QEMU_ERROR("VmManager: Failed to clone snapshot overlay ({}): "
                        "aborting to protect baseline.",
@@ -453,12 +483,12 @@ bool VmManager::startVm(const std::string &romName,
       (isSwiftShaderLike && !launchOptions.coldBoot &&
        (launchOptions.snapshotOverlayPath.find("fast") != std::string::npos ||
         (launchOptions.snapshotOverlayPath == "auto" && m_activeCpuCores == 4 &&
-         (std::filesystem::exists("C:/qemu_work/emmc_overlay_angle_d3d11_fast.qcow2") ||
-          std::filesystem::exists("C:/qemu_work/emmc_overlay_swiftshader_fast.qcow2")))) &&
-       std::filesystem::exists("C:/qemu_work/swiftshader_fast_scatterlist.json"));
+         (std::filesystem::exists("Z:/Projects/qemu_work/emmc_overlay_angle_d3d11_fast.qcow2") ||
+          std::filesystem::exists("Z:/Projects/qemu_work/emmc_overlay_swiftshader_fast.qcow2")))) &&
+       std::filesystem::exists("Z:/Projects/qemu_work/swiftshader_fast_scatterlist.json"));
   const std::string swiftshaderPlaneJson = useFastSwiftShaderScatter
-      ? "C:/qemu_work/swiftshader_fast_scatterlist.json"
-      : ("C:/qemu_work/swiftshader_" + std::to_string(m_activeCpuCores) +
+      ? "Z:/Projects/qemu_work/swiftshader_fast_scatterlist.json"
+      : ("Z:/Projects/qemu_work/swiftshader_" + std::to_string(m_activeCpuCores) +
          "core_scatterlist.json");
   const bool useStaticAdrenoScatter =
       (m_activeGraphicsMode == "adreno" && m_activeCpuCores == 1 &&
@@ -1319,14 +1349,14 @@ bool VmManager::startVm(const std::string &romName,
           std::make_shared<emulator::runtime::DrmScanoutTracker>("scratch");
       const bool useFastScatter =
           ((m_activeGraphicsMode == "swiftshader" || m_activeGraphicsMode == "angle_d3d11") &&
-           std::filesystem::exists("C:/qemu_work/swiftshader_fast_scatterlist.json") &&
+           std::filesystem::exists("Z:/Projects/qemu_work/swiftshader_fast_scatterlist.json") &&
            m_activeCpuCores == 4 &&
            (core::ConfigManager::getSelectedSnapshotOverlay().find("fast") != std::string::npos ||
             (core::ConfigManager::getSelectedSnapshotOverlay() == "auto" &&
-             std::filesystem::exists("C:/qemu_work/emmc_overlay_swiftshader_fast.qcow2"))));
+             std::filesystem::exists("Z:/Projects/qemu_work/emmc_overlay_swiftshader_fast.qcow2"))));
       const std::string ssPlaneJson = useFastScatter
-          ? "C:/qemu_work/swiftshader_fast_scatterlist.json"
-          : ("C:/qemu_work/swiftshader_" + std::to_string(m_activeCpuCores) +
+          ? "Z:/Projects/qemu_work/swiftshader_fast_scatterlist.json"
+          : ("Z:/Projects/qemu_work/swiftshader_" + std::to_string(m_activeCpuCores) +
              "core_scatterlist.json");
       if (useStaticAdrenoScatter &&
           drmSrc.LoadScatterlistJson(

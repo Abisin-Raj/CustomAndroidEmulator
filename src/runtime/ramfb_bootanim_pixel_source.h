@@ -17,7 +17,7 @@ class RamfbBootAnimPixelSource : public IPixelSource {
 public:
     RamfbBootAnimPixelSource(uint32_t width = 1080, uint32_t height = 1920,
                              double target_fps = 60.0,
-                             const std::string& bootanim_dir = "C:/qemu_work/bootanim_frames");
+                             const std::string& bootanim_dir = "Z:/Projects/qemu_work/bootanim_frames");
     ~RamfbBootAnimPixelSource() override;
 
     bool Initialize() override;

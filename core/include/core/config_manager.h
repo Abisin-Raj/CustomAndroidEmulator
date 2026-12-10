@@ -12,7 +12,7 @@ struct LoggingSettings {
     int gicLogLevel = 0;
     int ufsLogLevel = 0;
     bool pl011CaptureEnabled = false;
-    std::string pl011CapturePath = "C:/qemu_work/kernel_dmesg.log";
+    std::string pl011CapturePath = "Z:/Projects/qemu_work/kernel_dmesg.log";
 };
 
 struct VmProfileData {

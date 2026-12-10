@@ -84,7 +84,7 @@ LoggingSettings ConfigManager::getLoggingSettings() {
         s.gicLogLevel = normalizeLogLevel(lj.value("gic_log_level", 0));
         s.ufsLogLevel = normalizeLogLevel(lj.value("ufs_log_level", 0));
         s.pl011CaptureEnabled = lj.value("pl011_capture_enabled", false);
-        s.pl011CapturePath = lj.value("pl011_capture_path", "C:/qemu_work/kernel_dmesg.log");
+        s.pl011CapturePath = lj.value("pl011_capture_path", "Z:/Projects/qemu_work/kernel_dmesg.log");
     } catch (...) {
         return LoggingSettings{};
     }
@@ -102,7 +102,7 @@ void ConfigManager::setLoggingSettings(const LoggingSettings& settings) {
         {"ufs_log_level", normalizeLogLevel(settings.ufsLogLevel)},
         {"pl011_capture_enabled", settings.pl011CaptureEnabled},
         {"pl011_capture_path", settings.pl011CapturePath.empty()
-                                   ? "C:/qemu_work/kernel_dmesg.log"
+                                   ? "Z:/Projects/qemu_work/kernel_dmesg.log"
                                    : settings.pl011CapturePath}
     };
     writeJson(filepath, j);
@@ -253,7 +253,7 @@ void ConfigManager::initializeDefaultConfigs() {
             {"gic_log_level", 0},
             {"ufs_log_level", 0},
             {"pl011_capture_enabled", false},
-            {"pl011_capture_path", "C:/qemu_work/kernel_dmesg.log"}
+            {"pl011_capture_path", "Z:/Projects/qemu_work/kernel_dmesg.log"}
         };
         settingsDirty = true;
     }

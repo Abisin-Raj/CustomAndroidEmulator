@@ -1372,7 +1372,7 @@ void MainWindow::setupSnapshotsPage() {
   layout->setContentsMargins(20, 20, 20, 20);
   layout->setSpacing(10);
 
-  auto *titleLabel = new QLabel("QEMU VM Snapshots (C:/qemu_work)", this);
+  auto *titleLabel = new QLabel("QEMU VM Snapshots (Z:/Projects/qemu_work)", this);
   QFont titleFont = titleLabel->font();
   titleFont.setPointSize(16);
   titleFont.setBold(true);
@@ -1432,7 +1432,7 @@ void MainWindow::refreshSnapshotsList() {
 
   m_snapshotEntries.clear();
   m_snapshotScanIndex = 0;
-  QDir workDir("C:/qemu_work");
+  QDir workDir("Z:/Projects/qemu_work");
   m_snapshotScanFiles =
       workDir.entryList({"*.qcow2"}, QDir::Files, QDir::Name);
   m_snapshotScanFileCount = m_snapshotScanFiles.size();
@@ -1451,7 +1451,7 @@ void MainWindow::processNextSnapshotFile() {
 
   const QString fileName = m_snapshotScanFiles[m_snapshotScanIndex];
   const QString fullPath =
-      QDir("C:/qemu_work").absoluteFilePath(fileName);
+      QDir("Z:/Projects/qemu_work").absoluteFilePath(fileName);
   QString qemuImg = "C:/msys64/mingw64/bin/qemu-img.exe";
   if (!QFileInfo::exists(qemuImg)) qemuImg = "qemu-img.exe";
   const QStringList args{"snapshot", "-l", fullPath};
@@ -1692,8 +1692,8 @@ void MainWindow::updateLaunchSummary() {
                    .arg(mttcg ? ", MTTCG" : "");
   } else if (mode == "swiftshader" || mode == "angle_d3d11") {
     const std::string fastOverlay =
-        "C:/qemu_work/emmc_overlay_swiftshader_fast.qcow2";
-    const std::string ssOverlay = "C:/qemu_work/emmc_overlay_swiftshader_" +
+        "Z:/Projects/qemu_work/emmc_overlay_swiftshader_fast.qcow2";
+    const std::string ssOverlay = "Z:/Projects/qemu_work/emmc_overlay_swiftshader_" +
                                   std::to_string(cores) + "core.qcow2";
     const QString prefix =
         (mode == "angle_d3d11") ? "Windows GPU (ANGLE D3D11)" : "SwiftShader";

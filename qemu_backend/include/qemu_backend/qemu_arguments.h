@@ -10,7 +10,7 @@ struct QemuLoggingConfig {
     int gicLogLevel = 0;         // arm-gicv3.log-level
     int ufsLogLevel = 0;         // qcom-ufshc.log-level
     bool enablePl011Capture = false;
-    std::string pl011CapturePath = "C:/qemu_work/kernel_dmesg.log";
+    std::string pl011CapturePath = "Z:/Projects/qemu_work/kernel_dmesg.log";
     bool supportsDeviceLogLevels = true;
 };
 
@@ -42,7 +42,7 @@ struct QemuConfigParameters {
     std::string systemImagePath;
     std::string vendorImagePath;
     // eMMC disk image overlay & BIOS
-    std::string biosPath = "C:/Users/ABISIN RAJ/Desktop/Projects/CustomAndroidQEMU/pc-bios";
+    std::string biosPath = "Z:/Projects/CustomAndroidQEMU/pc-bios";
     std::string smp = "1";
     bool enableMttcg = false;
     bool enableQmp = false;

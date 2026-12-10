@@ -73,8 +73,8 @@ struct EmulatorArgs {
   std::string initrd;
   std::string dtb;
   std::string drive;
-  std::string base_disk = "C:\\qemu_work\\emmc.img";
-  std::string bootanim_dir = "C:/qemu_work/bootanim_frames";
+  std::string base_disk = "Z:\\Projects\\qemu_work\\emmc.img";
+  std::string bootanim_dir = "Z:/Projects/qemu_work/bootanim_frames";
 };
 
 static std::string FirstExisting(const std::vector<std::string> &candidates,
@@ -201,7 +201,7 @@ static EmulatorArgs ParseArgs(int argc, char *argv[]) {
 
   if (args.snapshot.empty() && !args.cold_boot) {
     if (args.gpu_mode == "swiftshader") {
-      std::string ss_ov = "C:\\qemu_work\\emmc_overlay_swiftshader_" + std::to_string(args.cores) + "core.qcow2";
+      std::string ss_ov = "Z:\\Projects\\qemu_work\\emmc_overlay_swiftshader_" + std::to_string(args.cores) + "core.qcow2";
       if (std::filesystem::exists(ss_ov)) {
         args.snapshot = "cp_swiftshader_ready";
       } else {
@@ -218,61 +218,61 @@ static EmulatorArgs ParseArgs(int argc, char *argv[]) {
 
   if (args.kernel.empty()) {
     args.kernel = is_drm_mode
-                      ? FirstExisting({"C:\\qemu_work\\kernel_kgsl_d8_8.img", "C:\\qemu_work\\kernel.img"})
-                      : "C:\\qemu_work\\kernel.img";
+                      ? FirstExisting({"Z:\\Projects\\qemu_work\\kernel_kgsl_d8_8.img", "Z:\\Projects\\qemu_work\\kernel.img"})
+                      : "Z:\\Projects\\qemu_work\\kernel.img";
   }
   if (args.initrd.empty()) {
     if (args.gpu_mode == "swiftshader") {
       args.initrd = FirstExisting({
-          "C:\\qemu_work\\boot_ramdisk_swiftshader.gz",
-          "C:\\qemu_work\\boot_ramdisk_dri.gz",
-          "C:\\Users\\ABISIN RAJ\\Desktop\\Projects\\CustomAndroidEmulator\\boot_ramdisk.gz"});
+          "Z:\\Projects\\qemu_work\\boot_ramdisk_swiftshader.gz",
+          "Z:\\Projects\\qemu_work\\boot_ramdisk_dri.gz",
+          "Z:\\Projects\\CustomAndroidEmulator\\boot_ramdisk.gz"});
     } else if (is_drm_mode) {
       args.initrd = FirstExisting({
-          "C:\\qemu_work\\boot_ramdisk_dri.gz",
-          "C:\\Users\\ABISIN RAJ\\Desktop\\Projects\\CustomAndroidEmulator\\boot_ramdisk.gz"});
+          "Z:\\Projects\\qemu_work\\boot_ramdisk_dri.gz",
+          "Z:\\Projects\\CustomAndroidEmulator\\boot_ramdisk.gz"});
     } else {
-      args.initrd = "C:\\Users\\ABISIN RAJ\\Desktop\\Projects\\CustomAndroidEmulator\\boot_ramdisk.gz";
+      args.initrd = "Z:\\Projects\\CustomAndroidEmulator\\boot_ramdisk.gz";
     }
   }
   if (args.dtb.empty()) {
     if (is_drm_mode) {
       std::vector<std::string> dtbs;
       if (args.cores >= 8) {
-        dtbs.push_back("C:\\qemu_work\\virt_hw442_8core.dtb");
-        dtbs.push_back("C:\\qemu_work\\virt_hw442_4core.dtb");
+        dtbs.push_back("Z:\\Projects\\qemu_work\\virt_hw442_8core.dtb");
+        dtbs.push_back("Z:\\Projects\\qemu_work\\virt_hw442_4core.dtb");
       } else if (args.cores >= 4) {
-        dtbs.push_back("C:\\qemu_work\\virt_hw442_4core.dtb");
+        dtbs.push_back("Z:\\Projects\\qemu_work\\virt_hw442_4core.dtb");
       }
-      dtbs.push_back("C:\\qemu_work\\virt_hw442.dtb");
+      dtbs.push_back("Z:\\Projects\\qemu_work\\virt_hw442.dtb");
       args.dtb = FirstExisting(dtbs);
     } else {
       std::vector<std::string> dtbs;
       if (args.cores >= 8) {
-        dtbs.push_back("C:\\qemu_work\\virt_spmi_compact_ion_8core.dtb");
-        dtbs.push_back("C:\\qemu_work\\virt_spmi_compact_ion_4core.dtb");
+        dtbs.push_back("Z:\\Projects\\qemu_work\\virt_spmi_compact_ion_8core.dtb");
+        dtbs.push_back("Z:\\Projects\\qemu_work\\virt_spmi_compact_ion_4core.dtb");
       } else if (args.cores >= 4) {
-        dtbs.push_back("C:\\qemu_work\\virt_spmi_compact_ion_4core.dtb");
+        dtbs.push_back("Z:\\Projects\\qemu_work\\virt_spmi_compact_ion_4core.dtb");
       }
-      dtbs.push_back("C:\\qemu_work\\virt_spmi_compact_ion.dtb");
+      dtbs.push_back("Z:\\Projects\\qemu_work\\virt_spmi_compact_ion.dtb");
       args.dtb = FirstExisting(dtbs);
     }
   }
   if (args.drive.empty()) {
     if (args.gpu_mode == "swiftshader" && !args.cold_boot) {
-      std::string ss_ov = "C:\\qemu_work\\emmc_overlay_swiftshader_" + std::to_string(args.cores) + "core.qcow2";
+      std::string ss_ov = "Z:\\Projects\\qemu_work\\emmc_overlay_swiftshader_" + std::to_string(args.cores) + "core.qcow2";
       if (std::filesystem::exists(ss_ov)) {
         args.drive = ss_ov;
       }
     } else if (!args.cold_boot && args.cores == 1) {
-      args.drive = is_drm_mode ? "C:\\qemu_work\\emmc_overlay_d8_9_baseline.qcow2"
-                               : "C:\\qemu_work\\emmc_overlay.qcow2";
+      args.drive = is_drm_mode ? "Z:\\Projects\\qemu_work\\emmc_overlay_d8_9_baseline.qcow2"
+                               : "Z:\\Projects\\qemu_work\\emmc_overlay.qcow2";
     }
   }
   if (!args.scatterlist_explicit && !args.gpa_explicit &&
       (args.source_type == "live_qmp" || args.source_type == "qmp")) {
     if (args.gpu_mode == "swiftshader" && !args.cold_boot) {
-      std::string ss_scatter = "C:\\qemu_work\\swiftshader_" + std::to_string(args.cores) + "core_scatterlist.json";
+      std::string ss_scatter = "Z:\\Projects\\qemu_work\\swiftshader_" + std::to_string(args.cores) + "core_scatterlist.json";
       if (std::filesystem::exists(ss_scatter)) {
         args.scatterlist_path = ss_scatter;
       }
@@ -429,7 +429,7 @@ int main(int argc, char *argv[]) {
     }
     std::string serial_arg = (args.serial_port > 0)
         ? ("-serial \"tcp:127.0.0.1:" + std::to_string(args.serial_port) + ",server,nowait\" ")
-        : "-serial \"file:C:\\qemu_work\\sf_console.log\" ";
+        : "-serial \"file:Z:\\Projects\\qemu_work\\sf_console.log\" ";
     std::string qemu_cmd =
         "start /B \"\" \"C:\\Users\\ABISIN "
         "RAJ\\Desktop\\Projects\\CustomAndroidQEMU\\build\\qemu-system-aarch64."
@@ -516,7 +516,7 @@ int main(int argc, char *argv[]) {
 
   TcpSerialConsoleClient serial_client;
   if (args.serial_port > 0 && (args.launch_qemu || is_live_qmp)) {
-    serial_client.Start("127.0.0.1", args.serial_port, "C:\\qemu_work\\sf_console.log");
+    serial_client.Start("127.0.0.1", args.serial_port, "Z:\\Projects\\qemu_work\\sf_console.log");
   }
   GuestInputTranslator guest_input_translator;
 

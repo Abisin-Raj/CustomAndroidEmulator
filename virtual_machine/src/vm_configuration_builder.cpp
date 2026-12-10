@@ -101,7 +101,7 @@ QemuConfigParameters VmConfigurationBuilder::build(
     params.enableQmp = true;
     params.qmpPort = 4444;
     params.graphicsMode = mode;
-    params.biosPath = "C:/Users/ABISIN RAJ/Desktop/Projects/CustomAndroidQEMU/pc-bios";
+    params.biosPath = "Z:/Projects/CustomAndroidQEMU/pc-bios";
 
     if (options.nativeSdSharingEnabled) {
         params.removableSdImagePath = options.nativeSdImagePath;
@@ -109,9 +109,9 @@ QemuConfigParameters VmConfigurationBuilder::build(
 
     const bool useVirtioGpu =
         (mode == "angle_d3d11" &&
-         std::filesystem::exists("C:/qemu_work/kernel_virtio_gpu.img") &&
-         std::filesystem::exists("C:/qemu_work/boot_ramdisk_virtio_gpu.gz") &&
-         std::filesystem::exists("C:/qemu_work/virt_virtio_gpu_4core.dtb"));
+         std::filesystem::exists("Z:/Projects/qemu_work/kernel_virtio_gpu.img") &&
+         std::filesystem::exists("Z:/Projects/qemu_work/boot_ramdisk_virtio_gpu.gz") &&
+         std::filesystem::exists("Z:/Projects/qemu_work/virt_virtio_gpu_4core.dtb"));
     const bool isSwiftShaderLike = (mode == "swiftshader" || (mode == "angle_d3d11" && !useVirtioGpu));
     const bool isDrmMode = (useVirtioGpu || isSwiftShaderLike || mode == "adreno");
     if (useVirtioGpu) {
@@ -122,15 +122,15 @@ QemuConfigParameters VmConfigurationBuilder::build(
 
     // Kernel selection by graphics mode
     if (useVirtioGpu) {
-        params.kernelPath = "C:/qemu_work/kernel_virtio_gpu.img";
+        params.kernelPath = "Z:/Projects/qemu_work/kernel_virtio_gpu.img";
     } else if (isDrmMode) {
         params.kernelPath = firstExistingPath({
-            "C:/qemu_work/kernel_kgsl_d8_8.img",
-            "C:/qemu_work/kernel.img"
+            "Z:/Projects/qemu_work/kernel_kgsl_d8_8.img",
+            "Z:/Projects/qemu_work/kernel.img"
         }, tempKernelPath);
     } else {
         params.kernelPath = firstExistingPath({
-            "C:/qemu_work/kernel.img"
+            "Z:/Projects/qemu_work/kernel.img"
         }, tempKernelPath);
     }
 
@@ -139,59 +139,59 @@ QemuConfigParameters VmConfigurationBuilder::build(
         (isSwiftShaderLike &&
          (!options.coldBoot
               ? ((options.snapshotOverlayPath == "auto" && cores == 4 &&
-                  (std::filesystem::exists("C:/qemu_work/emmc_overlay_angle_d3d11_fast.qcow2") ||
-                   std::filesystem::exists("C:/qemu_work/emmc_overlay_swiftshader_fast.qcow2"))) ||
+                  (std::filesystem::exists("Z:/Projects/qemu_work/emmc_overlay_angle_d3d11_fast.qcow2") ||
+                   std::filesystem::exists("Z:/Projects/qemu_work/emmc_overlay_swiftshader_fast.qcow2"))) ||
                  options.snapshotOverlayPath.find("fast") != std::string::npos)
-              : std::filesystem::exists("C:/qemu_work/boot_ramdisk_swiftshader_fast.gz")));
+              : std::filesystem::exists("Z:/Projects/qemu_work/boot_ramdisk_swiftshader_fast.gz")));
     if (useVirtioGpu) {
-        params.ramdiskPath = "C:/qemu_work/boot_ramdisk_virtio_gpu.gz";
+        params.ramdiskPath = "Z:/Projects/qemu_work/boot_ramdisk_virtio_gpu.gz";
     } else if (isSwiftShaderLike) {
         std::vector<std::string> ssRamdisks;
         if (preferFastSwiftShader) {
-            ssRamdisks.push_back("C:/qemu_work/boot_ramdisk_swiftshader_fast.gz");
+            ssRamdisks.push_back("Z:/Projects/qemu_work/boot_ramdisk_swiftshader_fast.gz");
         }
-        ssRamdisks.push_back("C:/qemu_work/boot_ramdisk_swiftshader.gz");
-        ssRamdisks.push_back("C:/qemu_work/boot_ramdisk_dri.gz");
-        ssRamdisks.push_back("C:/Users/ABISIN RAJ/Desktop/Projects/CustomAndroidEmulator/boot_ramdisk.gz");
+        ssRamdisks.push_back("Z:/Projects/qemu_work/boot_ramdisk_swiftshader.gz");
+        ssRamdisks.push_back("Z:/Projects/qemu_work/boot_ramdisk_dri.gz");
+        ssRamdisks.push_back("Z:/Projects/CustomAndroidEmulator/boot_ramdisk.gz");
         params.ramdiskPath = firstExistingPath(ssRamdisks, tempRamdiskPath);
     } else if (mode == "adreno") {
         params.ramdiskPath = firstExistingPath({
-            "C:/qemu_work/boot_ramdisk_dri.gz",
-            "C:/Users/ABISIN RAJ/Desktop/Projects/CustomAndroidEmulator/boot_ramdisk.gz"
+            "Z:/Projects/qemu_work/boot_ramdisk_dri.gz",
+            "Z:/Projects/CustomAndroidEmulator/boot_ramdisk.gz"
         }, tempRamdiskPath);
     } else {
         params.ramdiskPath = firstExistingPath({
-            "C:/Users/ABISIN RAJ/Desktop/Projects/CustomAndroidEmulator/boot_ramdisk.gz",
-            "C:/Users/ABISIN RAJ/Desktop/Projects/CustomAndroidEmulator/recovery_ramdisk.gz"
+            "Z:/Projects/CustomAndroidEmulator/boot_ramdisk.gz",
+            "Z:/Projects/CustomAndroidEmulator/recovery_ramdisk.gz"
         }, tempRamdiskPath);
     }
 
     // DTB selection matching graphics mode & CPU core count
     if (useVirtioGpu) {
-        params.dtbPath = (cores >= 8 && std::filesystem::exists("C:/qemu_work/virt_virtio_gpu_8core.dtb"))
-                           ? "C:/qemu_work/virt_virtio_gpu_8core.dtb"
-                           : "C:/qemu_work/virt_virtio_gpu_4core.dtb";
+        params.dtbPath = (cores >= 8 && std::filesystem::exists("Z:/Projects/qemu_work/virt_virtio_gpu_8core.dtb"))
+                           ? "Z:/Projects/qemu_work/virt_virtio_gpu_8core.dtb"
+                           : "Z:/Projects/qemu_work/virt_virtio_gpu_4core.dtb";
     } else if (isDrmMode) {
         std::vector<std::string> dtbCandidates;
         if (cores >= 8) {
-            dtbCandidates.push_back("C:/qemu_work/virt_hw442_8core.dtb");
-            dtbCandidates.push_back("C:/qemu_work/virt_hw442_4core.dtb");
+            dtbCandidates.push_back("Z:/Projects/qemu_work/virt_hw442_8core.dtb");
+            dtbCandidates.push_back("Z:/Projects/qemu_work/virt_hw442_4core.dtb");
         } else if (cores >= 4) {
-            dtbCandidates.push_back("C:/qemu_work/virt_hw442_4core.dtb");
+            dtbCandidates.push_back("Z:/Projects/qemu_work/virt_hw442_4core.dtb");
         }
-        dtbCandidates.push_back("C:/qemu_work/virt_hw442.dtb");
-        dtbCandidates.push_back("C:/qemu_work/virt_spmi_compact_ion.dtb");
+        dtbCandidates.push_back("Z:/Projects/qemu_work/virt_hw442.dtb");
+        dtbCandidates.push_back("Z:/Projects/qemu_work/virt_spmi_compact_ion.dtb");
         params.dtbPath = firstExistingPath(dtbCandidates);
     } else {
         std::vector<std::string> dtbCandidates;
         if (cores >= 8) {
-            dtbCandidates.push_back("C:/qemu_work/virt_spmi_compact_ion_8core.dtb");
-            dtbCandidates.push_back("C:/qemu_work/virt_spmi_compact_ion_4core.dtb");
+            dtbCandidates.push_back("Z:/Projects/qemu_work/virt_spmi_compact_ion_8core.dtb");
+            dtbCandidates.push_back("Z:/Projects/qemu_work/virt_spmi_compact_ion_4core.dtb");
         } else if (cores >= 4) {
-            dtbCandidates.push_back("C:/qemu_work/virt_spmi_compact_ion_4core.dtb");
+            dtbCandidates.push_back("Z:/Projects/qemu_work/virt_spmi_compact_ion_4core.dtb");
         }
-        dtbCandidates.push_back("C:/qemu_work/virt_spmi_compact_ion.dtb");
-        dtbCandidates.push_back("C:/qemu_work/virt_spmi_compact.dtb");
+        dtbCandidates.push_back("Z:/Projects/qemu_work/virt_spmi_compact_ion.dtb");
+        dtbCandidates.push_back("Z:/Projects/qemu_work/virt_spmi_compact.dtb");
         params.dtbPath = firstExistingPath(dtbCandidates);
     }
 
@@ -204,8 +204,8 @@ QemuConfigParameters VmConfigurationBuilder::build(
     }
 
     // Storage & Snapshot selection (master images remain read-only; VmManager creates ephemeral overlays)
-    if (std::filesystem::exists("C:/qemu_work/emmc.img")) {
-        params.baseDiskPath = "C:/qemu_work/emmc.img";
+    if (std::filesystem::exists("Z:/Projects/qemu_work/emmc.img")) {
+        params.baseDiskPath = "Z:/Projects/qemu_work/emmc.img";
     }
 
     if (!options.mainStorageOverlayPath.empty()) {
@@ -225,9 +225,9 @@ QemuConfigParameters VmConfigurationBuilder::build(
             params.diskImagePath = options.snapshotOverlayPath;
             params.loadVmSnapshot = options.snapshotName;
         } else if (isSwiftShaderLike) {
-            const std::string angleFastOverlay = "C:/qemu_work/emmc_overlay_angle_d3d11_fast.qcow2";
-            const std::string fastOverlay = "C:/qemu_work/emmc_overlay_swiftshader_fast.qcow2";
-            const std::string ssOverlay = "C:/qemu_work/emmc_overlay_swiftshader_" + std::to_string(cores) + "core.qcow2";
+            const std::string angleFastOverlay = "Z:/Projects/qemu_work/emmc_overlay_angle_d3d11_fast.qcow2";
+            const std::string fastOverlay = "Z:/Projects/qemu_work/emmc_overlay_swiftshader_fast.qcow2";
+            const std::string ssOverlay = "Z:/Projects/qemu_work/emmc_overlay_swiftshader_" + std::to_string(cores) + "core.qcow2";
             if (mode == "angle_d3d11" && cores == 4 && hasQcow2Snapshot(angleFastOverlay, "cp_angle_d3d11_ready")) {
                 params.diskImagePath = angleFastOverlay;
                 params.loadVmSnapshot = "cp_angle_d3d11_ready";
@@ -239,12 +239,12 @@ QemuConfigParameters VmConfigurationBuilder::build(
                 params.loadVmSnapshot = "cp_swiftshader_ready";
             }
         } else if (mode == "adreno" && cores == 1 &&
-                   std::filesystem::exists("C:/qemu_work/emmc_overlay_d8_9_baseline.qcow2")) {
-            params.diskImagePath = "C:/qemu_work/emmc_overlay_d8_9_baseline.qcow2";
+                   std::filesystem::exists("Z:/Projects/qemu_work/emmc_overlay_d8_9_baseline.qcow2")) {
+            params.diskImagePath = "Z:/Projects/qemu_work/emmc_overlay_d8_9_baseline.qcow2";
             params.loadVmSnapshot = "cp02_sf_stable";
         } else if (mode == "ramfb" && cores == 1 &&
-                   std::filesystem::exists("C:/qemu_work/emmc_overlay.qcow2")) {
-            params.diskImagePath = "C:/qemu_work/emmc_overlay.qcow2";
+                   std::filesystem::exists("Z:/Projects/qemu_work/emmc_overlay.qcow2")) {
+            params.diskImagePath = "Z:/Projects/qemu_work/emmc_overlay.qcow2";
             params.loadVmSnapshot = "cp02_rtr_token";
         }
     }
