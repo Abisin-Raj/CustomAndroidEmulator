@@ -9,6 +9,7 @@
 #include "image_parser/image_parser.h"
 #include "models/boot_report.h"
 #include "sd_card_image_preparer.h"
+#include "virtual_machine/android_storage_manager.h"
 #include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDir>
@@ -484,7 +485,17 @@ void MainWindow::loadRomsList() {
   if (m_displayLaunchBtn)
     m_displayLaunchBtn->setEnabled(hasRows);
   if (hasRows && m_romsTable->currentRow() < 0) {
-    m_romsTable->selectRow(0);
+    int defaultRow = -1;
+    const QString defaultRom =
+        QStringLiteral("PixelExperience_violet-13.0-20240127-0711-OFFICIAL");
+    for (int row = 0; row < m_romsTable->rowCount(); ++row) {
+      if (m_romsTable->item(row, 0) &&
+          m_romsTable->item(row, 0)->text() == defaultRom) {
+        defaultRow = row;
+        break;
+      }
+    }
+    m_romsTable->selectRow(defaultRow >= 0 ? defaultRow : 0);
   }
 }
 
@@ -1142,10 +1153,27 @@ void MainWindow::setupSettingsPage() {
   formLayout->addRow("Removable SD sharing:", m_nativeSdSharingCheckBox);
 
   m_storageModeCombo = new QComboBox(this);
-  m_storageModeCombo->addItem("Development session (discard Android writes)", "development");
-  m_storageModeCombo->addItem("Persistent Android storage", "persistent");
-  const QString savedStorageMode =
-      settings.value("androidStorageMode", "development").toString();
+  m_storageModeCombo->addItem(
+      "Normal Android storage (persistantStorage.qcow2)", "normal");
+  m_storageModeCombo->addItem(
+      "Development/test storage (disposable session)", "development");
+  QString savedStorageMode =
+      settings.value("androidStorageMode", "normal").toString();
+  if (savedStorageMode == "persistent")
+    savedStorageMode = "normal";
+  if (savedStorageMode != "normal" && savedStorageMode != "development")
+    savedStorageMode = "normal";
+  settings.setValue("androidStorageMode", savedStorageMode);
+  settings.setValue(
+      "androidMainStoragePath",
+      settings.value("androidMainStoragePath",
+                     AndroidStorageManager::defaultMainOverlayPath()));
+  auto *mainStoragePathLabel = new QLabel(
+      settings.value("androidMainStoragePath",
+                     AndroidStorageManager::defaultMainOverlayPath()).toString(),
+      this);
+  mainStoragePathLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  formLayout->addRow("Normal Android storage image:", mainStoragePathLabel);
   const int storageModeIndex = m_storageModeCombo->findData(savedStorageMode);
   m_storageModeCombo->setCurrentIndex(storageModeIndex >= 0 ? storageModeIndex : 0);
   if (m_vmManager) {
@@ -1160,7 +1188,15 @@ void MainWindow::setupSettingsPage() {
             s.setValue("androidStorageMode", mode);
             if (m_vmManager)
               m_vmManager->setDisposableDevelopmentStorage(mode == "development");
+            setHardwareControlsEnabled(!m_vmManager->isVmRunning());
+            updateLaunchSummary();
           });
+  const bool developmentStorageSelected =
+      m_storageModeCombo->currentData().toString() == "development";
+  if (m_dashSnapshotCombo)
+    m_dashSnapshotCombo->setEnabled(developmentStorageSelected);
+  if (m_settingsSnapshotCombo)
+    m_settingsSnapshotCombo->setEnabled(developmentStorageSelected);
   formLayout->addRow("Android storage mode:", m_storageModeCombo);
 
   auto *sharedLayout = new QHBoxLayout();
@@ -1616,10 +1652,13 @@ void MainWindow::setHardwareControlsEnabled(bool enabled) {
     m_displayCoresCombo->setEnabled(enabled);
   if (m_settingsCoresCombo)
     m_settingsCoresCombo->setEnabled(enabled);
+  const bool developmentStorageSelected =
+      m_storageModeCombo &&
+      m_storageModeCombo->currentData().toString() == "development";
   if (m_dashSnapshotCombo)
-    m_dashSnapshotCombo->setEnabled(enabled);
+    m_dashSnapshotCombo->setEnabled(enabled && developmentStorageSelected);
   if (m_settingsSnapshotCombo)
-    m_settingsSnapshotCombo->setEnabled(enabled);
+    m_settingsSnapshotCombo->setEnabled(enabled && developmentStorageSelected);
   if (m_mttcgCheckBox)
     m_mttcgCheckBox->setEnabled(enabled &&
                                 core::ConfigManager::getCpuCores() > 1);
@@ -1634,7 +1673,12 @@ void MainWindow::updateLaunchSummary() {
   const std::string selOverlay =
       core::ConfigManager::getSelectedSnapshotOverlay();
   const std::string selSnap = core::ConfigManager::getSelectedSnapshotName();
-  if (selOverlay == "__cold_boot__") {
+  const bool developmentStorageSelected =
+      m_storageModeCombo &&
+      m_storageModeCombo->currentData().toString() == "development";
+  if (!developmentStorageSelected) {
+    strategy = "Normal Android storage (persistantStorage.qcow2)";
+  } else if (selOverlay == "__cold_boot__") {
     strategy = QString("Forced Cold Boot (%1 · %2 Cores%3)")
                    .arg(graphicsDisplayName(mode))
                    .arg(cores)

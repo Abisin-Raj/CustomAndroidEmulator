@@ -19,6 +19,7 @@
 #include "src/runtime/guest_input_bridge.h"
 #include "src/runtime/qmp_session.h"
 #include "virtual_machine/vm_configuration_builder.h"
+#include "virtual_machine/android_storage_manager.h"
 #include "virtual_machine/vm_profile.h"
 #include <QDirIterator>
 #include <QFile>
@@ -130,11 +131,15 @@ bool VmManager::startVm(const std::string &romName,
   VmLaunchOptions launchOptions = options;
   launchOptions.nativeSdSharingEnabled = m_nativeSdSharingEnabled;
   launchOptions.nativeSdImagePath = m_nativeSdImagePath.toStdString();
+  std::unique_ptr<QLockFile> selectedStorageLock;
   if (m_disposableDevelopmentStorage) {
     launchOptions.persistentMode = false;
     launchOptions.coldBoot = false;
     launchOptions.snapshotOverlayPath = "__disposable_persistent__";
     launchOptions.snapshotName.clear();
+    launchOptions.mainStorageOverlayPath.clear();
+  } else {
+    launchOptions.mainStorageOverlayPath.clear();
   }
   std::string qemuPath = launchOptions.nativeSdSharingEnabled
                              ? QemuDetector::detectNativeSdQemuPath()
@@ -143,6 +148,28 @@ bool VmManager::startVm(const std::string &romName,
     LOG_QEMU_ERROR("VmManager: Launch failed. QEMU system binary "
                    "(qemu-system-aarch64) is not installed or configured.");
     return false;
+  }
+  if (!m_disposableDevelopmentStorage) {
+    const QString mainOverlay =
+        AndroidStorageManager::configuredMainOverlayPath();
+    const std::string qemuImg = findQemuImgPath(qemuPath);
+    QString storageError;
+    if (!AndroidStorageManager::validateMainOverlay(
+            mainOverlay, QString::fromStdString(qemuImg), &storageError)) {
+      LOG_QEMU_ERROR("VmManager: Normal Android storage is unavailable: {}",
+                     storageError.toStdString());
+      return false;
+    }
+    selectedStorageLock = AndroidStorageManager::acquireExclusiveLock(
+        mainOverlay, &storageError);
+    if (!selectedStorageLock) {
+      LOG_QEMU_ERROR("VmManager: Cannot use normal Android storage: {}",
+                     storageError.toStdString());
+      return false;
+    }
+    launchOptions.mainStorageOverlayPath = mainOverlay.toStdString();
+    launchOptions.persistentMode = true;
+    launchOptions.coldBoot = false;
   }
   if (launchOptions.nativeSdSharingEnabled &&
       (launchOptions.nativeSdImagePath.empty() ||
@@ -260,15 +287,21 @@ bool VmManager::startVm(const std::string &romName,
 
   // Protect master images with per-ROM persistent QCOW2 overlays (or ephemeral overlays)
   m_ephemeralOverlayPath.clear();
-  const std::filesystem::path persistentOv =
-      romDir / ("persistent_overlay_" + params.graphicsMode + ".qcow2");
+  const bool usesConfiguredMainStorage =
+      !launchOptions.mainStorageOverlayPath.empty();
+  const std::filesystem::path persistentOv = usesConfiguredMainStorage
+      ? std::filesystem::path(launchOptions.mainStorageOverlayPath)
+      : std::filesystem::path(AndroidStorageManager::developmentOverlayPath(
+            QString::fromStdString(romDir.string()),
+            QString::fromStdString(params.graphicsMode)).toStdString());
   const bool canUsePersistent =
-      launchOptions.persistentMode &&
+      (usesConfiguredMainStorage || launchOptions.persistentMode) &&
       (std::filesystem::exists(persistentOv) || params.loadVmSnapshot.empty());
   if (canUsePersistent && std::filesystem::exists(persistentOv)) {
     params.loadVmSnapshot.clear();
     params.diskImagePath = persistentOv.string();
-    LOG_QEMU_INFO("VmManager: Reusing persistent QCOW2 overlay: {}",
+    LOG_QEMU_INFO("VmManager: Reusing {} QCOW2 storage overlay: {}",
+                  usesConfiguredMainStorage ? "normal" : "development",
                   params.diskImagePath);
   } else if (canUsePersistent) {
     std::string backingPath;
@@ -510,10 +543,6 @@ bool VmManager::startVm(const std::string &romName,
       }
     }
 
-#if defined(_WIN32) || defined(_WIN64)
-    system("powershell -Command \"Stop-Process -Name 'qemu-system-aarch64' "
-           "-Force -ErrorAction SilentlyContinue\"");
-#endif
     m_timer.start();
     if (!m_launcher->start(qemuPath, args)) {
       if (m_angleServer) {
@@ -525,6 +554,7 @@ bool VmManager::startVm(const std::string &romName,
       BootAssetLoader::cleanTempAssets(tempDir);
       return false;
     }
+    m_storageLock = std::move(selectedStorageLock);
 
     // 7. Connect VNC frame receiver to QEMU display scanout (127.0.0.1:5900)
     if (m_vncReceiver) {
@@ -665,6 +695,8 @@ bool VmManager::startVm(const std::string &romName,
       m_smcInterceptor->stop();
     }
     m_launcher->stop();
+    if (!m_launcher->isRunning())
+      m_storageLock.reset();
   }
 
   bool VmManager::isVmRunning() const {
@@ -1141,6 +1173,7 @@ bool VmManager::startVm(const std::string &romName,
 
   void VmManager::onLauncherStateChanged(bool running) {
     if (!running) {
+      m_storageLock.reset();
       stopDrmWorker();
     m_sharedSyncStop = true;
     if (m_sharedSyncTimer) {

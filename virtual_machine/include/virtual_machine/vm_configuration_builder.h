@@ -13,6 +13,7 @@ struct VmLaunchOptions {
     bool persistentMode = true;               // Use persistent_overlay_<mode>.qcow2 across runs
     bool nativeSdSharingEnabled = false;
     std::string nativeSdImagePath;
+    std::string mainStorageOverlayPath;
     std::string snapshotOverlayPath = "auto"; // "auto", "__cold_boot__", or explicit .qcow2 path
     std::string snapshotName;                 // Snapshot tag for -loadvm
     core::LoggingSettings logging;            // Stage 5 runtime logging configuration

@@ -69,13 +69,13 @@ std::string QemuDetector::detectNativeSdQemuPath() {
     }
     const QString candidate = QDir::cleanPath(
         QCoreApplication::applicationDirPath() +
-        "/../../../CustomAndroidQEMU/build/qemu-system-aarch64-phase712q-final.exe");
+        "/../../../CustomAndroidQEMU/build/qemu-system-aarch64-phase712x-writable-final.exe");
     if (QFileInfo::exists(candidate)) {
-        LOG_QEMU_INFO("QemuDetector: Selecting verified native-SD QEMU candidate: {}",
+        LOG_QEMU_INFO("QemuDetector: Selecting verified writable native-SD QEMU candidate: {}",
                       candidate.toStdString());
         return candidate.toStdString();
     }
-    LOG_QEMU_ERROR("QemuDetector: Verified native-SD QEMU candidate is missing at '{}'",
+    LOG_QEMU_ERROR("QemuDetector: Verified writable native-SD QEMU candidate is missing at '{}'",
                    candidate.toStdString());
     return "";
 }

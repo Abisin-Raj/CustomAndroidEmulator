@@ -3,9 +3,11 @@
 #include "virtual_machine/vm_configuration_builder.h"
 #include "gles_remoting/angle_host_server.h"
 #include <QObject>
+#include <QLockFile>
 #include <QElapsedTimer>
 #include <QByteArray>
 #include <atomic>
+#include <memory>
 #include <thread>
 #include <filesystem>
 #include <string>
@@ -121,7 +123,8 @@ private:
     QString m_sharedFolderPath;
     QString m_nativeSdImagePath;
     bool m_nativeSdSharingEnabled = false;
-    bool m_disposableDevelopmentStorage = true;
+    bool m_disposableDevelopmentStorage = false;
+    std::unique_ptr<QLockFile> m_storageLock;
     class QFileSystemWatcher* m_sharedWatcher = nullptr;
     class QTimer* m_sharedSyncTimer = nullptr;
     std::atomic<bool> m_sharedSyncStop{false};

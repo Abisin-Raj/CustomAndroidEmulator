@@ -208,7 +208,11 @@ QemuConfigParameters VmConfigurationBuilder::build(
         params.baseDiskPath = "C:/qemu_work/emmc.img";
     }
 
-    if (!options.coldBoot) {
+    if (!options.mainStorageOverlayPath.empty()) {
+        params.diskImagePath = options.mainStorageOverlayPath;
+        params.baseDiskPath.clear();
+        params.loadVmSnapshot.clear();
+    } else if (!options.coldBoot) {
         if (options.snapshotOverlayPath == "__disposable_persistent__") {
             params.diskImagePath =
                 (romDir / ("persistent_overlay_" + options.graphicsMode + ".qcow2"))
@@ -220,14 +224,6 @@ QemuConfigParameters VmConfigurationBuilder::build(
             std::filesystem::exists(options.snapshotOverlayPath)) {
             params.diskImagePath = options.snapshotOverlayPath;
             params.loadVmSnapshot = options.snapshotName;
-        } else if (useVirtioGpu) {
-            const std::string vgFastOverlay = "C:/qemu_work/persistantStorage.qcow2";
-            if (std::filesystem::exists(vgFastOverlay)) {
-                params.diskImagePath = vgFastOverlay;
-                if (cores == 4 && hasQcow2Snapshot(vgFastOverlay, "cp_virtio_gpu_ready")) {
-                    params.loadVmSnapshot = "cp_virtio_gpu_ready";
-                }
-            }
         } else if (isSwiftShaderLike) {
             const std::string angleFastOverlay = "C:/qemu_work/emmc_overlay_angle_d3d11_fast.qcow2";
             const std::string fastOverlay = "C:/qemu_work/emmc_overlay_swiftshader_fast.qcow2";
