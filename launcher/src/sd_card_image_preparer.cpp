@@ -9,6 +9,7 @@
 #include <QJsonObject>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QRegularExpression>
 #include <QSet>
 #include <QStandardPaths>
 #include <QSaveFile>
@@ -74,6 +75,7 @@ struct SourceManifest {
   std::vector<Entry> entries;
   QByteArray sha256;
   quint64 fileBytes = 0;
+  quint64 largestFileBytes = 0;
   quint64 estimatedAllocatedBytes = 0;
   quint64 rootDirectorySlots = 1; // volume-label entry
 };
@@ -85,7 +87,8 @@ QString toFatPath(QString path) {
 }
 
 bool hashFile(const QString &path, QByteArray *digest, quint64 *size,
-              QString *error) {
+              QString *error, const std::atomic<bool> *cancel = nullptr,
+              const std::function<void(quint64)> &onProgress = {}) {
   QFile file(path);
   if (!file.open(QIODevice::ReadOnly)) {
     *error = QString("Cannot read '%1': %2").arg(path, file.errorString());
@@ -96,6 +99,10 @@ bool hashFile(const QString &path, QByteArray *digest, quint64 *size,
   quint64 total = 0;
   QByteArray buffer(1024 * 1024, Qt::Uninitialized);
   while (!file.atEnd()) {
+    if (cancel && cancel->load()) {
+      *error = "SD image preparation was cancelled.";
+      return false;
+    }
     const qint64 got = file.read(buffer.data(), buffer.size());
     if (got < 0) {
       *error = QString("Read failed for '%1': %2").arg(path, file.errorString());
@@ -104,10 +111,21 @@ bool hashFile(const QString &path, QByteArray *digest, quint64 *size,
     if (got == 0) break;
     hash.addData(buffer.constData(), got);
     total += static_cast<quint64>(got);
+    if (onProgress) onProgress(total);
   }
   *digest = hash.result();
   *size = total;
   return true;
+}
+
+bool isGeneratedSdCacheArtifact(const QString &name) {
+  static const QRegularExpression cardImage(
+      QStringLiteral(R"(^sdcard(?:32)?_[0-9a-f]{64}(?:_[0-9a-f]{64})?\.raw$)"),
+      QRegularExpression::CaseInsensitiveOption);
+  static const QRegularExpression manifest(
+      QStringLiteral(R"(^manifest_[0-9a-f]{64}\.json$)"),
+      QRegularExpression::CaseInsensitiveOption);
+  return cardImage.match(name).hasMatch() || manifest.match(name).hasMatch();
 }
 
 quint64 roundUp(quint64 value, quint64 unit) {
@@ -153,7 +171,8 @@ bool isValidFatName(const QString &name, QString *reason) {
 
 bool hashSourceTree(const QString &rootPath, SourceManifest *manifest,
                     const std::atomic<bool> &cancel, QString *error,
-                    const std::function<void(const QString &, int)> &progress) {
+                    const std::function<void(const QString &, int)> &progress,
+                    int progressStart, int progressEnd) {
   const QFileInfo rootInfo(rootPath);
   if (!rootInfo.exists() || !rootInfo.isDir() || rootInfo.isSymLink()) {
     *error = "Choose an existing Windows directory that is not a symbolic link.";
@@ -181,6 +200,12 @@ bool hashSourceTree(const QString &rootPath, SourceManifest *manifest,
     if (info.isSymLink() || (info.isFile() && !info.isReadable())) {
       *error = QString("Unsupported or unreadable source path: %1").arg(absolute);
       return false;
+    }
+    if (info.isFile() && isGeneratedSdCacheArtifact(info.fileName())) {
+      progress(QString("Skipping generated SD cache artifact: %1")
+                   .arg(info.fileName()),
+               progressStart);
+      continue;
     }
     if (!info.isFile() && !info.isDir()) {
       *error = QString("Unsupported filesystem object: %1").arg(absolute);
@@ -227,21 +252,23 @@ bool hashSourceTree(const QString &rootPath, SourceManifest *manifest,
       // Per-directory capacity is checked below using sibling counts.
       Q_UNUSED(parentPath);
     } else {
-      QByteArray ignored;
-      if (!hashFile(absolute, &entry.sha256, &entry.size, error)) return false;
+      entry.size = static_cast<quint64>(qMax<qint64>(0, info.size()));
       if (entry.size > kFat32MaxFileBytes) {
         *error = QString("File exceeds FAT32's 4 GiB minus 1 byte limit: %1")
                      .arg(relative);
         return false;
       }
       fileBytes += entry.size;
+      manifest->largestFileBytes =
+          qMax(manifest->largestFileBytes, entry.size);
       allocated += qMax<quint64>(kClusterBytes, roundUp(entry.size, kClusterBytes));
     }
 
     if (!relative.contains('/')) rootSlots += longNameSlots(name);
     entries.push_back(std::move(entry));
     if ((entries.size() & 31) == 0) {
-      progress(QString("Scanning and hashing %1 items").arg(entries.size()), 10);
+      progress(QString("Scanning source folder (%1 items)").arg(entries.size()),
+               progressStart);
     }
   }
 
@@ -269,6 +296,56 @@ bool hashSourceTree(const QString &rootPath, SourceManifest *manifest,
                            .toCaseFolded();
     return ak < bk;
   });
+
+  const quint64 totalFiles = static_cast<quint64>(std::count_if(
+      entries.begin(), entries.end(), [](const Entry &entry) {
+        return !entry.directory;
+      }));
+  quint64 hashedBytes = 0;
+  quint64 lastReportedBytes = 0;
+  quint64 hashedFiles = 0;
+  const quint64 reportInterval = 16ULL * 1024 * 1024;
+  const int progressSpan = qMax(0, progressEnd - progressStart);
+  for (Entry &entry : entries) {
+    if (entry.directory) continue;
+    const quint64 expectedSize = entry.size;
+    quint64 actualSize = 0;
+    auto reportFileProgress = [&](quint64 currentFileBytes) {
+      const quint64 completed = hashedBytes + currentFileBytes;
+      const bool finished = completed >= fileBytes;
+      if (!finished && completed - lastReportedBytes < reportInterval) return;
+      lastReportedBytes = completed;
+      const int percent = fileBytes == 0
+          ? progressEnd
+          : progressStart + static_cast<int>(
+                (static_cast<long double>(completed) * progressSpan) /
+                static_cast<long double>(fileBytes));
+      progress(QString("Hashing files (%1/%2, %3 of %4 MiB)")
+                   .arg(hashedFiles + 1)
+                   .arg(totalFiles)
+                   .arg(completed / (1024 * 1024))
+                   .arg(fileBytes / (1024 * 1024)),
+               qBound(progressStart, percent, progressEnd));
+    };
+    if (!hashFile(entry.absolutePath, &entry.sha256, &actualSize, error,
+                  &cancel, reportFileProgress)) {
+      return false;
+    }
+    if (actualSize != expectedSize) {
+      *error = QString("Source file changed while it was being hashed: %1")
+                   .arg(entry.relativePath);
+      return false;
+    }
+    hashedBytes += actualSize;
+    ++hashedFiles;
+    if (actualSize == 0 || fileBytes == 0) {
+      reportFileProgress(0);
+    }
+  }
+  progress(QString("Hashing complete (%1 files, %2 MiB)")
+               .arg(totalFiles)
+               .arg(fileBytes / (1024 * 1024)),
+           progressEnd);
 
   QCryptographicHash treeHash(QCryptographicHash::Sha256);
   for (const auto &entry : entries) {
@@ -472,7 +549,7 @@ void SdCardImagePreparer::run() {
   SourceManifest manifest;
   progress("Scanning and hashing the selected folder", 2);
   if (!hashSourceTree(m_sourceDirectory, &manifest, m_cancelRequested, &error,
-                      progress)) {
+                      progress, 2, 16)) {
     emit preparationFinished(false, {}, error);
     return;
   }
@@ -512,13 +589,17 @@ void SdCardImagePreparer::run() {
   metadataFile.close();
 
   QStorageInfo storage(m_cacheDirectory);
-  const quint64 requiredFree = manifest.fileBytes + manifest.estimatedAllocatedBytes +
+  // The candidate card stores the full file set, while verification extracts
+  // one file at a time. Reserve space for the card plus the largest temporary
+  // readback file, rather than counting the entire source set twice.
+  const quint64 requiredFree = manifest.estimatedAllocatedBytes +
+                               manifest.largestFileBytes +
                                128ULL * 1024 * 1024 + kVerifyReserveBytes;
   if (!storage.isValid() || !storage.isReady() || storage.bytesAvailable() < 0 ||
       static_cast<quint64>(storage.bytesAvailable()) < requiredFree) {
     emit preparationFinished(false, {},
-        QString("Not enough free disk space. Need approximately %1 MiB for file "
-                "data, FAT allocation, bounded readback, and safety margin.")
+        QString("Not enough free disk space. Need approximately %1 MiB for the "
+                "SD image, largest temporary readback file, and safety margin.")
             .arg((requiredFree + 1024 * 1024 - 1) / (1024 * 1024)));
     return;
   }
@@ -642,7 +723,7 @@ void SdCardImagePreparer::run() {
   SourceManifest finalManifest;
   progress("Checking the source folder did not change", 52);
   if (!hashSourceTree(m_sourceDirectory, &finalManifest, m_cancelRequested,
-                      &error, progress) ||
+                      &error, progress, 52, 54) ||
       finalManifest.sha256 != manifest.sha256) {
     emit preparationFinished(false, {}, error.isEmpty()
         ? "The source folder changed during image preparation; retry after it is stable."
