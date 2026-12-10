@@ -57,8 +57,10 @@ VmLaunchOptions VmLaunchOptions::fromSettings() {
             opts.coldBoot = false;
             opts.snapshotOverlayPath = disposableBacking.toStdString();
         } else {
-            opts.coldBoot = true;
-            opts.snapshotOverlayPath = "__cold_boot__";
+            // Development disposable sessions must branch from initialized
+            // Android userdata, never from the raw, uninitialized eMMC image.
+            opts.coldBoot = false;
+            opts.snapshotOverlayPath = "__disposable_persistent__";
         }
         opts.snapshotName.clear();
     }
@@ -207,7 +209,12 @@ QemuConfigParameters VmConfigurationBuilder::build(
     }
 
     if (!options.coldBoot) {
-        if (!options.snapshotOverlayPath.empty() &&
+        if (options.snapshotOverlayPath == "__disposable_persistent__") {
+            params.diskImagePath =
+                (romDir / ("persistent_overlay_" + options.graphicsMode + ".qcow2"))
+                    .string();
+            params.loadVmSnapshot.clear();
+        } else if (!options.snapshotOverlayPath.empty() &&
             options.snapshotOverlayPath != "auto" &&
             options.snapshotOverlayPath != "__cold_boot__" &&
             std::filesystem::exists(options.snapshotOverlayPath)) {

@@ -13,7 +13,9 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileDialog>
+#include <QFile>
 #include <QFileInfo>
+#include <QFile>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -29,11 +31,11 @@
 #include <QSignalBlocker>
 #include <QStatusBar>
 #include <QTimer>
+#include <QUuid>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <filesystem>
 #include <fstream>
-#include <thread>
 
 namespace {
 
@@ -74,6 +76,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   QString romsDir = QCoreApplication::applicationDirPath() + "/roms";
   m_romManager = std::make_unique<RomManager>(romsDir.toStdString());
   m_vmManager = new VmManager(this);
+  LOG_LAUNCHER_INFO("MainWindow startup stage: VmManager constructed");
 
   // Track active VM state changes
   connect(m_vmManager, &VmManager::vmStateChanged, this,
@@ -98,15 +101,23 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
           &VmManager::sendKeyEvent);
 
   setupUi();
+  LOG_LAUNCHER_INFO("MainWindow startup stage: UI constructed");
   refreshSnapshotsList();
+  LOG_LAUNCHER_INFO("MainWindow startup stage: snapshot scan dispatched");
   syncHardwareControlsFromConfig();
 
   m_sidebarList->setCurrentRow(0);
   loadRomsList();
   updateDashboardStats();
+  LOG_LAUNCHER_INFO("MainWindow startup stage: ROM list and dashboard populated");
 }
 
 MainWindow::~MainWindow() {
+  if (m_snapshotScanProcess &&
+      m_snapshotScanProcess->state() != QProcess::NotRunning) {
+    m_snapshotScanProcess->kill();
+    m_snapshotScanProcess->waitForFinished(1000);
+  }
   if (m_sdImagePreparer) {
     m_sdImagePreparer->cancel();
     m_sdImagePreparer->wait();
@@ -1082,7 +1093,7 @@ void MainWindow::setupSettingsPage() {
   // Offline native SD folder source (Windows -> FAT16 removable card).
   QSettings settings("CustomAndroidEmulator", "Launcher");
   m_nativeSdSharingCheckBox = new QCheckBox(
-      "Share folder on an offline, read-only native SD card", this);
+      "Share folder on an offline, read-only 32 GiB FAT32 SD card", this);
   const bool nativeSdEnabled = settings.value("nativeSdSharingEnabled", true).toBool();
   m_nativeSdSharingCheckBox->setChecked(nativeSdEnabled);
   m_vmManager->setNativeSdSharingEnabled(nativeSdEnabled);
@@ -1105,6 +1116,28 @@ void MainWindow::setupSettingsPage() {
             }
           });
   formLayout->addRow("Removable SD sharing:", m_nativeSdSharingCheckBox);
+
+  m_storageModeCombo = new QComboBox(this);
+  m_storageModeCombo->addItem("Development session (discard Android writes)", "development");
+  m_storageModeCombo->addItem("Persistent Android storage", "persistent");
+  const QString savedStorageMode =
+      settings.value("androidStorageMode", "development").toString();
+  const int storageModeIndex = m_storageModeCombo->findData(savedStorageMode);
+  m_storageModeCombo->setCurrentIndex(storageModeIndex >= 0 ? storageModeIndex : 0);
+  if (m_vmManager) {
+    m_vmManager->setDisposableDevelopmentStorage(
+        m_storageModeCombo->currentData().toString() == "development");
+  }
+  connect(m_storageModeCombo,
+          QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+          [this](int index) {
+            const QString mode = m_storageModeCombo->itemData(index).toString();
+            QSettings s("CustomAndroidEmulator", "Launcher");
+            s.setValue("androidStorageMode", mode);
+            if (m_vmManager)
+              m_vmManager->setDisposableDevelopmentStorage(mode == "development");
+          });
+  formLayout->addRow("Android storage mode:", m_storageModeCombo);
 
   auto *sharedLayout = new QHBoxLayout();
   m_sharedFolderLineEdit = new QLineEdit(this);
@@ -1296,13 +1329,14 @@ void MainWindow::setupSnapshotsPage() {
 }
 
 void MainWindow::refreshSnapshotsList() {
-  struct SnapEntry {
-    QString fileName;
-    QString fullPath;
-    QString tag;
-    QString vmSize;
-    QString date;
-  };
+  if (m_snapshotScanProcess &&
+      m_snapshotScanProcess->state() != QProcess::NotRunning) {
+    return;
+  }
+  if (m_snapshotScanProcess) {
+    m_snapshotScanProcess->deleteLater();
+    m_snapshotScanProcess = nullptr;
+  }
   if (m_snapshotStatusLabel) {
     m_snapshotStatusLabel->setText("Scanning QCOW2 overlays in background...");
   }
@@ -1310,88 +1344,145 @@ void MainWindow::refreshSnapshotsList() {
     m_refreshSnapshotsBtn->setEnabled(false);
   }
 
-  std::thread([this]() {
-    QList<SnapEntry> entries;
-    QDir workDir("C:/qemu_work");
-    QStringList qcow2Files =
-        workDir.entryList({"*.qcow2"}, QDir::Files, QDir::Name);
-    QString qemuImg = "C:/msys64/mingw64/bin/qemu-img.exe";
-    if (!QFileInfo::exists(qemuImg)) {
-      qemuImg = "qemu-img.exe";
-    }
+  m_snapshotEntries.clear();
+  m_snapshotScanIndex = 0;
+  QDir workDir("C:/qemu_work");
+  m_snapshotScanFiles =
+      workDir.entryList({"*.qcow2"}, QDir::Files, QDir::Name);
+  m_snapshotScanFileCount = m_snapshotScanFiles.size();
+  processNextSnapshotFile();
+}
 
-    for (const QString &fn : qcow2Files) {
-      if (fn.startsWith("session_"))
-        continue;
-      QString fullPath = workDir.absoluteFilePath(fn);
-      QProcess proc;
-      proc.start(qemuImg, {"snapshot", "-l", fullPath});
-      if (!proc.waitForFinished(3000))
-        continue;
-      QString out = QString::fromUtf8(proc.readAllStandardOutput());
-      for (const QString &line : out.split('\n', Qt::SkipEmptyParts)) {
-        QString trimmed = line.trimmed();
-        if (trimmed.isEmpty() || trimmed.startsWith("Snapshot list:") ||
-            trimmed.startsWith("ID "))
-          continue;
-        QStringList cols = trimmed.split(QRegularExpression("\\s+"));
-        if (cols.size() >= 5) {
-          entries.push_back(
-              {fn, fullPath, cols[1], cols[2], cols[3] + " " + cols[4]});
-        }
-      }
-    }
+void MainWindow::processNextSnapshotFile() {
+  while (m_snapshotScanIndex < m_snapshotScanFiles.size() &&
+         m_snapshotScanFiles[m_snapshotScanIndex].startsWith("session_")) {
+    ++m_snapshotScanIndex;
+  }
+  if (m_snapshotScanIndex >= m_snapshotScanFiles.size()) {
+    completeSnapshotScan();
+    return;
+  }
 
-    const int fileCount = qcow2Files.size();
-    QMetaObject::invokeMethod(
-        this,
-        [this, entries = std::move(entries), fileCount]() {
-          if (m_refreshSnapshotsBtn) {
-            m_refreshSnapshotsBtn->setEnabled(true);
-          }
-          if (m_snapshotsTable) {
-            m_snapshotsTable->setRowCount(entries.size());
-            for (int i = 0; i < entries.size(); ++i) {
-              m_snapshotsTable->setItem(
-                  i, 0, new QTableWidgetItem(entries[i].fileName));
-              m_snapshotsTable->setItem(i, 1,
-                                        new QTableWidgetItem(entries[i].tag));
-              m_snapshotsTable->setItem(
-                  i, 2, new QTableWidgetItem(entries[i].vmSize));
-              m_snapshotsTable->setItem(i, 3,
-                                        new QTableWidgetItem(entries[i].date));
-              m_snapshotsTable->setItem(
-                  i, 4, new QTableWidgetItem(entries[i].fullPath));
+  const QString fileName = m_snapshotScanFiles[m_snapshotScanIndex];
+  const QString fullPath =
+      QDir("C:/qemu_work").absoluteFilePath(fileName);
+  QString qemuImg = "C:/msys64/mingw64/bin/qemu-img.exe";
+  if (!QFileInfo::exists(qemuImg)) qemuImg = "qemu-img.exe";
+  const QStringList args{"snapshot", "-l", fullPath};
+  const QString outputPath = QDir(QDir::tempPath()).filePath(
+      "launcher-snapshot-" +
+      QUuid::createUuid().toString(QUuid::WithoutBraces) + ".log");
+
+  auto *process = new QProcess(this);
+  m_snapshotScanProcess = process;
+  process->setProcessChannelMode(QProcess::MergedChannels);
+  process->setStandardInputFile(QProcess::nullDevice());
+  process->setStandardOutputFile(outputPath, QIODevice::Truncate);
+  connect(process,
+          qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+          [this, process, fileName, fullPath, outputPath](int exitCode,
+                                               QProcess::ExitStatus status) {
+            if (process != m_snapshotScanProcess) return;
+            QFile outputFile(outputPath);
+            QByteArray outputBytes;
+            if (outputFile.open(QIODevice::ReadOnly)) {
+              outputBytes = outputFile.readAll();
+              outputFile.close();
             }
-          }
-          if (m_snapshotStatusLabel) {
-            m_snapshotStatusLabel->setText(
-                QString(
-                    "Found %1 saved VM snapshot(s) across %2 QCOW2 file(s).")
-                    .arg(entries.size())
-                    .arg(fileCount));
-          }
-
-          auto populateSnapCombo = [&entries](QComboBox *combo) {
-            if (!combo)
+            QFile::remove(outputPath);
+            const QString output = QString::fromUtf8(outputBytes);
+            if (status == QProcess::NormalExit && exitCode == 0) {
+              for (const QString &line : output.split('\n', Qt::SkipEmptyParts)) {
+                const QString trimmed = line.trimmed();
+                if (trimmed.isEmpty() || trimmed.startsWith("Snapshot list:") ||
+                    trimmed.startsWith("ID "))
+                  continue;
+                const QStringList cols =
+                    trimmed.split(QRegularExpression("\\s+"));
+                if (cols.size() >= 5) {
+                  m_snapshotEntries.push_back(
+                      {fileName, fullPath, cols[1], cols[2],
+                       cols[3] + " " + cols[4]});
+                }
+              }
+            } else {
+              LOG_LAUNCHER_WARN(
+                  "Snapshot scan failed: executable='{}', args='{}', "
+                  "exitCode={}, output='{}'",
+                  process->program().toStdString(),
+                  process->arguments().join(" ").toStdString(), exitCode,
+                  output.trimmed().toStdString());
+            }
+            process->deleteLater();
+            m_snapshotScanProcess = nullptr;
+            ++m_snapshotScanIndex;
+            QTimer::singleShot(0, this, &MainWindow::processNextSnapshotFile);
+          });
+  connect(process, &QProcess::errorOccurred, this,
+          [this, process, fullPath, outputPath](QProcess::ProcessError error) {
+            if (error != QProcess::FailedToStart ||
+                process != m_snapshotScanProcess)
               return;
-            QSignalBlocker blocker(combo);
-            combo->clear();
-            combo->addItem("Auto (Best for Mode)", QStringList{"auto", ""});
-            combo->addItem("Cold Boot (Fresh Ephemeral Overlay)",
-                           QStringList{"__cold_boot__", ""});
-            for (const auto &e : entries) {
-              combo->addItem(
-                  QString("%1 :: %2 (%3)").arg(e.fileName, e.tag, e.vmSize),
-                  QStringList{e.fullPath, e.tag});
-            }
-          };
-          populateSnapCombo(m_dashSnapshotCombo);
-          populateSnapCombo(m_settingsSnapshotCombo);
-          syncHardwareControlsFromConfig();
-        },
-        Qt::QueuedConnection);
-  }).detach();
+            LOG_LAUNCHER_ERROR(
+                "Snapshot qemu-img did not start: executable='{}', args='{}', "
+                "cwd='{}', errorCode={}, error='{}'",
+                process->program().toStdString(),
+                process->arguments().join(" ").toStdString(),
+                QDir::currentPath().toStdString(), static_cast<int>(error),
+                process->errorString().toStdString());
+            QFile::remove(outputPath);
+            process->deleteLater();
+            m_snapshotScanProcess = nullptr;
+            ++m_snapshotScanIndex;
+            QTimer::singleShot(0, this, &MainWindow::processNextSnapshotFile);
+          });
+  process->start(qemuImg, args);
+  QTimer::singleShot(5000, this, [this, process, fullPath]() {
+    if (process == m_snapshotScanProcess &&
+        process->state() != QProcess::NotRunning) {
+      LOG_LAUNCHER_WARN("Snapshot qemu-img timed out for '{}'",
+                        fullPath.toStdString());
+      process->kill();
+    }
+  });
+}
+
+void MainWindow::completeSnapshotScan() {
+  if (m_refreshSnapshotsBtn) m_refreshSnapshotsBtn->setEnabled(true);
+  if (m_snapshotsTable) {
+    m_snapshotsTable->setRowCount(m_snapshotEntries.size());
+    for (int i = 0; i < m_snapshotEntries.size(); ++i) {
+      const auto &entry = m_snapshotEntries[i];
+      m_snapshotsTable->setItem(i, 0, new QTableWidgetItem(entry.fileName));
+      m_snapshotsTable->setItem(i, 1, new QTableWidgetItem(entry.tag));
+      m_snapshotsTable->setItem(i, 2, new QTableWidgetItem(entry.vmSize));
+      m_snapshotsTable->setItem(i, 3, new QTableWidgetItem(entry.date));
+      m_snapshotsTable->setItem(i, 4, new QTableWidgetItem(entry.fullPath));
+    }
+  }
+  if (m_snapshotStatusLabel) {
+    m_snapshotStatusLabel->setText(
+        QString("Found %1 saved VM snapshot(s) across %2 QCOW2 file(s).")
+            .arg(m_snapshotEntries.size())
+            .arg(m_snapshotScanFileCount));
+  }
+
+  auto populateSnapCombo = [this](QComboBox *combo) {
+    if (!combo) return;
+    QSignalBlocker blocker(combo);
+    combo->clear();
+    combo->addItem("Auto (Best for Mode)", QStringList{"auto", ""});
+    combo->addItem("Cold Boot (Fresh Ephemeral Overlay)",
+                   QStringList{"__cold_boot__", ""});
+    for (const auto &entry : m_snapshotEntries) {
+      combo->addItem(QString("%1 :: %2 (%3)")
+                         .arg(entry.fileName, entry.tag, entry.vmSize),
+                     QStringList{entry.fullPath, entry.tag});
+    }
+  };
+  populateSnapCombo(m_dashSnapshotCombo);
+  populateSnapCombo(m_settingsSnapshotCombo);
+  syncHardwareControlsFromConfig();
 }
 
 void MainWindow::onUseSelectedSnapshotClicked() {

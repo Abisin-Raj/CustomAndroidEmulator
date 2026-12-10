@@ -130,6 +130,12 @@ bool VmManager::startVm(const std::string &romName,
   VmLaunchOptions launchOptions = options;
   launchOptions.nativeSdSharingEnabled = m_nativeSdSharingEnabled;
   launchOptions.nativeSdImagePath = m_nativeSdImagePath.toStdString();
+  if (m_disposableDevelopmentStorage) {
+    launchOptions.persistentMode = false;
+    launchOptions.coldBoot = false;
+    launchOptions.snapshotOverlayPath = "__disposable_persistent__";
+    launchOptions.snapshotName.clear();
+  }
   std::string qemuPath = launchOptions.nativeSdSharingEnabled
                              ? QemuDetector::detectNativeSdQemuPath()
                              : QemuDetector::detectQemuPath();
@@ -222,6 +228,23 @@ bool VmManager::startVm(const std::string &romName,
   QemuConfigParameters params = VmConfigurationBuilder::build(
       romDir, profile, tempKernelPath.string(),
       hasRamdisk ? tempRamdiskPath.string() : "", launchOptions);
+  if (!launchOptions.persistentMode &&
+      launchOptions.snapshotOverlayPath == "__disposable_persistent__") {
+    const std::filesystem::path initializedOverlay =
+        romDir / ("persistent_overlay_" + params.graphicsMode + ".qcow2");
+    if (!std::filesystem::is_regular_file(initializedOverlay)) {
+      LOG_QEMU_ERROR(
+          "Disposable boot refused: initialized per-ROM overlay is missing: {}",
+          initializedOverlay.string());
+      BootAssetLoader::cleanTempAssets(tempDir);
+      return false;
+    }
+    params.diskImagePath = initializedOverlay.string();
+    params.loadVmSnapshot.clear();
+    params.baseDiskPath.clear();
+    LOG_QEMU_INFO("Disposable boot backing selected: {}",
+                  initializedOverlay.string());
+  }
   if (params.logging.mode == "diagnostic") {
     params.logging.supportsDeviceLogLevels =
         QemuDetector::supportsDeviceLogging(qemuPath);
@@ -240,7 +263,7 @@ bool VmManager::startVm(const std::string &romName,
   const std::filesystem::path persistentOv =
       romDir / ("persistent_overlay_" + params.graphicsMode + ".qcow2");
   const bool canUsePersistent =
-      options.persistentMode &&
+      launchOptions.persistentMode &&
       (std::filesystem::exists(persistentOv) || params.loadVmSnapshot.empty());
   if (canUsePersistent && std::filesystem::exists(persistentOv)) {
     params.loadVmSnapshot.clear();
@@ -394,9 +417,9 @@ bool VmManager::startVm(const std::string &romName,
   const bool isSwiftShaderLike = (m_activeGraphicsMode == "angle_d3d11" ||
                                   m_activeGraphicsMode == "swiftshader");
   const bool useFastSwiftShaderScatter =
-      (isSwiftShaderLike && !options.coldBoot &&
-       (options.snapshotOverlayPath.find("fast") != std::string::npos ||
-        (options.snapshotOverlayPath == "auto" && m_activeCpuCores == 4 &&
+      (isSwiftShaderLike && !launchOptions.coldBoot &&
+       (launchOptions.snapshotOverlayPath.find("fast") != std::string::npos ||
+        (launchOptions.snapshotOverlayPath == "auto" && m_activeCpuCores == 4 &&
          (std::filesystem::exists("C:/qemu_work/emmc_overlay_angle_d3d11_fast.qcow2") ||
           std::filesystem::exists("C:/qemu_work/emmc_overlay_swiftshader_fast.qcow2")))) &&
        std::filesystem::exists("C:/qemu_work/swiftshader_fast_scatterlist.json"));
@@ -406,10 +429,10 @@ bool VmManager::startVm(const std::string &romName,
          "core_scatterlist.json");
   const bool useStaticAdrenoScatter =
       (m_activeGraphicsMode == "adreno" && m_activeCpuCores == 1 &&
-       !options.coldBoot &&
+       !launchOptions.coldBoot &&
        std::filesystem::exists("scratch/stage1_scatterlist_result.json"));
   const bool useStaticSwiftShaderScatter =
-      (isSwiftShaderLike && !options.coldBoot &&
+      (isSwiftShaderLike && !launchOptions.coldBoot &&
        std::filesystem::exists(swiftshaderPlaneJson));
   bool interceptEnabled = false;
   if (isVirtioGpu) {

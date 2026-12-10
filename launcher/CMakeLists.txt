@@ -1,4 +1,4 @@
-add_executable(launcher
+qt_add_executable(launcher WIN32
     src/main.cpp
     src/mainwindow.cpp
     src/mainwindow.h

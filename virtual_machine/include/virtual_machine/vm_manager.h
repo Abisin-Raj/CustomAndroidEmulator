@@ -39,6 +39,7 @@ public:
     QString sharedFolderPath() const { return m_sharedFolderPath; }
     void setNativeSdSharingEnabled(bool enabled) { m_nativeSdSharingEnabled = enabled; }
     void setNativeSdImagePath(const QString& path) { m_nativeSdImagePath = path; }
+    void setDisposableDevelopmentStorage(bool enabled) { m_disposableDevelopmentStorage = enabled; }
     void triggerSharedFolderSync();
 
     /**
@@ -120,6 +121,7 @@ private:
     QString m_sharedFolderPath;
     QString m_nativeSdImagePath;
     bool m_nativeSdSharingEnabled = false;
+    bool m_disposableDevelopmentStorage = true;
     class QFileSystemWatcher* m_sharedWatcher = nullptr;
     class QTimer* m_sharedSyncTimer = nullptr;
     std::atomic<bool> m_sharedSyncStop{false};

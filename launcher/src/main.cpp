@@ -9,9 +9,23 @@ int main(int argc, char* argv[]) {
     LOG_LAUNCHER_INFO("Initializing launcher UI...");
 
     QApplication app(argc, argv);
+    LOG_LAUNCHER_INFO("Qt application initialized; platform='{}', args={}",
+                      QApplication::platformName().toStdString(), argc);
 
     MainWindow mainWindow;
+    LOG_LAUNCHER_INFO("MainWindow constructed; size={}x{}, minimum={}x{}",
+                      mainWindow.width(), mainWindow.height(),
+                      mainWindow.minimumWidth(), mainWindow.minimumHeight());
     mainWindow.show();
+    LOG_LAUNCHER_INFO("MainWindow show() returned; visible={}, minimized={}",
+                      mainWindow.isVisible(), mainWindow.isMinimized());
+    LOG_LAUNCHER_INFO("MainWindow native window ID={}",
+                      static_cast<qulonglong>(mainWindow.winId()));
+    QTimer::singleShot(0, &mainWindow, [&mainWindow]() {
+        LOG_LAUNCHER_INFO("First UI event-loop turn; visible={}, size={}x{}",
+                          mainWindow.isVisible(), mainWindow.width(),
+                          mainWindow.height());
+    });
 
     // Support --autoboot <rom_name> argument to start VM without blocking initial paint
     QStringList args = QApplication::arguments();
