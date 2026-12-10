@@ -46,6 +46,7 @@ target_include_directories(emulator_runtime PUBLIC
 )
 
 target_link_libraries(emulator_runtime PUBLIC
+    core
     emulator_input
     emulator_logger
     emulator_gdb

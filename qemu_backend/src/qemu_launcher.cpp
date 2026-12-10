@@ -2,10 +2,12 @@
 #include "core/logger.h"
 #include <QTextStream>
 
-void QemuLauncher::enableGdbStub(quint16 port) {
+void QemuLauncher::enableGdbStub(quint16 port, bool pauseGuest) {
     m_gdbPort    = port;
     m_gdbEnabled = true;
-    spdlog::info("[QEMU] GDB stub enabled on port {}. Guest will start paused (-S).", port);
+    m_pauseGuest = pauseGuest;
+    LOG_QEMU_INFO("QemuLauncher: GDB stub enabled on :{}; initial pause={}",
+                  port, pauseGuest);
 }
 
 QemuLauncher::QemuLauncher(QObject* parent)
@@ -25,14 +27,19 @@ bool QemuLauncher::start(const std::string& qemuPath, const QStringList& args) {
         return false;
     }
 
-    // Inject GDB stub arguments when interception is enabled:
-    // -gdb tcp::PORT instructs QEMU to listen for a GDB connection
-    // -S pauses the guest at startup until the GDB client sends 'continue'
+    // -S is needed for preboot patching (for example SMC interception).
+    // DRM discovery runs asynchronously against an already-running guest.
     QStringList effectiveArgs = args;
     if (m_gdbEnabled) {
-        effectiveArgs << "-gdb" << QString("tcp::%1").arg(m_gdbPort)
-                      << "-S";
-        LOG_QEMU_INFO("QemuLauncher: GDB interception active — QEMU will pause for GDB on port {}", m_gdbPort);
+        effectiveArgs << "-gdb" << QString("tcp::%1").arg(m_gdbPort);
+        if (m_pauseGuest) {
+            effectiveArgs << "-S";
+            LOG_QEMU_INFO("QemuLauncher: GDB preboot mode; guest paused on :{}",
+                          m_gdbPort);
+        } else {
+            LOG_QEMU_INFO("QemuLauncher: GDB diagnostic mode; guest starts running on :{}",
+                          m_gdbPort);
+        }
     }
 
     LOG_QEMU_INFO("QemuLauncher: Executing: {} {}", qemuPath, effectiveArgs.join(" ").toStdString());

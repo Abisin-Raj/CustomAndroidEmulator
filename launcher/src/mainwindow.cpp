@@ -59,6 +59,50 @@ void populateCoresCombo(QComboBox *combo) {
   combo->addItem("8 Cores (SM6150 Octa)", 8);
 }
 
+QString resolvedQemuWorkDir() {
+  const QString overridePath =
+      qEnvironmentVariable("CUSTOM_ANDROID_QEMU_WORK_DIR").trimmed();
+  if (!overridePath.isEmpty()) return QDir::cleanPath(overridePath);
+
+  const QStringList candidates = {"Z:/Projects/qemu_work", "C:/qemu_work"};
+  for (const QString &candidate : candidates) {
+    if (QDir(candidate).exists()) return QDir::cleanPath(candidate);
+  }
+  return QDir::cleanPath(candidates.first());
+}
+
+QString resolvedQemuImgPath() {
+  const QString overridePath =
+      qEnvironmentVariable("CUSTOM_ANDROID_QEMU_IMG").trimmed();
+  if (!overridePath.isEmpty() && QFileInfo::exists(overridePath))
+    return QDir::cleanPath(overridePath);
+
+  const QString configuredQemu =
+      QString::fromStdString(core::ConfigManager::getQemuPath());
+  if (!configuredQemu.isEmpty()) {
+    const QString sibling = QFileInfo(configuredQemu).dir().filePath("qemu-img.exe");
+    if (QFileInfo::exists(sibling)) return QDir::cleanPath(sibling);
+  }
+
+  const QString fromPath = QStandardPaths::findExecutable("qemu-img.exe");
+  if (!fromPath.isEmpty()) return fromPath;
+
+  const QStringList fallbacks = {
+      "C:/msys64/mingw64/bin/qemu-img.exe",
+      "C:/Program Files/qemu/qemu-img.exe"};
+  for (const QString &candidate : fallbacks) {
+    if (QFileInfo::exists(candidate)) return QDir::cleanPath(candidate);
+  }
+  return QStandardPaths::findExecutable("qemu-img");
+}
+
+QString launcherSettingsOrganization() {
+  const QString overrideName =
+      qEnvironmentVariable("CUSTOM_ANDROID_EMULATOR_QSETTINGS_ORG").trimmed();
+  return overrideName.isEmpty() ? QStringLiteral("CustomAndroidEmulator")
+                                : overrideName;
+}
+
 QString graphicsDisplayName(const std::string &mode) {
   if (mode == "angle_d3d11")
     return "Windows GPU (ANGLE D3D11)";
@@ -1126,15 +1170,21 @@ void MainWindow::setupSettingsPage() {
   formLayout->addRow("Custom QEMU Path:", qemuLayout);
 
   // Offline native SD folder source (Windows -> FAT16 removable card).
-  QSettings settings("CustomAndroidEmulator", "Launcher");
+  QSettings settings(launcherSettingsOrganization(), "Launcher");
   m_nativeSdSharingCheckBox = new QCheckBox(
       "Share folder on an offline, read-only 32 GiB FAT32 SD card", this);
-  const bool nativeSdEnabled = settings.value("nativeSdSharingEnabled", true).toBool();
+  const QString sdEnabledOverride =
+      qEnvironmentVariable("CUSTOM_ANDROID_NATIVE_SD_ENABLED").trimmed();
+  const bool nativeSdEnabled =
+      sdEnabledOverride.isEmpty()
+          ? settings.value("nativeSdSharingEnabled", true).toBool()
+          : (sdEnabledOverride == "1" ||
+             sdEnabledOverride.compare("true", Qt::CaseInsensitive) == 0);
   m_nativeSdSharingCheckBox->setChecked(nativeSdEnabled);
   m_vmManager->setNativeSdSharingEnabled(nativeSdEnabled);
   connect(m_nativeSdSharingCheckBox, &QCheckBox::toggled, this,
           [this](bool enabled) {
-            QSettings s("CustomAndroidEmulator", "Launcher");
+            QSettings s(launcherSettingsOrganization(), "Launcher");
             s.setValue("nativeSdSharingEnabled", enabled);
             if (m_vmManager) m_vmManager->setNativeSdSharingEnabled(enabled);
             if (m_sharedFolderLineEdit) m_sharedFolderLineEdit->setEnabled(enabled);
@@ -1158,7 +1208,9 @@ void MainWindow::setupSettingsPage() {
   m_storageModeCombo->addItem(
       "Development/test storage (disposable session)", "development");
   QString savedStorageMode =
-      settings.value("androidStorageMode", "normal").toString();
+      qEnvironmentVariable("CUSTOM_ANDROID_STORAGE_MODE").trimmed();
+  if (savedStorageMode.isEmpty())
+    savedStorageMode = settings.value("androidStorageMode", "normal").toString();
   if (savedStorageMode == "persistent")
     savedStorageMode = "normal";
   if (savedStorageMode != "normal" && savedStorageMode != "development")
@@ -1184,7 +1236,7 @@ void MainWindow::setupSettingsPage() {
           QOverload<int>::of(&QComboBox::currentIndexChanged), this,
           [this](int index) {
             const QString mode = m_storageModeCombo->itemData(index).toString();
-            QSettings s("CustomAndroidEmulator", "Launcher");
+            QSettings s(launcherSettingsOrganization(), "Launcher");
             s.setValue("androidStorageMode", mode);
             if (m_vmManager)
               m_vmManager->setDisposableDevelopmentStorage(mode == "development");
@@ -1201,7 +1253,10 @@ void MainWindow::setupSettingsPage() {
 
   auto *sharedLayout = new QHBoxLayout();
   m_sharedFolderLineEdit = new QLineEdit(this);
-  QString savedShared = settings.value("sharedFolderPath", "").toString();
+  QString savedShared =
+      qEnvironmentVariable("CUSTOM_ANDROID_NATIVE_SD_SOURCE").trimmed();
+  if (savedShared.isEmpty())
+    savedShared = settings.value("sharedFolderPath", "").toString();
   m_sharedFolderLineEdit->setText(savedShared);
   m_sharedFolderLineEdit->setPlaceholderText(
       "Choose a Windows folder; files are imported while Android is off");
@@ -1210,7 +1265,7 @@ void MainWindow::setupSettingsPage() {
   }
   connect(m_sharedFolderLineEdit, &QLineEdit::textChanged, this,
           [this](const QString &text) {
-            QSettings s("CustomAndroidEmulator", "Launcher");
+            QSettings s(launcherSettingsOrganization(), "Launcher");
             s.setValue("sharedFolderPath", text.trimmed());
             if (m_vmManager) {
               m_vmManager->setSharedFolderPath(text.trimmed());
@@ -1237,8 +1292,11 @@ void MainWindow::setupSettingsPage() {
 
   auto *sdLocationLayout = new QHBoxLayout();
   m_sdStoragePathLineEdit = new QLineEdit(this);
-  const QString savedSdLocation = settings.value(
-      "nativeSdStorageDirectory", defaultSdStorageDirectory()).toString();
+  QString savedSdLocation =
+      qEnvironmentVariable("CUSTOM_ANDROID_NATIVE_SD_CACHE").trimmed();
+  if (savedSdLocation.isEmpty())
+    savedSdLocation = settings.value(
+        "nativeSdStorageDirectory", defaultSdStorageDirectory()).toString();
   m_sdStoragePathLineEdit->setText(savedSdLocation);
   m_sdStoragePathLineEdit->setReadOnly(true);
   m_browseSdStorageBtn = new QPushButton("Browse...", this);
@@ -1432,7 +1490,7 @@ void MainWindow::refreshSnapshotsList() {
 
   m_snapshotEntries.clear();
   m_snapshotScanIndex = 0;
-  QDir workDir("Z:/Projects/qemu_work");
+  const QDir workDir(resolvedQemuWorkDir());
   m_snapshotScanFiles =
       workDir.entryList({"*.qcow2"}, QDir::Files, QDir::Name);
   m_snapshotScanFileCount = m_snapshotScanFiles.size();
@@ -1450,10 +1508,15 @@ void MainWindow::processNextSnapshotFile() {
   }
 
   const QString fileName = m_snapshotScanFiles[m_snapshotScanIndex];
-  const QString fullPath =
-      QDir("Z:/Projects/qemu_work").absoluteFilePath(fileName);
-  QString qemuImg = "C:/msys64/mingw64/bin/qemu-img.exe";
-  if (!QFileInfo::exists(qemuImg)) qemuImg = "qemu-img.exe";
+  const QString fullPath = QDir(resolvedQemuWorkDir()).absoluteFilePath(fileName);
+  const QString qemuImg = resolvedQemuImgPath();
+  if (qemuImg.isEmpty()) {
+    LOG_LAUNCHER_WARN("Snapshot scan skipped for '{}': qemu-img was not found.",
+                      fullPath.toStdString());
+    ++m_snapshotScanIndex;
+    QTimer::singleShot(0, this, &MainWindow::processNextSnapshotFile);
+    return;
+  }
   const QStringList args{"snapshot", "-l", fullPath};
   const QString outputPath = QDir(QDir::tempPath()).filePath(
       "launcher-snapshot-" +
@@ -1773,7 +1836,7 @@ void MainWindow::onChangeSdStorageLocationClicked() {
                          "Stop Android and finish SD preparation before changing this location.");
     return;
   }
-  QSettings settings("CustomAndroidEmulator", "Launcher");
+  QSettings settings(launcherSettingsOrganization(), "Launcher");
   const QString current = settings.value(
       "nativeSdStorageDirectory", defaultSdStorageDirectory()).toString();
   auto restoreCurrentLocation = [this, &current]() {

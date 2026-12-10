@@ -4,6 +4,9 @@
 #endif
 #include <spdlog/spdlog.h>
 #include <spdlog/fmt/fmt.h>
+#ifdef ERROR
+#undef ERROR
+#endif
 #include "logger/api/unified_logger.h"
 
 namespace core {

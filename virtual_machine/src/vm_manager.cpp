@@ -40,6 +40,11 @@
 namespace {
 
 std::string findQemuImgPath(const std::string &qemuExePath) {
+  const QString overridePath =
+      qEnvironmentVariable("CUSTOM_ANDROID_QEMU_IMG").trimmed();
+  if (!overridePath.isEmpty() && QFileInfo::exists(overridePath))
+    return QDir::cleanPath(overridePath).toStdString();
+
   if (!qemuExePath.empty()) {
     auto sibling =
         std::filesystem::path(qemuExePath).parent_path() / "qemu-img.exe";
@@ -504,9 +509,9 @@ bool VmManager::startVm(const std::string &romName,
     // CustomAndroidQEMU provides native [QE-SCM]; keep GDB :1294 free for
     // DrmScanoutTracker.
       if (!useStaticAdrenoScatter && !useStaticSwiftShaderScatter) {
-        m_launcher->enableGdbStub(1294);
+        m_launcher->enableGdbStub(1294, false);
         LOG_QEMU_INFO("VmManager: Enabled GDB stub on :1294 for one-shot DRM "
-                      "plane discovery");
+                      "plane discovery; guest remains unpaused");
       }
     } else {
       const kernel_analysis::SymbolResolver &resolver =
@@ -540,9 +545,9 @@ bool VmManager::startVm(const std::string &romName,
                       "qcom_scm_set_warm_boot_addr resolved at 0x{:016x}",
                       scmFuncAddr);
       } else if (isDrmMode && !useStaticAdrenoScatter) {
-        m_launcher->enableGdbStub(1294);
+        m_launcher->enableGdbStub(1294, false);
         LOG_QEMU_INFO("VmManager: Enabled GDB stub on :1294 for one-shot DRM "
-                      "plane discovery");
+                      "plane discovery; guest remains unpaused");
       } else {
         LOG_QEMU_WARN(
             "VmManager: qcom_scm_set_warm_boot_addr not found in System.map. "
@@ -1337,6 +1342,16 @@ bool VmManager::startVm(const std::string &romName,
             "VmManager: QMP session did not connect on :4444 for DRM scanout.");
         return;
       }
+      const auto initialStatus = qmp->QueryStatus(1000);
+      if (initialStatus.valid) {
+        LOG_QEMU_INFO(
+            "VmManager: QMP connected; startup runstate status='{}', running={}, singlestep={}",
+            initialStatus.status, initialStatus.running,
+            initialStatus.singlestep);
+      } else {
+        LOG_QEMU_WARN(
+            "VmManager: QMP connected, but query-status failed immediately after QEMU start.");
+      }
 
       emulator::runtime::AndroidDrmPixelSource drmSrc(
           emulator::runtime::AndroidDrmPixelSource::SourceMode::LIVE_QMP_MEMORY,
@@ -1371,6 +1386,8 @@ bool VmManager::startVm(const std::string &romName,
       } else {
         drmSrc.SetScanoutTracker(tracker);
         LOG_QEMU_INFO(
+            "VmManager: DRM scanout discovery started asynchronously; it does not gate Android boot.");
+        LOG_QEMU_INFO(
             "VmManager: Discovering active DRM scanout plane via GDB :{}...",
             gdbPort);
         const bool discovered =
@@ -1383,6 +1400,17 @@ bool VmManager::startVm(const std::string &romName,
               "VmManager: DRM scanout discovery timed out on GDB :{}.",
               gdbPort);
         }
+      }
+
+      const auto postDiscoveryStatus = qmp->QueryStatus(1000);
+      if (postDiscoveryStatus.valid) {
+        LOG_QEMU_INFO(
+            "VmManager: QMP runstate after DRM discovery: status='{}', running={}, singlestep={}",
+            postDiscoveryStatus.status, postDiscoveryStatus.running,
+            postDiscoveryStatus.singlestep);
+      } else {
+        LOG_QEMU_WARN(
+            "VmManager: QMP query-status failed after DRM discovery.");
       }
 
       if (!drmSrc.Initialize()) {

@@ -11,11 +11,9 @@ public:
     explicit QemuLauncher(QObject* parent = nullptr);
     ~QemuLauncher();
 
-    // Enable GDB stub interception. When set, QEMU will be started with:
-    //   -gdb tcp::port -S
-    // The guest is paused at start; caller must connect a GDB client and
-    // send 'continue' before the guest executes any code.
-    void enableGdbStub(quint16 port);
+    // Enable the GDB stub. Pause only when the caller needs preboot access to
+    // guest memory; diagnostic clients must not hold normal boot behind -S.
+    void enableGdbStub(quint16 port, bool pauseGuest = true);
     quint16 gdbPort() const { return m_gdbPort; }
     bool isGdbEnabled() const { return m_gdbEnabled; }
 
@@ -40,5 +38,6 @@ private:
     QProcess* m_process;
     quint16   m_gdbPort    = 1234;
     bool      m_gdbEnabled = false;
+    bool      m_pauseGuest = true;
 };
 

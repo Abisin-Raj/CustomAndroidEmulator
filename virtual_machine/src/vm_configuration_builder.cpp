@@ -3,6 +3,9 @@
 #include "core/logger.h"
 #include <QCoreApplication>
 #include <QDir>
+#include <QFileInfo>
+#include <QProcess>
+#include <QStandardPaths>
 #include <QProcessEnvironment>
 #include <nlohmann/json.hpp>
 #include <cstdio>
@@ -10,20 +13,49 @@
 
 namespace {
 
+QString findQemuImgPath() {
+    const QString overridePath =
+        qEnvironmentVariable("CUSTOM_ANDROID_QEMU_IMG").trimmed();
+    if (!overridePath.isEmpty() && QFileInfo::exists(overridePath))
+        return QDir::cleanPath(overridePath);
+
+    const QString configuredQemu = QString::fromStdString(
+        core::ConfigManager::getQemuPath());
+    if (!configuredQemu.isEmpty()) {
+        const QString sibling =
+            QFileInfo(configuredQemu).dir().filePath("qemu-img.exe");
+        if (QFileInfo::exists(sibling)) return QDir::cleanPath(sibling);
+    }
+
+    QString fromPath = QStandardPaths::findExecutable("qemu-img.exe");
+    if (fromPath.isEmpty()) fromPath = QStandardPaths::findExecutable("qemu-img");
+    if (!fromPath.isEmpty()) return fromPath;
+
+    const QStringList fallbacks = {
+        "C:/msys64/mingw64/bin/qemu-img.exe",
+        "C:/Program Files/qemu/qemu-img.exe"};
+    for (const QString &candidate : fallbacks) {
+        if (QFileInfo::exists(candidate)) return QDir::cleanPath(candidate);
+    }
+    return {};
+}
+
 bool hasQcow2Snapshot(const std::string& qcow2Path, const std::string& tag) {
     if (!std::filesystem::exists(qcow2Path)) return false;
-#ifdef _WIN32
-    std::string cmd = "\"C:\\msys64\\mingw64\\bin\\qemu-img.exe\" snapshot -l \"" + qcow2Path + "\" 2>nul";
-    FILE* pipe = _popen(cmd.c_str(), "r");
-    if (!pipe) return false;
-    std::string out;
-    char buf[512];
-    while (fgets(buf, sizeof(buf), pipe)) out += buf;
-    _pclose(pipe);
-    return out.find(tag) != std::string::npos;
-#else
-    return std::filesystem::file_size(qcow2Path) > (1024ULL * 1024ULL * 1024ULL);
-#endif
+    const QString qemuImg = findQemuImgPath();
+    if (qemuImg.isEmpty()) return false;
+
+    QProcess process;
+    process.setProcessChannelMode(QProcess::MergedChannels);
+    process.start(qemuImg, {"snapshot", "-l", QString::fromStdString(qcow2Path)});
+    if (!process.waitForStarted(3000) || !process.waitForFinished(10000)) {
+        process.kill();
+        process.waitForFinished(1000);
+        return false;
+    }
+    return process.exitStatus() == QProcess::NormalExit &&
+           process.exitCode() == 0 &&
+           process.readAllStandardOutput().contains(QByteArray::fromStdString(tag));
 }
 
 std::string firstExistingPath(const std::vector<std::string>& candidates, const std::string& fallback = "") {

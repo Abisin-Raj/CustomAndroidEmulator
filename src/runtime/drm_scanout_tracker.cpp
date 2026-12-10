@@ -1,5 +1,6 @@
 #include "drm_scanout_tracker.h"
 #include "src/gdb/gdb_session.h"
+#include "core/logger.h"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <chrono>
@@ -362,8 +363,12 @@ bool DrmScanoutTracker::DiscoverWithGdb(const std::string& gdb_host,
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }
     if (!gdb_ok) {
+        LOG_QEMU_WARN("DrmScanoutTracker: GDB connection to {}:{} failed; scanout discovery is skipped.",
+                      gdb_host, gdb_port);
         return false;
     }
+    LOG_QEMU_INFO("DrmScanoutTracker: GDB connected on :{}; installing DRM discovery breakpoint.",
+                  gdb_port);
 
     uint64_t hit_crtc_ptr = 0;
     gdb.GetBreakpointManager().SetHitCallback(
@@ -375,9 +380,12 @@ bool DrmScanoutTracker::DiscoverWithGdb(const std::string& gdb_host,
 
     // Use Z0 (software BP) so QEMU TCG catches sde_crtc commit regardless of which core runs it.
     if (!gdb.AddBreakpoint("sde_crtc_atomic_begin", kCommitHookVa, "One-shot active DRM plane discovery", true)) {
+        LOG_QEMU_WARN("DrmScanoutTracker: Could not install DRM discovery breakpoint on :{}.",
+                      gdb_port);
         gdb.Disconnect();
         return false;
     }
+    LOG_QEMU_INFO("DrmScanoutTracker: DRM discovery breakpoint installed; guest execution continues while waiting.");
 
     bool found = false;
     const int per_hit_wait = std::max(5, std::min(wait_seconds, 30));
@@ -429,6 +437,10 @@ bool DrmScanoutTracker::DiscoverWithGdb(const std::string& gdb_host,
 
     if (!found) {
         gdb.Interrupt();
+        LOG_QEMU_WARN("DrmScanoutTracker: DRM discovery deadline expired after {} seconds.",
+                      wait_seconds);
+    } else {
+        LOG_QEMU_INFO("DrmScanoutTracker: DRM scanout discovery completed.");
     }
     gdb.RemoveBreakpoint("sde_crtc_atomic_begin", true);
     gdb.ContinueAsync();

@@ -11,10 +11,16 @@
 #include <QStandardPaths>
 
 namespace {
-constexpr auto kSettingsOrg = "CustomAndroidEmulator";
 constexpr auto kSettingsApp = "Launcher";
 constexpr auto kMainOverlayKey = "androidMainStoragePath";
 constexpr auto kDefaultMainOverlay = "Z:/Projects/qemu_work/persistantStorage.qcow2";
+
+QString settingsOrganization() {
+    const QString overrideName =
+        qEnvironmentVariable("CUSTOM_ANDROID_EMULATOR_QSETTINGS_ORG").trimmed();
+    return overrideName.isEmpty() ? QStringLiteral("CustomAndroidEmulator")
+                                  : overrideName;
+}
 
 QString normalizedPath(const QString& path) {
     return QDir::cleanPath(QFileInfo(path).absoluteFilePath());
@@ -26,7 +32,7 @@ QString AndroidStorageManager::defaultMainOverlayPath() {
 }
 
 QString AndroidStorageManager::configuredMainOverlayPath() {
-    QSettings settings(kSettingsOrg, kSettingsApp);
+    QSettings settings(settingsOrganization(), kSettingsApp);
     return normalizedPath(settings.value(kMainOverlayKey,
                                          defaultMainOverlayPath()).toString());
 }
