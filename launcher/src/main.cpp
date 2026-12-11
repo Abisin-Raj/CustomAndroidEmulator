@@ -4,6 +4,14 @@
 #include "core/logger.h"
 #include "mainwindow.h"
 
+#ifdef _WIN32
+#include <windows.h>
+extern "C" {
+__declspec(dllexport) DWORD NvOptimusEnablement = 0x00000001;
+__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
+#endif
+
 int main(int argc, char* argv[]) {
     // Initialize shared logging system
     core::initLogger();

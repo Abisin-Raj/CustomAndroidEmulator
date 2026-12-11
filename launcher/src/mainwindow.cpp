@@ -2029,6 +2029,7 @@ void MainWindow::setupLogsPage() {
 
   m_logsTextEdit = new QTextEdit(this);
   m_logsTextEdit->setReadOnly(true);
+  m_logsTextEdit->document()->setMaximumBlockCount(2000);
   QFont monoFont("Courier New");
   monoFont.setStyleHint(QFont::Monospace);
   m_logsTextEdit->setFont(monoFont);
