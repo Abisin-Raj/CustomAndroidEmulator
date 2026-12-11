@@ -127,6 +127,9 @@ private:
 
     QString m_sharedFolderPath;
     QString m_nativeSdImagePath;
+public:
+    QString nativeSdImagePath() const { return m_nativeSdImagePath; }
+private:
     bool m_nativeSdSharingEnabled = false;
     bool m_disposableDevelopmentStorage = false;
     std::unique_ptr<QLockFile> m_storageLock;

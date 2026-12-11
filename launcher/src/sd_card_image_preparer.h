@@ -10,6 +10,10 @@ public:
   SdCardImagePreparer(QString sourceDirectory, QString cacheDirectory,
                       QString toolsDirectory, QObject *parent = nullptr);
   void cancel();
+  static bool syncDeletedFilesFromSdImage(const QString &sourceDirectory,
+                                            const QString &imagePath,
+                                            const QString &toolsDirectory,
+                                            QString *error = nullptr);
 
 signals:
   void progressChanged(const QString &status, int percent);

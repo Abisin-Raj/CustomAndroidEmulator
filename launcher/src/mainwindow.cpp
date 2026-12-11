@@ -846,6 +846,19 @@ void MainWindow::onVmStateChanged(bool running) {
   if (m_openSharedBtn) m_openSharedBtn->setEnabled(!running &&
       m_nativeSdSharingCheckBox && m_nativeSdSharingCheckBox->isChecked() &&
       QFileInfo(m_sharedFolderLineEdit ? m_sharedFolderLineEdit->text() : QString()).isDir());
+  if (!running && m_nativeSdSharingCheckBox &&
+      m_nativeSdSharingCheckBox->isChecked() && m_sharedFolderLineEdit &&
+      m_vmManager && !m_vmManager->nativeSdImagePath().isEmpty()) {
+    QString syncError;
+    const QString tools =
+        QCoreApplication::applicationDirPath() + "/runtime/mtools";
+    if (!SdCardImagePreparer::syncDeletedFilesFromSdImage(
+            m_sharedFolderLineEdit->text(),
+            m_vmManager->nativeSdImagePath(), tools, &syncError)) {
+      LOG_LAUNCHER_WARN("Shutdown SD sync-back failed: {}",
+                        syncError.toStdString());
+    }
+  }
   if (running) {
     m_statusLabel->setText("Status: Virtual Machine Active");
     m_launchBtn->setText("Stop VM");

@@ -929,3 +929,59 @@ void SdCardImagePreparer::run() {
   progress("SD card ready", 100);
   emit preparationFinished(true, finalPath, {});
 }
+
+bool SdCardImagePreparer::syncDeletedFilesFromSdImage(
+    const QString &sourceDirectory, const QString &imagePath,
+    const QString &toolsDirectory, QString *error) {
+  if (sourceDirectory.isEmpty() || imagePath.isEmpty() ||
+      !QFileInfo::exists(sourceDirectory) || !QFileInfo::exists(imagePath)) {
+    return true;
+  }
+
+  const QString mdir = executablePath(toolsDirectory, "mdir");
+  const QString device =
+      imagePath + "@@" + QString::number(kPartitionStart * kSectorBytes);
+  QProcess proc;
+  proc.start(mdir, {"-/", "-b", "-i", device, "::/"});
+  if (!proc.waitForStarted(5000) || !proc.waitForFinished(30000) ||
+      proc.exitCode() != 0) {
+    if (error) {
+      *error = QString("mdir failed during shutdown sync-back: %1")
+                   .arg(QString::fromUtf8(proc.readAllStandardError()).trimmed());
+    }
+    return false;
+  }
+  const QByteArray output = proc.readAllStandardOutput();
+
+  QSet<QString> presentLower;
+  const QStringList lines =
+      QString::fromUtf8(output).split('\n', Qt::SkipEmptyParts);
+  for (QString line : lines) {
+    line = line.trimmed();
+    if (!line.startsWith("::/")) continue;
+    line.remove(0, 3);
+    if (line.isEmpty() || line.endsWith('/')) continue;
+    presentLower.insert(toFatPath(line).toLower());
+  }
+
+  QDir root(sourceDirectory);
+  QDirIterator it(sourceDirectory, QDir::Files, QDirIterator::Subdirectories);
+  int removedCount = 0;
+  while (it.hasNext()) {
+    it.next();
+    const QString absPath = it.filePath();
+    const QString relPath = toFatPath(root.relativeFilePath(absPath));
+    if (relPath.isEmpty()) continue;
+    if (!presentLower.contains(relPath.toLower())) {
+      if (QFile::remove(absPath)) {
+        ++removedCount;
+      }
+    }
+  }
+  if (removedCount > 0) {
+    LOG_LAUNCHER_INFO(
+        "SdCardImagePreparer: shutdown sync-back removed {} deleted file(s) from '{}'",
+        removedCount, sourceDirectory.toStdString());
+  }
+  return true;
+}
