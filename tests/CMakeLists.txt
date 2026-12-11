@@ -98,3 +98,23 @@ target_link_libraries(test_runtime_storage_config PRIVATE
     Qt6::Core
 )
 add_test(NAME test_runtime_storage_config COMMAND test_runtime_storage_config)
+
+if(WIN32)
+    add_executable(test_sd_card_image_preparer
+        test_sd_card_image_preparer.cpp
+        ../launcher/src/sd_card_image_preparer.cpp
+        ../launcher/src/sd_card_image_preparer.h
+    )
+    target_include_directories(test_sd_card_image_preparer PRIVATE
+        ../launcher/src
+    )
+    target_link_libraries(test_sd_card_image_preparer PRIVATE
+        core
+        Qt6::Core
+    )
+    add_test(NAME test_sd_card_image_preparer
+        COMMAND test_sd_card_image_preparer
+            "$<TARGET_FILE_DIR:launcher>/native_sd_tools"
+    )
+    set_tests_properties(test_sd_card_image_preparer PROPERTIES TIMEOUT 1800)
+endif()

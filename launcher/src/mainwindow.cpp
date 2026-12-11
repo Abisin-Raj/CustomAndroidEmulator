@@ -741,11 +741,14 @@ void MainWindow::requestRomLaunch(const QString &romName, const QString &romDir,
             if (m_openSharedBtn) m_openSharedBtn->setEnabled(true);
             if (!success) {
               m_vmManager->setNativeSdSharingEnabled(false);
+              m_nativeSdSyncPending = false;
+              if (m_syncSdBtn) m_syncSdBtn->setEnabled(false);
               const bool cancelled = error.contains("cancelled", Qt::CaseInsensitive);
               if (m_nativeSdStatusLabel)
-                m_nativeSdStatusLabel->setText(cancelled
-                    ? "SD preparation cancelled"
-                    : "Error preparing card");
+                m_nativeSdStatusLabel->setText(
+                    error.startsWith("IMAGE_MISSING:") ? "IMAGE_MISSING — existing SD image unavailable"
+                    : error.startsWith("IMAGE_INVALID:") ? "IMAGE_INVALID — existing SD image rejected"
+                    : cancelled ? "SD preparation cancelled" : "Error preparing card");
               m_statusLabel->setText(cancelled
                   ? "Status: SD preparation cancelled; Android was not started"
                   : "Status: Error preparing SD card");
@@ -758,7 +761,12 @@ void MainWindow::requestRomLaunch(const QString &romName, const QString &romDir,
             }
             m_vmManager->setNativeSdImagePath(imagePath);
             m_vmManager->setNativeSdSharingEnabled(true);
-            if (m_nativeSdStatusLabel) m_nativeSdStatusLabel->setText("SD card ready");
+            m_nativeSdSyncPending = error.startsWith("SYNC_PENDING:");
+            if (m_syncSdBtn) m_syncSdBtn->setEnabled(m_nativeSdSyncPending);
+            if (m_nativeSdStatusLabel)
+              m_nativeSdStatusLabel->setText(m_nativeSdSyncPending
+                  ? "SYNC_PENDING — existing card reused; host changes not copied"
+                  : "READY — persistent SD image reused");
             launchRomNow(romName, romDir, showErrors);
           });
   worker->start();
@@ -771,8 +779,15 @@ void MainWindow::launchRomNow(const QString &romName, const QString &romDir,
     LOG_LAUNCHER_INFO("Virtual machine launcher spawned successfully.");
     if (m_vmManager->isVmRunning() && m_nativeSdSharingCheckBox &&
         m_nativeSdSharingCheckBox->isChecked()) {
-      if (m_nativeSdStatusLabel) m_nativeSdStatusLabel->setText("SD card attached");
-      m_statusLabel->setText("Status: Android started with native SD card");
+      if (m_nativeSdSyncPending) {
+        if (m_nativeSdStatusLabel)
+          m_nativeSdStatusLabel->setText(
+              "SYNC_PENDING — Android started with existing SD; host changes not copied");
+        m_statusLabel->setText("Status: Android started; Native SD host sync pending");
+      } else {
+        if (m_nativeSdStatusLabel) m_nativeSdStatusLabel->setText("READY — SD card attached");
+        m_statusLabel->setText("Status: Android started with native SD card");
+      }
     }
   } else {
     const QString error =
@@ -783,7 +798,9 @@ void MainWindow::launchRomNow(const QString &romName, const QString &romDir,
     m_statusLabel->setText("Status: Launch Failed");
     if (m_nativeSdStatusLabel && m_nativeSdSharingCheckBox &&
         m_nativeSdSharingCheckBox->isChecked())
-      m_nativeSdStatusLabel->setText("SD card ready; QEMU failed to start");
+      m_nativeSdStatusLabel->setText(m_nativeSdSyncPending
+          ? "SYNC_PENDING — existing card preserved; QEMU failed to start"
+          : "READY — SD card preserved; QEMU failed to start");
   }
 }
 
@@ -793,6 +810,19 @@ void MainWindow::onCancelSdPreparationClicked() {
   if (m_cancelSdPreparationBtn) m_cancelSdPreparationBtn->setEnabled(false);
   if (m_nativeSdStatusLabel) m_nativeSdStatusLabel->setText("Cancelling SD preparation");
   m_statusLabel->setText("Status: Cancelling SD preparation");
+}
+
+void MainWindow::onSynchronizeSdClicked() {
+  if (!m_nativeSdSyncPending) return;
+  if (m_vmManager && m_vmManager->isVmRunning()) {
+    QMessageBox::information(this, "Synchronize Native SD",
+        "Stop Android before synchronization. The card is currently attached writable.");
+    return;
+  }
+  QMessageBox::information(this, "Synchronization pending",
+      "The existing SD image is preserved and will remain the card used at startup. "
+      "Host changes have not been copied. Conflict-aware incremental synchronization "
+      "is not implemented yet, so this action made no changes to the SD image.");
 }
 
 void MainWindow::onVmStateChanged(bool running) {
@@ -1324,8 +1354,15 @@ void MainWindow::setupSettingsPage() {
   m_cancelSdPreparationBtn->setEnabled(false);
   connect(m_cancelSdPreparationBtn, &QPushButton::clicked, this,
           &MainWindow::onCancelSdPreparationClicked);
+  m_syncSdBtn = new QPushButton("Synchronize...", this);
+  m_syncSdBtn->setEnabled(false);
+  m_syncSdBtn->setToolTip(
+      "Review pending host changes. Conflict-safe copy is not available yet.");
+  connect(m_syncSdBtn, &QPushButton::clicked, this,
+          &MainWindow::onSynchronizeSdClicked);
   sdStatusLayout->addWidget(m_nativeSdStatusLabel, 1);
   sdStatusLayout->addWidget(m_nativeSdProgressBar, 2);
+  sdStatusLayout->addWidget(m_syncSdBtn);
   sdStatusLayout->addWidget(m_cancelSdPreparationBtn);
   formLayout->addRow("SD image status:", sdStatusLayout);
   m_sharedFolderLineEdit->setEnabled(nativeSdEnabled);

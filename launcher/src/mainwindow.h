@@ -51,6 +51,7 @@ private slots:
     void updateSdStorageMetrics();
     void onOpenSharedFolderClicked();
     void onCancelSdPreparationClicked();
+    void onSynchronizeSdClicked();
 
     // Switchable Graphics & Multi-Core Hardware Controls
     void onGraphicsModeChanged(int index);
@@ -148,6 +149,8 @@ private:
     QLabel* m_nativeSdStatusLabel = nullptr;
     QProgressBar* m_nativeSdProgressBar = nullptr;
     QPushButton* m_cancelSdPreparationBtn = nullptr;
+    QPushButton* m_syncSdBtn = nullptr;
+    bool m_nativeSdSyncPending = false;
     class SdCardImagePreparer* m_sdImagePreparer = nullptr;
     QString m_pendingRomName;
     QString m_pendingRomDir;

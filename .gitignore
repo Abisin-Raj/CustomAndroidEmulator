@@ -272,6 +272,8 @@ audit/*
 !audit/100_display_pipeline_recovery.md
 !audit/101_qt_display_validation.md
 !audit/106_gpu_assisted_tcg_feasibility.md
+!audit/108_native_sd_rehash_fix.md
+!audit/109_sd_persistence_validation.md
 !audit/phase815_qt_launcher_android.png
 audit/45_shared_folder_reliability.md
 
@@ -319,3 +321,6 @@ audit/106_gpu_assisted_tcg_feasibility.md
 experimental/gpu_tcg_experimental/README.md
 experimental/gpu_tcg_experimental/run.ps1
 experimental/gpu_tcg_experimental/shaders/neon_batch.comp
+audit/108_native_sd_rehash_fix.md
+tests/test_sd_card_image_preparer.cpp
+audit/109_sd_persistence_validation.md

@@ -374,6 +374,57 @@ bool hashSourceTree(const QString &rootPath, SourceManifest *manifest,
   return true;
 }
 
+// A cheap restart key: directory entries, sizes, and modification times only.
+// Content is hashed by the full preparation path when this key changes.
+bool sourceStatKey(const QString &rootPath, QByteArray *key, QString *error,
+                   quint64 *entryCount, qint64 *elapsedMs) {
+  QElapsedTimer timer;
+  timer.start();
+  QFileInfo rootInfo(rootPath);
+  if (!rootInfo.isDir() || rootInfo.isSymLink()) {
+    *error = "Choose an existing Windows directory that is not a symbolic link.";
+    return false;
+  }
+  struct StatEntry { QString relative; bool directory; qint64 size; qint64 mtime; };
+  std::vector<StatEntry> entries;
+  QDirIterator it(rootPath, QDir::AllEntries | QDir::NoDotAndDotDot |
+                                QDir::Hidden | QDir::System,
+                  QDirIterator::Subdirectories);
+  while (it.hasNext()) {
+    const QString absolute = QDir::cleanPath(it.next());
+    const QFileInfo info(absolute);
+    if (info.isSymLink() || (!info.isFile() && !info.isDir())) {
+      *error = QString("Unsupported source path: %1").arg(absolute);
+      return false;
+    }
+    if (info.isFile() && isGeneratedSdCacheArtifact(info.fileName())) continue;
+    entries.push_back({toFatPath(QDir(rootPath).relativeFilePath(absolute)),
+                       info.isDir(), info.isFile() ? info.size() : 0,
+                       info.lastModified().toMSecsSinceEpoch()});
+  }
+  std::sort(entries.begin(), entries.end(), [](const StatEntry &a, const StatEntry &b) {
+    return a.relative < b.relative;
+  });
+  QCryptographicHash hash(QCryptographicHash::Sha256);
+  for (const auto &entry : entries) {
+    hash.addData(entry.directory ? "D:" : "F:");
+    hash.addData(entry.relative.toUtf8()); hash.addData(":", 1);
+    hash.addData(QByteArray::number(entry.size)); hash.addData(":", 1);
+    hash.addData(QByteArray::number(entry.mtime)); hash.addData("\n", 1);
+  }
+  *key = hash.result();
+  if (entryCount) *entryCount = static_cast<quint64>(entries.size());
+  if (elapsedMs) *elapsedMs = timer.elapsed();
+  return true;
+}
+
+QString stableIndexPath(const QString &cacheDirectory, const QString &source) {
+  const QByteArray identity = QDir::cleanPath(QFileInfo(source).absoluteFilePath())
+                                  .toCaseFolded().toUtf8();
+  const QByteArray digest = QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex();
+  return QDir(cacheDirectory).filePath("source_" + QString::fromLatin1(digest) + ".json");
+}
+
 QString executablePath(const QString &toolsDirectory, const QString &name) {
   const QString bundled = QDir(toolsDirectory).filePath(name + ".exe");
   if (QFileInfo::exists(bundled)) return bundled;
@@ -554,6 +605,72 @@ void SdCardImagePreparer::run() {
     emit progressChanged(status, qBound(0, percent, 100));
   };
   QString error;
+  QDir cache(m_cacheDirectory);
+  if (!cache.mkpath(".")) {
+    emit preparationFinished(false, {}, "Could not create the SD image cache directory.");
+    return;
+  }
+  QByteArray statKey;
+  quint64 statEntriesScanned = 0;
+  qint64 statScanMilliseconds = 0;
+  if (!sourceStatKey(m_sourceDirectory, &statKey, &error,
+                     &statEntriesScanned, &statScanMilliseconds)) {
+    emit preparationFinished(false, {}, error);
+    return;
+  }
+  const QString indexPath = stableIndexPath(m_cacheDirectory, m_sourceDirectory);
+  QFile indexFile(indexPath);
+  if (indexFile.open(QIODevice::ReadOnly)) {
+    const QJsonObject index = QJsonDocument::fromJson(indexFile.readAll()).object();
+    const QString imagePath = index.value("image_path").toString();
+    QString verifyError;
+    const bool sameSource =
+        index.value("source_stat_sha256").toString().toLatin1() == statKey.toHex();
+    if (imagePath.isEmpty()) {
+      emit preparationFinished(false, {}, "IMAGE_INVALID: stable source index has no image path.");
+      return;
+    }
+    if (!QFileInfo::exists(imagePath)) {
+      emit preparationFinished(false, {},
+                               "IMAGE_MISSING: indexed SD image is missing: " + imagePath);
+      return;
+    }
+    QElapsedTimer validationTimer;
+    validationTimer.start();
+    if (!verifyFat32Image(imagePath, &verifyError)) {
+      emit preparationFinished(false, {},
+                               "IMAGE_INVALID: indexed SD image failed FAT32 validation: " + verifyError);
+      return;
+    }
+    const QString mdir = executablePath(m_toolsDirectory, "mdir");
+    const QString device = imagePath + "@@" + QString::number(kPartitionStart * kSectorBytes);
+    if (!runTool(mdir, {"-i", device, "::/"}, {}, m_cancelRequested, &verifyError)) {
+      emit preparationFinished(false, {},
+                               "IMAGE_INVALID: indexed SD image directory check failed: " + verifyError);
+      return;
+    }
+    if (!sameSource) {
+      LOG_LAUNCHER_WARN("SdCardImagePreparer: source metadata changed; reusing '{}' "
+                        "without importing files (SYNC_PENDING); {} metadata entries, "
+                        "{} ms scan, {} ms validation, 0 content bytes hashed, {} ms total",
+                        imagePath.toStdString(), statEntriesScanned,
+                        statScanMilliseconds, validationTimer.elapsed(),
+                        preparationTimer.elapsed());
+      emit preparationFinished(
+          true, imagePath,
+          "SYNC_PENDING: host source metadata changed. Existing SD image reused; "
+          "no host files were synchronized.");
+      return;
+    }
+    LOG_LAUNCHER_INFO("SdCardImagePreparer: reused stable SD image '{}' with "
+                      "0 source-content bytes hashed; {} metadata entries scanned "
+                      "in {} ms, validation {} ms, total {} ms",
+                      imagePath.toStdString(), statEntriesScanned,
+                      statScanMilliseconds, validationTimer.elapsed(),
+                      preparationTimer.elapsed());
+    emit preparationFinished(true, imagePath, {});
+    return;
+  }
   SourceManifest manifest;
   progress("Scanning and hashing the selected folder", 2);
   hashTimer.start();
@@ -579,11 +696,6 @@ void SdCardImagePreparer::run() {
     return;
   }
 
-  QDir cache(m_cacheDirectory);
-  if (!cache.mkpath(".")) {
-    emit preparationFinished(false, {}, "Could not create the SD image cache directory.");
-    return;
-  }
   const QByteArray manifestHex = manifest.sha256.toHex();
   const QString metadataPath = cache.filePath("manifest_" + QString::fromLatin1(manifestHex) + ".json");
   QFile metadataFile(metadataPath);
@@ -598,6 +710,17 @@ void SdCardImagePreparer::run() {
       const QString mdir = executablePath(m_toolsDirectory, "mdir");
       const QString device = cachedImage + "@@" + QString::number(kPartitionStart * kSectorBytes);
       if (runTool(mdir, {"-i", device, "::/"}, {}, m_cancelRequested, &cacheError)) {
+        QJsonObject stableIndex;
+        stableIndex.insert("source_stat_sha256", QString::fromLatin1(statKey.toHex()));
+        stableIndex.insert("image_path", cachedImage);
+        QSaveFile stableOut(indexPath);
+        if (!stableOut.open(QIODevice::WriteOnly) ||
+            stableOut.write(QJsonDocument(stableIndex).toJson(QJsonDocument::Compact)) < 0 ||
+            !stableOut.commit()) {
+          LOG_LAUNCHER_WARN("SdCardImagePreparer: legacy image reused but stable index "
+                            "migration failed; next startup may hash source contents again: {}",
+                            stableOut.errorString().toStdString());
+        }
         progress("SD card ready (reusing verified image)", 100);
         LOG_LAUNCHER_INFO("SdCardImagePreparer: reused verified SD image after "
                           "{} hash pass(es), {} bytes hashed in {} ms; total "
@@ -811,6 +934,17 @@ void SdCardImagePreparer::run() {
       !metadataOut.commit()) {
     emit preparationFinished(false, {}, "The image is valid, but its reuse metadata could not be saved.");
     return;
+  }
+
+  QJsonObject stableIndex;
+  stableIndex.insert("source_stat_sha256", QString::fromLatin1(statKey.toHex()));
+  stableIndex.insert("image_path", finalPath);
+  QSaveFile stableOut(indexPath);
+  if (!stableOut.open(QIODevice::WriteOnly) ||
+      stableOut.write(QJsonDocument(stableIndex).toJson(QJsonDocument::Compact)) < 0 ||
+      !stableOut.commit()) {
+    LOG_LAUNCHER_WARN("SdCardImagePreparer: could not save stable source index '{}'; "
+                      "next startup may perform a full source hash", indexPath.toStdString());
   }
 
   LOG_LAUNCHER_INFO("SdCardImagePreparer: prepared SD image '{}' after {} "
