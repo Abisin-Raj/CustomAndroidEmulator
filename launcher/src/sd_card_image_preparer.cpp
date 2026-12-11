@@ -53,8 +53,11 @@ quint64 computeCardBytes(quint64 allocatedBytes) {
   const quint64 target = allocatedBytes + kHeadroomBytes +
                          kPartitionStart * kSectorBytes + kFatOverheadBytes;
   const quint64 clamped = qMax(kMinFat32CardBytes, target);
-  constexpr quint64 kAlign = 1024ULL * 1024;
-  return ((clamped + kAlign - 1) / kAlign) * kAlign;
+  quint64 pow2 = kMinFat32CardBytes;
+  while (pow2 < clamped && pow2 <= (std::numeric_limits<quint64>::max() >> 1)) {
+    pow2 <<= 1;
+  }
+  return pow2;
 }
 
 quint8 sectorsPerClusterForCard(quint64 cardBytes) {
