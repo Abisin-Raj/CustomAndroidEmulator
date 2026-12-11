@@ -680,6 +680,55 @@ void MainWindow::requestRomLaunch(const QString &romName, const QString &romDir,
   m_pendingRomName = romName;
   m_pendingRomDir = romDir;
 
+  if (m_syncToInternalStorageCheckBox &&
+      m_syncToInternalStorageCheckBox->isChecked()) {
+    const QString source = m_sharedFolderLineEdit
+                               ? m_sharedFolderLineEdit->text().trimmed()
+                               : QString();
+    const QString qcow2 = QStringLiteral("Z:/Projects/qemu_work/persistantStorage.qcow2");
+    if (!source.isEmpty() && QFileInfo(source).isDir() &&
+        !qcow2.isEmpty() && QFileInfo(qcow2).isFile()) {
+      auto toWslPath = [](QString p) {
+        p = QDir::fromNativeSeparators(p);
+        if (p.size() >= 2 && p[1] == ':') {
+          p = QString("/mnt/%1%2").arg(p[0].toLower()).arg(p.mid(2));
+        }
+        return p;
+      };
+      const QString wslSrc = toWslPath(source);
+      const QString wslQcow = toWslPath(qcow2);
+      m_statusLabel->setText("Status: Syncing shared folder to internal storage (WSL)...");
+      QCoreApplication::processEvents();
+      const QString script = QString(
+          "set -e; modprobe nbd max_part=16 || true; "
+          "qemu-nbd -d /dev/nbd0 2>/dev/null || true; "
+          "qemu-nbd -c /dev/nbd0 '%1'; sleep 1; "
+          "mkdir -p /tmp/droid_userdata; "
+          "for p in /dev/nbd0p* /dev/nbd0; do "
+          "  if mount \"$p\" /tmp/droid_userdata 2>/dev/null; then "
+          "    if [ -d /tmp/droid_userdata/media/0 ]; then "
+          "      mkdir -p /tmp/droid_userdata/media/0/DCIM/Shared; "
+          "      cp -a '%2/.' /tmp/droid_userdata/media/0/DCIM/Shared/; "
+          "      chown -R 1023:1023 /tmp/droid_userdata/media/0/DCIM/Shared; "
+          "      sync; umount /tmp/droid_userdata; break; "
+          "    fi; "
+          "    umount /tmp/droid_userdata; "
+          "  fi; "
+          "done; "
+          "qemu-nbd -d /dev/nbd0 2>/dev/null || true")
+          .arg(wslQcow, wslSrc);
+      QProcess wslProc;
+      wslProc.start("wsl", {"-u", "root", "bash", "-c", script});
+      if (!wslProc.waitForFinished(120000) || wslProc.exitCode() != 0) {
+        LOG_LAUNCHER_WARN("Internal storage WSL sync failed: {}",
+                          QString::fromUtf8(wslProc.readAllStandardError()).toStdString());
+      } else {
+        LOG_LAUNCHER_INFO("Synced '{}' to internal storage DCIM/Shared via WSL.",
+                          source.toStdString());
+      }
+    }
+  }
+
   const bool nativeSdEnabled =
       m_nativeSdSharingCheckBox && m_nativeSdSharingCheckBox->isChecked();
   if (!nativeSdEnabled) {
@@ -1218,8 +1267,68 @@ void MainWindow::setupSettingsPage() {
   QSettings settings(launcherSettingsOrganization(), "Launcher");
   m_nativeSdSharingCheckBox = new QCheckBox(
       "Share folder on an offline, read-only 32 GiB FAT32 SD card", this);
+  m_syncToInternalStorageCheckBox = new QCheckBox(
+      "Sync shared folder to internal storage (DCIM/Shared) via WSL before launch",
+      this);
+  m_syncToInternalStorageCheckBox->setChecked(
+      settings.value("syncToInternalStorageEnabled", false).toBool());
+  connect(m_syncToInternalStorageCheckBox, &QCheckBox::toggled, this,
+          [](bool enabled) {
+            QSettings s(launcherSettingsOrganization(), "Launcher");
+            s.setValue("syncToInternalStorageEnabled", enabled);
+          });
+  formLayout->addRow("Internal Storage Sync:", m_syncToInternalStorageCheckBox);
   const QString sdEnabledOverride =
       qEnvironmentVariable("CUSTOM_ANDROID_NATIVE_SD_ENABLED").trimmed();
+  if (m_syncToInternalStorageCheckBox &&
+      m_syncToInternalStorageCheckBox->isChecked()) {
+    const QString source = m_sharedFolderLineEdit
+                               ? m_sharedFolderLineEdit->text().trimmed()
+                               : QString();
+    const QString qcow2 = QStringLiteral("Z:/Projects/qemu_work/persistantStorage.qcow2");
+    if (!source.isEmpty() && QFileInfo(source).isDir() &&
+        !qcow2.isEmpty() && QFileInfo(qcow2).isFile()) {
+      auto toWslPath = [](QString p) {
+        p = QDir::fromNativeSeparators(p);
+        if (p.size() >= 2 && p[1] == ':') {
+          p = QString("/mnt/%1%2").arg(p[0].toLower()).arg(p.mid(2));
+        }
+        return p;
+      };
+      const QString wslSrc = toWslPath(source);
+      const QString wslQcow = toWslPath(qcow2);
+      m_statusLabel->setText("Status: Syncing shared folder to internal storage (WSL)...");
+      QCoreApplication::processEvents();
+      const QString script = QString(
+          "set -e; modprobe nbd max_part=16 || true; "
+          "qemu-nbd -d /dev/nbd0 2>/dev/null || true; "
+          "qemu-nbd -c /dev/nbd0 '%1'; sleep 1; "
+          "mkdir -p /tmp/droid_userdata; "
+          "for p in /dev/nbd0p* /dev/nbd0; do "
+          "  if mount \"$p\" /tmp/droid_userdata 2>/dev/null; then "
+          "    if [ -d /tmp/droid_userdata/media/0 ]; then "
+          "      mkdir -p /tmp/droid_userdata/media/0/DCIM/Shared; "
+          "      cp -a '%2/.' /tmp/droid_userdata/media/0/DCIM/Shared/; "
+          "      chown -R 1023:1023 /tmp/droid_userdata/media/0/DCIM/Shared; "
+          "      sync; umount /tmp/droid_userdata; break; "
+          "    fi; "
+          "    umount /tmp/droid_userdata; "
+          "  fi; "
+          "done; "
+          "qemu-nbd -d /dev/nbd0 2>/dev/null || true")
+          .arg(wslQcow, wslSrc);
+      QProcess wslProc;
+      wslProc.start("wsl", {"-u", "root", "bash", "-c", script});
+      if (!wslProc.waitForFinished(120000) || wslProc.exitCode() != 0) {
+        LOG_LAUNCHER_WARN("Internal storage WSL sync failed: {}",
+                          QString::fromUtf8(wslProc.readAllStandardError()).toStdString());
+      } else {
+        LOG_LAUNCHER_INFO("Synced '{}' to internal storage DCIM/Shared via WSL.",
+                          source.toStdString());
+      }
+    }
+  }
+
   const bool nativeSdEnabled =
       sdEnabledOverride.isEmpty()
           ? settings.value("nativeSdSharingEnabled", false).toBool()
