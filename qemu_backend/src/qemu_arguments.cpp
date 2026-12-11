@@ -139,7 +139,7 @@ QStringList QemuArguments::build(const QemuConfigParameters& params) {
     // input_bridge inside the guest listens on :7777. We forward host port
     // params.inputBridgeHostPort → guest :7777 so the Qt host can send key events.
     if (params.enableInputBridge) {
-        QString netdevArg = QString("user,id=net0,hostfwd=tcp::%1-:7777,hostfwd=tcp::%2-:7778")
+        QString netdevArg = QString("user,id=net0,hostfwd=tcp::%1-:7777,hostfwd=tcp::%2-:7778,hostfwd=tcp::5555-:5555")
                                 .arg(params.inputBridgeHostPort)
                                 .arg(params.inputSyncHostPort);
         args << "-netdev" << netdevArg << "-device" << "virtio-net-pci,netdev=net0";
