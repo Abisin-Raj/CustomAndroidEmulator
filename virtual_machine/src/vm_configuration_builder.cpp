@@ -139,7 +139,7 @@ QemuConfigParameters VmConfigurationBuilder::build(
     params.machine = "virt,gic-version=3";
     params.smp = std::to_string(cores);
     params.enableMttcg = options.enableMttcg && (cores > 1);
-    params.memory = "3072";
+    params.memory = "2048";
     params.nographic = false;
     params.enableVnc = true;
     params.displayDevice = "ramfb";
