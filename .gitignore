@@ -271,6 +271,7 @@ audit/*
 !audit/99_chrome_interactive_validation.md
 !audit/100_display_pipeline_recovery.md
 !audit/101_qt_display_validation.md
+!audit/106_gpu_assisted_tcg_feasibility.md
 !audit/phase815_qt_launcher_android.png
 audit/45_shared_folder_reliability.md
 
@@ -312,3 +313,9 @@ tests/test_runtime_storage_config.cpp
 audit/103_performance_optimization.md
 audit/104_permanent_launcher.md
 scripts/run_launcher_development.ps1
+gpu_samples.csv
+.gitignore
+audit/106_gpu_assisted_tcg_feasibility.md
+experimental/gpu_tcg_experimental/README.md
+experimental/gpu_tcg_experimental/run.ps1
+experimental/gpu_tcg_experimental/shaders/neon_batch.comp
