@@ -38,14 +38,28 @@
 
 namespace {
 
-constexpr quint64 kCardBytes = 32ULL * 1024 * 1024 * 1024;
 constexpr quint64 kSectorBytes = 512;
 constexpr quint64 kPartitionStart = 2048;
-constexpr quint64 kPartitionSectors = kCardBytes / kSectorBytes - kPartitionStart;
 constexpr quint64 kClusterBytes = 64 * kSectorBytes;
+constexpr quint64 kHeadroomBytes = 512ULL * 1024 * 1024;
+constexpr quint64 kFatOverheadBytes = 32ULL * 1024 * 1024;
+constexpr quint64 kMinFat32CardBytes = 512ULL * 1024 * 1024;
+constexpr quint64 kSmallClusterThresholdBytes = 4ULL * 1024 * 1024 * 1024;
 constexpr quint64 kVerifyReserveBytes = 16ULL * 1024 * 1024;
 constexpr int kCopyBatchSize = 40;
 constexpr quint64 kFat32MaxFileBytes = 0xffffffffULL;
+
+quint64 computeCardBytes(quint64 allocatedBytes) {
+  const quint64 target = allocatedBytes + kHeadroomBytes +
+                         kPartitionStart * kSectorBytes + kFatOverheadBytes;
+  const quint64 clamped = qMax(kMinFat32CardBytes, target);
+  constexpr quint64 kAlign = 1024ULL * 1024;
+  return ((clamped + kAlign - 1) / kAlign) * kAlign;
+}
+
+quint8 sectorsPerClusterForCard(quint64 cardBytes) {
+  return cardBytes < kSmallClusterThresholdBytes ? 8 : 64;
+}
 
 bool markSparse(QFile &file, QString *error) {
 #ifdef Q_OS_WIN
@@ -281,15 +295,6 @@ bool hashSourceTree(const QString &rootPath, SourceManifest *manifest,
     const quint64 directoryEntries = kv.second.size() * 21ULL + 2;
     allocated += roundUp(directoryEntries * 32ULL, kClusterBytes);
   }
-  const quint64 usableDataEstimate =
-      kCardBytes - kPartitionStart * kSectorBytes - 128ULL * 1024 * 1024;
-  if (allocated > usableDataEstimate) {
-    *error = QString("The selected folder needs approximately %1 GiB, beyond "
-                     "the safe FAT32 capacity of this 32 GiB card.")
-                 .arg(static_cast<double>(allocated) / (1024.0 * 1024 * 1024),
-                      0, 'f', 2);
-    return false;
-  }
 
   std::sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
     const QString ak = a.relativePath.normalized(QString::NormalizationForm_C)
@@ -476,11 +481,15 @@ bool readAt(QFile &file, quint64 offset, char *data, qint64 length) {
 
 bool verifyFat32Image(const QString &imagePath, QString *error) {
   QFile image(imagePath);
+  const quint64 imageBytes = static_cast<quint64>(image.size());
   if (!image.open(QIODevice::ReadOnly) ||
-      static_cast<quint64>(image.size()) != kCardBytes) {
+      imageBytes < kMinFat32CardBytes ||
+      (imageBytes % kSectorBytes) != 0) {
     *error = "Generated SD image has the wrong size or cannot be read.";
     return false;
   }
+  const quint64 expectedPartitionSectors =
+      imageBytes / kSectorBytes - kPartitionStart;
   QByteArray mbr(512, Qt::Uninitialized);
   QByteArray boot(512, Qt::Uninitialized);
   if (!readAt(image, 0, mbr.data(), mbr.size()) ||
@@ -496,7 +505,7 @@ bool verifyFat32Image(const QString &imagePath, QString *error) {
   };
   if (static_cast<uchar>(mbr[510]) != 0x55 || static_cast<uchar>(mbr[511]) != 0xaa ||
       static_cast<uchar>(mbr[450]) != 0x0c || u32(mbr, 454) != kPartitionStart ||
-      u32(mbr, 458) != kPartitionSectors) {
+      u32(mbr, 458) != expectedPartitionSectors) {
     *error = "Generated SD image does not contain the expected FAT32 MBR partition.";
     return false;
   }
@@ -507,9 +516,11 @@ bool verifyFat32Image(const QString &imagePath, QString *error) {
   const quint32 totalSectors = u16(boot, 19) ? u16(boot, 19) : u32(boot, 32);
   const quint32 fatSectors = u32(boot, 36);
   if (static_cast<uchar>(boot[510]) != 0x55 || static_cast<uchar>(boot[511]) != 0xaa ||
-      bytesPerSector != 512 || sectorsPerCluster != 64 || reserved == 0 ||
+      bytesPerSector != 512 ||
+      (sectorsPerCluster != 8 && sectorsPerCluster != 64) ||
+      reserved == 0 ||
       fatCount != 2 || u16(boot, 17) != 0 || u16(boot, 22) != 0 ||
-      totalSectors != kPartitionSectors || fatSectors == 0 ||
+      totalSectors != expectedPartitionSectors || fatSectors == 0 ||
       QString::fromLatin1(boot.constData() + 82, 8).trimmed() != "FAT32") {
     *error = "Generated image is not a compatible FAT32 volume or its BPB is invalid.";
     return false;
@@ -705,7 +716,7 @@ void SdCardImagePreparer::run() {
     const QString cachedImage = obj.value("image_path").toString();
     QString cacheError;
     if (obj.value("source_sha256").toString().toLatin1() == manifestHex &&
-        QFileInfo(cachedImage).size() == static_cast<qint64>(kCardBytes) &&
+        QFileInfo(cachedImage).size() >= static_cast<qint64>(kMinFat32CardBytes) &&
         verifyFat32Image(cachedImage, &cacheError)) {
       const QString mdir = executablePath(m_toolsDirectory, "mdir");
       const QString device = cachedImage + "@@" + QString::number(kPartitionStart * kSectorBytes);
@@ -772,9 +783,14 @@ void SdCardImagePreparer::run() {
     emit preparationFinished(false, {}, error);
     return;
   }
-  if (!candidate.resize(kCardBytes)) {
+  const quint64 cardBytes = computeCardBytes(manifest.estimatedAllocatedBytes);
+  const quint64 partitionSectors = cardBytes / kSectorBytes - kPartitionStart;
+  const quint8 sectorsPerCluster = sectorsPerClusterForCard(cardBytes);
+
+  if (!candidate.resize(cardBytes)) {
     emit preparationFinished(false, {},
-        QString("Could not size the sparse 32 GiB SD image candidate at '%1': %2")
+        QString("Could not size the sparse %1 MiB SD image candidate at '%2': %3")
+            .arg(cardBytes / (1024 * 1024))
             .arg(candidatePath, candidate.errorString()));
     return;
   }
@@ -788,7 +804,7 @@ void SdCardImagePreparer::run() {
   mbr[446 + 6] = static_cast<char>(0xff);
   mbr[446 + 7] = static_cast<char>(0xff);
   qToLittleEndian<quint32>(kPartitionStart, reinterpret_cast<uchar *>(mbr.data() + 454));
-  qToLittleEndian<quint32>(kPartitionSectors, reinterpret_cast<uchar *>(mbr.data() + 458));
+  qToLittleEndian<quint32>(static_cast<quint32>(partitionSectors), reinterpret_cast<uchar *>(mbr.data() + 458));
   mbr[510] = static_cast<char>(0x55);
   mbr[511] = static_cast<char>(0xaa);
   if (candidate.write(mbr) != mbr.size() || !candidate.flush()) {
@@ -801,10 +817,11 @@ void SdCardImagePreparer::run() {
   const QString mcopy = executablePath(m_toolsDirectory, "mcopy");
   const QString mmd = executablePath(m_toolsDirectory, "mmd");
   const QString device = candidatePath + "@@" + QString::number(kPartitionStart * kSectorBytes);
-  progress("Formatting a sparse 32 GiB FAT32 card", 18);
+  progress(QString("Formatting a sparse %1 MiB FAT32 card")
+               .arg(cardBytes / (1024 * 1024)), 18);
   if (!runTool(mformat,
                {"-i", device, "-H", QString::number(kPartitionStart),
-                "-F", "-c", "64", "-v", "NATIVE_SD", "::"},
+                "-F", "-c", QString::number(sectorsPerCluster), "-v", "NATIVE_SD", "::"},
                {}, m_cancelRequested, &error)) {
     emit preparationFinished(false, {}, error);
     return;
@@ -911,7 +928,7 @@ void SdCardImagePreparer::run() {
   const QString finalPath = cache.filePath(finalName);
   if (QFileInfo::exists(finalPath)) {
     QString ignored;
-    if (QFileInfo(finalPath).size() != static_cast<qint64>(kCardBytes) ||
+    if (QFileInfo(finalPath).size() < static_cast<qint64>(kMinFat32CardBytes) ||
         !verifyFat32Image(finalPath, &ignored)) {
       emit preparationFinished(false, {}, "A conflicting image already occupies the verified cache name.");
       return;
@@ -924,7 +941,7 @@ void SdCardImagePreparer::run() {
   QJsonObject metadata;
   metadata.insert("source_sha256", QString::fromLatin1(manifestHex));
   metadata.insert("image_format", "FAT32");
-  metadata.insert("virtual_capacity_bytes", static_cast<qint64>(kCardBytes));
+  metadata.insert("virtual_capacity_bytes", static_cast<qint64>(cardBytes));
   metadata.insert("image_path", finalPath);
   metadata.insert("file_count", static_cast<qint64>(fileCount));
   metadata.insert("file_bytes", static_cast<qint64>(manifest.fileBytes));
