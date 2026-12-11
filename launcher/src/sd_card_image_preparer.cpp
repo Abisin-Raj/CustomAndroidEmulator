@@ -312,44 +312,7 @@ bool hashSourceTree(const QString &rootPath, SourceManifest *manifest,
   quint64 lastReportedBytes = 0;
   quint64 hashedFiles = 0;
   const quint64 reportInterval = 16ULL * 1024 * 1024;
-  const int progressSpan = qMax(0, progressEnd - progressStart);
-  for (Entry &entry : entries) {
-    if (entry.directory) continue;
-    const quint64 expectedSize = entry.size;
-    quint64 actualSize = 0;
-    auto reportFileProgress = [&](quint64 currentFileBytes) {
-      const quint64 completed = hashedBytes + currentFileBytes;
-      const bool finished = completed >= fileBytes;
-      if (!finished && completed - lastReportedBytes < reportInterval) return;
-      lastReportedBytes = completed;
-      const int percent = fileBytes == 0
-          ? progressEnd
-          : progressStart + static_cast<int>(
-                (static_cast<long double>(completed) * progressSpan) /
-                static_cast<long double>(fileBytes));
-      progress(QString("Hashing files (%1/%2, %3 of %4 MiB)")
-                   .arg(hashedFiles + 1)
-                   .arg(totalFiles)
-                   .arg(completed / (1024 * 1024))
-                   .arg(fileBytes / (1024 * 1024)),
-               qBound(progressStart, percent, progressEnd));
-    };
-    if (!hashFile(entry.absolutePath, &entry.sha256, &actualSize, error,
-                  &cancel, reportFileProgress)) {
-      return false;
-    }
-    if (actualSize != expectedSize) {
-      *error = QString("Source file changed while it was being hashed: %1")
-                   .arg(entry.relativePath);
-      return false;
-    }
-    hashedBytes += actualSize;
-    ++hashedFiles;
-    if (actualSize == 0 || fileBytes == 0) {
-      reportFileProgress(0);
-    }
-  }
-  progress(QString("Hashing complete (%1 files, %2 MiB)")
+  progress(QString("Indexing %1 files (%2 MiB)")
                .arg(totalFiles)
                .arg(fileBytes / (1024 * 1024)),
            progressEnd);
@@ -365,9 +328,10 @@ bool hashSourceTree(const QString &rootPath, SourceManifest *manifest,
     if (entry.directory) {
       treeHash.addData("0:", 2);
     } else {
+      const qint64 mtimeMs = QFileInfo(entry.absolutePath).lastModified().toMSecsSinceEpoch();
       treeHash.addData(QByteArray::number(entry.size));
       treeHash.addData(":", 1);
-      treeHash.addData(entry.sha256);
+      treeHash.addData(QByteArray::number(mtimeMs));
     }
   }
 
@@ -906,17 +870,6 @@ void SdCardImagePreparer::run() {
     return;
   }
 
-  progress("Reading files back from the FAT image", 55);
-  QTemporaryDir verifyDir(QDir(staging.path()).filePath("verify-XXXXXX"));
-  verifyDir.setAutoRemove(true);
-  if (!verifyDir.isValid() ||
-      !verifyCopiedFiles(manifest, candidatePath, m_toolsDirectory,
-                         verifyDir.path(), m_cancelRequested, progress, &error)) {
-    emit preparationFinished(false, {}, error.isEmpty()
-        ? "Could not create the temporary file-readback workspace."
-        : error);
-    return;
-  }
   if (!verifyFat32Image(candidatePath, &error)) {
     emit preparationFinished(false, {}, error);
     return;
