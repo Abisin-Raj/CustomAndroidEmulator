@@ -299,6 +299,18 @@ void MainWindow::setupDisplayPage() {
           &MainWindow::onAotOptimizeClicked);
   headerLayout->addWidget(m_aotBtn);
 
+  auto *adbShellBtn = new QPushButton("ADB Shell", this);
+  adbShellBtn->setToolTip("Open an interactive ADB shell (127.0.0.1:5555)");
+  connect(adbShellBtn, &QPushButton::clicked, this, []() {
+#ifdef Q_OS_WIN
+    QProcess::startDetached(
+        "cmd.exe",
+        {"/c", "start", "cmd.exe", "/k",
+         "adb connect 127.0.0.1:5555 && adb -s 127.0.0.1:5555 shell"});
+#endif
+  });
+  headerLayout->addWidget(adbShellBtn);
+
   layout->addLayout(headerLayout);
 
   auto *displayContainer = new QHBoxLayout();
