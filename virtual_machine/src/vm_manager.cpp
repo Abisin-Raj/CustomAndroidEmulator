@@ -737,12 +737,13 @@ bool VmManager::startVm(const std::string &romName,
       LOG_QEMU_INFO("VmManager: Sending SYS_OFF to guest for clean /data flush...");
       m_inputSocket->write("SYS_OFF\n");
       m_inputSocket->flush();
-      m_inputSocket->waitForBytesWritten(500);
-      if (m_launcher->waitForFinished(8000)) {
-        LOG_QEMU_INFO("VmManager: Guest powered off cleanly via SYS_OFF.");
-      } else {
-        LOG_QEMU_WARN("VmManager: Guest did not exit within 8s after SYS_OFF; forcing stop.");
-      }
+      QTimer::singleShot(8000, this, [this]() {
+        if (m_launcher && m_launcher->isRunning()) {
+          LOG_QEMU_WARN("VmManager: Guest did not exit within 8s after SYS_OFF; forcing stop.");
+          m_launcher->stop();
+        }
+      });
+      return;
     }
     stopDrmWorker();
     if (m_sharedSyncThread.joinable()) {
