@@ -1,8 +1,10 @@
 #include "sd_card_image_preparer.h"
+#include "core/logger.h"
 
 #include <QCryptographicHash>
 #include <QDir>
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -542,17 +544,35 @@ void SdCardImagePreparer::cancel() {
 }
 
 void SdCardImagePreparer::run() {
+  QElapsedTimer preparationTimer;
+  preparationTimer.start();
+  QElapsedTimer hashTimer;
+  quint64 hashedSourceBytes = 0;
+  qint64 sourceHashMilliseconds = 0;
+  int hashPasses = 0;
   auto progress = [this](const QString &status, int percent) {
     emit progressChanged(status, qBound(0, percent, 100));
   };
   QString error;
   SourceManifest manifest;
   progress("Scanning and hashing the selected folder", 2);
+  hashTimer.start();
   if (!hashSourceTree(m_sourceDirectory, &manifest, m_cancelRequested, &error,
                       progress, 2, 16)) {
+    LOG_LAUNCHER_WARN("SdCardImagePreparer: source hash failed after {} ms; "
+                      "{} bytes reached before failure: {}",
+                      hashTimer.elapsed(), manifest.fileBytes,
+                      error.toStdString());
     emit preparationFinished(false, {}, error);
     return;
   }
+  sourceHashMilliseconds += hashTimer.elapsed();
+  hashedSourceBytes += manifest.fileBytes;
+  ++hashPasses;
+  LOG_LAUNCHER_INFO("SdCardImagePreparer: source hash pass {} read {} bytes "
+                    "in {} ms across {} files",
+                    hashPasses, manifest.fileBytes, hashTimer.elapsed(),
+                    manifest.entries.size());
 
   if (m_cancelRequested.load()) {
     emit preparationFinished(false, {}, "SD image preparation was cancelled.");
@@ -579,6 +599,12 @@ void SdCardImagePreparer::run() {
       const QString device = cachedImage + "@@" + QString::number(kPartitionStart * kSectorBytes);
       if (runTool(mdir, {"-i", device, "::/"}, {}, m_cancelRequested, &cacheError)) {
         progress("SD card ready (reusing verified image)", 100);
+        LOG_LAUNCHER_INFO("SdCardImagePreparer: reused verified SD image after "
+                          "{} hash pass(es), {} bytes hashed in {} ms; total "
+                          "preparation time {} ms",
+                          hashPasses, hashedSourceBytes,
+                          sourceHashMilliseconds,
+                          preparationTimer.elapsed());
         emit preparationFinished(true, cachedImage, {});
         return;
       }
@@ -722,8 +748,17 @@ void SdCardImagePreparer::run() {
 
   SourceManifest finalManifest;
   progress("Checking the source folder did not change", 52);
-  if (!hashSourceTree(m_sourceDirectory, &finalManifest, m_cancelRequested,
-                      &error, progress, 52, 54) ||
+  hashTimer.restart();
+  const bool finalHashSucceeded =
+      hashSourceTree(m_sourceDirectory, &finalManifest, m_cancelRequested,
+                     &error, progress, 52, 54);
+  sourceHashMilliseconds += hashTimer.elapsed();
+  hashedSourceBytes += finalManifest.fileBytes;
+  if (finalHashSucceeded) ++hashPasses;
+  LOG_LAUNCHER_INFO("SdCardImagePreparer: source verification hash pass {} "
+                    "read {} bytes in {} ms",
+                    hashPasses, finalManifest.fileBytes, hashTimer.elapsed());
+  if (!finalHashSucceeded ||
       finalManifest.sha256 != manifest.sha256) {
     emit preparationFinished(false, {}, error.isEmpty()
         ? "The source folder changed during image preparation; retry after it is stable."
@@ -777,6 +812,12 @@ void SdCardImagePreparer::run() {
     emit preparationFinished(false, {}, "The image is valid, but its reuse metadata could not be saved.");
     return;
   }
+
+  LOG_LAUNCHER_INFO("SdCardImagePreparer: prepared SD image '{}' after {} "
+                    "hash pass(es), {} source bytes hashed in {} ms; total "
+                    "preparation time {} ms",
+                    finalPath.toStdString(), hashPasses, hashedSourceBytes,
+                    sourceHashMilliseconds, preparationTimer.elapsed());
 
   progress("SD card ready", 100);
   emit preparationFinished(true, finalPath, {});

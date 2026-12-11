@@ -33,6 +33,10 @@ target_link_libraries(launcher PRIVATE
     behavior_exploration_tool
 )
 
+install(TARGETS launcher
+    RUNTIME DESTINATION .
+)
+
 if(WIN32)
     # The launcher bundles the standard mtools utilities for offline FAT16
     # image preparation. Their UTF-8 manifest lets MinGW tools receive Windows

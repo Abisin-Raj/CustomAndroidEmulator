@@ -1,4 +1,5 @@
 #include "virtual_machine/android_storage_manager.h"
+#include "core/runtime_asset_manifest.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -28,7 +29,9 @@ QString normalizedPath(const QString& path) {
 } // namespace
 
 QString AndroidStorageManager::defaultMainOverlayPath() {
-    return QString::fromLatin1(kDefaultMainOverlay);
+    return core::RuntimeAssetManifest::path(
+        QStringLiteral("persistent_storage"),
+        QString::fromLatin1(kDefaultMainOverlay));
 }
 
 QString AndroidStorageManager::configuredMainOverlayPath() {
@@ -123,14 +126,22 @@ std::unique_ptr<QLockFile> AndroidStorageManager::acquireExclusiveLock(
     const QString identity = canonical.isEmpty() ? normalizedPath(imagePath) : canonical;
     const QByteArray digest = QCryptographicHash::hash(
         identity.toCaseFolded().toUtf8(), QCryptographicHash::Sha256).toHex();
-    const QString appData =
-        QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
-    if (appData.isEmpty()) {
+    QString lockDirectory =
+        qEnvironmentVariable("CUSTOM_ANDROID_EMULATOR_STORAGE_LOCK_DIR").trimmed();
+    if (lockDirectory.isEmpty()) {
+        const QString sharedData =
+            QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+        if (sharedData.isEmpty()) {
+            if (error) *error = QStringLiteral("The launcher has no writable per-user data directory for storage locks.");
+            return {};
+        }
+        lockDirectory = QDir(sharedData).filePath(
+            QStringLiteral("CustomAndroidEmulator/storage-locks"));
+    }
+    if (lockDirectory.isEmpty()) {
         if (error) *error = QStringLiteral("The launcher has no writable per-user data directory for storage locks.");
         return {};
     }
-    const QString lockDirectory =
-        QDir(appData).filePath(QStringLiteral("storage-locks"));
     if (!QDir().mkpath(lockDirectory)) {
         if (error) *error = QStringLiteral("Cannot create the launcher storage-lock directory: %1")
                                 .arg(lockDirectory);

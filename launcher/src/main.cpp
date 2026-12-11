@@ -1,4 +1,5 @@
 #include <QApplication>
+#include <QFileInfo>
 #include <QTimer>
 #include "core/logger.h"
 #include "mainwindow.h"
@@ -9,6 +10,11 @@ int main(int argc, char* argv[]) {
     LOG_LAUNCHER_INFO("Initializing launcher UI...");
 
     QApplication app(argc, argv);
+    if (qEnvironmentVariableIsEmpty("CUSTOM_ANDROID_EMULATOR_QSETTINGS_ORG") &&
+        QFileInfo(app.applicationDirPath() + "/runtime_assets.json").isFile()) {
+        qputenv("CUSTOM_ANDROID_EMULATOR_QSETTINGS_ORG",
+                "CustomAndroidEmulatorPermanent");
+    }
     LOG_LAUNCHER_INFO("Qt application initialized; platform='{}', args={}",
                       QApplication::platformName().toStdString(), argc);
 

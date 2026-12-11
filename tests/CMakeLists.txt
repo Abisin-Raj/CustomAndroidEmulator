@@ -88,3 +88,13 @@ target_link_libraries(test_drm_discovery_cancellation PRIVATE
 add_test(NAME test_drm_discovery_cancellation
          COMMAND test_drm_discovery_cancellation)
 set_tests_properties(test_drm_discovery_cancellation PROPERTIES TIMEOUT 30)
+
+add_executable(test_runtime_storage_config
+    test_runtime_storage_config.cpp
+)
+target_link_libraries(test_runtime_storage_config PRIVATE
+    core
+    virtual_machine
+    Qt6::Core
+)
+add_test(NAME test_runtime_storage_config COMMAND test_runtime_storage_config)

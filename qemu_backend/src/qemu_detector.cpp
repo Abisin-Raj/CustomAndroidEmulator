@@ -1,6 +1,7 @@
 #include "qemu_backend/qemu_detector.h"
 #include "core/config_manager.h"
 #include "core/logger.h"
+#include "core/runtime_asset_manifest.h"
 #include <QStandardPaths>
 #include <QCoreApplication>
 #include <QDir>
@@ -17,6 +18,14 @@ std::string QemuDetector::detectQemuPath() {
     if (!configPath.empty() && QFileInfo(QString::fromStdString(configPath)).exists()) {
         LOG_QEMU_DEBUG("QemuDetector: Found custom QEMU path in settings: {}", configPath);
         return configPath;
+    }
+
+    const QString manifestQemu = core::RuntimeAssetManifest::path(
+        QStringLiteral("qemu"));
+    if (!manifestQemu.isEmpty() && QFileInfo::exists(manifestQemu)) {
+        LOG_QEMU_INFO("QemuDetector: Using QEMU from runtime manifest: {}",
+                      manifestQemu.toStdString());
+        return manifestQemu.toStdString();
     }
 
     // 2. Check custom compiled QEMU binary

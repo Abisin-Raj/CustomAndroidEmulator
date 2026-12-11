@@ -111,8 +111,8 @@ void DisplayWindow::DispatchEvents(const std::vector<emulator::input::InputEvent
 
 bool DisplayWindow::Create() {
 #if defined(_WIN32) || defined(_WIN64)
-    WNDCLASSEX wc{};
-    wc.cbSize = sizeof(WNDCLASSEX);
+    WNDCLASSEXA wc{};
+    wc.cbSize = sizeof(WNDCLASSEXA);
     wc.style = CS_HREDRAW | CS_VREDRAW | CS_OWNDC;
     wc.lpfnWndProc = WndProc;
     wc.hInstance = GetModuleHandle(nullptr);
@@ -120,14 +120,14 @@ bool DisplayWindow::Create() {
     wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
     wc.lpszClassName = "AndroidEmulatorWindowClass";
 
-    RegisterClassEx(&wc);
+    RegisterClassExA(&wc);
 
     int screen_w = GetSystemMetrics(SM_CXSCREEN);
     int screen_h = GetSystemMetrics(SM_CYSCREEN);
     int pos_x = (screen_w > static_cast<int>(window_width_)) ? (screen_w - window_width_) / 2 : 50;
     int pos_y = (screen_h > static_cast<int>(window_height_)) ? (screen_h - window_height_) / 2 : 40;
 
-    HWND hwnd = CreateWindowEx(
+    HWND hwnd = CreateWindowExA(
         WS_EX_APPWINDOW | WS_EX_TOPMOST,
         wc.lpszClassName,
         title_.c_str(),

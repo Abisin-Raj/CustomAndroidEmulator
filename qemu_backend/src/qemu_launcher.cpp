@@ -1,5 +1,8 @@
 #include "qemu_backend/qemu_launcher.h"
 #include "core/logger.h"
+#include "core/runtime_asset_manifest.h"
+#include <QFileInfo>
+#include <QProcessEnvironment>
 #include <QTextStream>
 
 void QemuLauncher::enableGdbStub(quint16 port, bool pauseGuest) {
@@ -44,6 +47,24 @@ bool QemuLauncher::start(const std::string& qemuPath, const QStringList& args) {
 
     LOG_QEMU_INFO("QemuLauncher: Executing: {} {}", qemuPath, effectiveArgs.join(" ").toStdString());
     
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    QStringList dllDirectories;
+    const QString executableDirectory =
+        QFileInfo(QString::fromStdString(qemuPath)).absolutePath();
+    if (!executableDirectory.isEmpty()) dllDirectories << executableDirectory;
+    const QString manifestDllDirectory = core::RuntimeAssetManifest::path(
+        QStringLiteral("qemu_dll_directory"));
+    if (!manifestDllDirectory.isEmpty() &&
+        QFileInfo(manifestDllDirectory).isDir())
+        dllDirectories << manifestDllDirectory;
+    const QString currentPath = environment.value("PATH");
+    QStringList pathEntries = currentPath.split(';', Qt::SkipEmptyParts);
+    for (const QString& directory : dllDirectories) {
+        if (!pathEntries.contains(directory, Qt::CaseInsensitive))
+            pathEntries.prepend(directory);
+    }
+    environment.insert("PATH", pathEntries.join(';'));
+    m_process->setProcessEnvironment(environment);
     m_process->start(QString::fromStdString(qemuPath), effectiveArgs);
     if (!m_process->waitForStarted(3000)) {
         LOG_QEMU_ERROR("QemuLauncher: Failed to launch QEMU process: {}", m_process->errorString().toStdString());

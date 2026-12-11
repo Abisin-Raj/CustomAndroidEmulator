@@ -1,6 +1,7 @@
 #include "virtual_machine/vm_configuration_builder.h"
 #include "core/config_manager.h"
 #include "core/logger.h"
+#include "core/runtime_asset_manifest.h"
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
@@ -153,17 +154,28 @@ QemuConfigParameters VmConfigurationBuilder::build(
     params.inputSyncHostPort = environmentPort(
         "CUSTOM_ANDROID_INPUT_SYNC_HOST_PORT", 7778);
     params.graphicsMode = mode;
-    params.biosPath = "Z:/Projects/CustomAndroidQEMU/pc-bios";
+    params.biosPath = core::RuntimeAssetManifest::path(
+        QStringLiteral("qemu_bios"),
+        QStringLiteral("Z:/Projects/CustomAndroidQEMU/pc-bios")).toStdString();
 
     if (options.nativeSdSharingEnabled) {
         params.removableSdImagePath = options.nativeSdImagePath;
     }
 
+    const std::string virtioKernel = core::RuntimeAssetManifest::path(
+        QStringLiteral("virtio_gpu_kernel"),
+        QStringLiteral("Z:/Projects/qemu_work/kernel_virtio_gpu.img")).toStdString();
+    const std::string virtioRamdisk = core::RuntimeAssetManifest::path(
+        QStringLiteral("virtio_gpu_ramdisk"),
+        QStringLiteral("Z:/Projects/qemu_work/boot_ramdisk_virtio_gpu.gz")).toStdString();
+    const std::string virtioDtb = core::RuntimeAssetManifest::path(
+        QStringLiteral("virtio_gpu_dtb"),
+        QStringLiteral("Z:/Projects/qemu_work/virt_virtio_gpu_4core.dtb")).toStdString();
     const bool useVirtioGpu =
         (mode == "angle_d3d11" &&
-         std::filesystem::exists("Z:/Projects/qemu_work/kernel_virtio_gpu.img") &&
-         std::filesystem::exists("Z:/Projects/qemu_work/boot_ramdisk_virtio_gpu.gz") &&
-         std::filesystem::exists("Z:/Projects/qemu_work/virt_virtio_gpu_4core.dtb"));
+         std::filesystem::exists(virtioKernel) &&
+         std::filesystem::exists(virtioRamdisk) &&
+         std::filesystem::exists(virtioDtb));
     const bool isSwiftShaderLike = (mode == "swiftshader" || (mode == "angle_d3d11" && !useVirtioGpu));
     const bool isDrmMode = (useVirtioGpu || isSwiftShaderLike || mode == "adreno");
     if (useVirtioGpu) {
@@ -176,7 +188,7 @@ QemuConfigParameters VmConfigurationBuilder::build(
     if (useVirtioGpu) {
         params.kernelPath = environmentPath(
             "CUSTOM_ANDROID_VIRTIO_GPU_KERNEL",
-            "Z:/Projects/qemu_work/kernel_virtio_gpu.img");
+            virtioKernel);
     } else if (isDrmMode) {
         params.kernelPath = firstExistingPath({
             "Z:/Projects/qemu_work/kernel_kgsl_d8_8.img",
@@ -200,7 +212,7 @@ QemuConfigParameters VmConfigurationBuilder::build(
     if (useVirtioGpu) {
         params.ramdiskPath = environmentPath(
             "CUSTOM_ANDROID_VIRTIO_GPU_RAMDISK",
-            "Z:/Projects/qemu_work/boot_ramdisk_virtio_gpu.gz");
+            virtioRamdisk);
     } else if (isSwiftShaderLike) {
         std::vector<std::string> ssRamdisks;
         if (preferFastSwiftShader) {
@@ -224,9 +236,7 @@ QemuConfigParameters VmConfigurationBuilder::build(
 
     // DTB selection matching graphics mode & CPU core count
     if (useVirtioGpu) {
-        params.dtbPath = (cores >= 8 && std::filesystem::exists("Z:/Projects/qemu_work/virt_virtio_gpu_8core.dtb"))
-                           ? "Z:/Projects/qemu_work/virt_virtio_gpu_8core.dtb"
-                           : "Z:/Projects/qemu_work/virt_virtio_gpu_4core.dtb";
+        params.dtbPath = virtioDtb;
         params.dtbPath = environmentPath("CUSTOM_ANDROID_VIRTIO_GPU_DTB",
                                          params.dtbPath);
     } else if (isDrmMode) {

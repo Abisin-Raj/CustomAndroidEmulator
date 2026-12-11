@@ -671,6 +671,8 @@ void MainWindow::requestRomLaunch(const QString &romName, const QString &romDir,
   const bool nativeSdEnabled =
       m_nativeSdSharingCheckBox && m_nativeSdSharingCheckBox->isChecked();
   if (!nativeSdEnabled) {
+    LOG_LAUNCHER_INFO("Native SD disabled; skipping SD folder scan, source "
+                      "hashing, and image preparation.");
     m_vmManager->setNativeSdSharingEnabled(false);
     m_vmManager->setNativeSdImagePath({});
     if (m_nativeSdStatusLabel) m_nativeSdStatusLabel->setText("SD card disabled");
@@ -1165,7 +1167,7 @@ void MainWindow::setupSettingsPage() {
       qEnvironmentVariable("CUSTOM_ANDROID_NATIVE_SD_ENABLED").trimmed();
   const bool nativeSdEnabled =
       sdEnabledOverride.isEmpty()
-          ? settings.value("nativeSdSharingEnabled", true).toBool()
+          ? settings.value("nativeSdSharingEnabled", false).toBool()
           : (sdEnabledOverride == "1" ||
              sdEnabledOverride.compare("true", Qt::CaseInsensitive) == 0);
   m_nativeSdSharingCheckBox->setChecked(nativeSdEnabled);
@@ -1187,6 +1189,7 @@ void MainWindow::setupSettingsPage() {
                          : "Choose a folder to enable SD sharing")
                   : "SD card disabled");
             }
+            updateSdStorageMetrics();
           });
   formLayout->addRow("Removable SD sharing:", m_nativeSdSharingCheckBox);
 
@@ -1903,6 +1906,11 @@ void MainWindow::onChangeSdStorageLocationClicked() {
 
 void MainWindow::updateSdStorageMetrics() {
   if (!m_sdStorageMetricsLabel || !m_sdStoragePathLineEdit) return;
+  if (!m_nativeSdSharingCheckBox || !m_nativeSdSharingCheckBox->isChecked()) {
+    m_sdStorageMetricsLabel->setText(
+        "Native SD disabled; image directory scan skipped.");
+    return;
+  }
   const QString directory = m_sdStoragePathLineEdit->text().trimmed();
   QStorageInfo storage(directory);
   const quint64 available = storage.isValid() && storage.isReady() &&
