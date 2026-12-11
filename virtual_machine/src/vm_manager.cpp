@@ -39,6 +39,14 @@
 
 namespace {
 
+quint16 configuredPort(const char* name, quint16 fallback) {
+  bool ok = false;
+  const uint value = qEnvironmentVariable(name).toUInt(&ok);
+  return ok && value >= 1024 && value <= 65535
+             ? static_cast<quint16>(value)
+             : fallback;
+}
+
 std::string findQemuImgPath(const std::string &qemuExePath) {
   const QString overridePath =
       qEnvironmentVariable("CUSTOM_ANDROID_QEMU_IMG").trimmed();
@@ -528,7 +536,8 @@ bool VmManager::startVm(const std::string &romName,
     // CustomAndroidQEMU provides native [QE-SCM]; keep GDB :1294 free for
     // DrmScanoutTracker.
       if (!useStaticAdrenoScatter && !useStaticSwiftShaderScatter) {
-        m_launcher->enableGdbStub(1294, false);
+        m_launcher->enableGdbStub(
+            configuredPort("CUSTOM_ANDROID_DRM_GDB_PORT", 1294), false);
         LOG_QEMU_INFO("VmManager: Enabled GDB stub on :1294 for one-shot DRM "
                       "plane discovery; guest remains unpaused");
       }
@@ -538,7 +547,8 @@ bool VmManager::startVm(const std::string &romName,
       uint64_t scmFuncAddr =
           resolver.findSymbolAddress("qcom_scm_set_warm_boot_addr");
       if (scmFuncAddr != 0) {
-        constexpr quint16 GDB_PORT = 1238;
+        const quint16 GDB_PORT = configuredPort(
+            "CUSTOM_ANDROID_SMC_GDB_PORT", 1238);
 
         m_launcher->enableGdbStub(GDB_PORT);
 
@@ -564,7 +574,8 @@ bool VmManager::startVm(const std::string &romName,
                       "qcom_scm_set_warm_boot_addr resolved at 0x{:016x}",
                       scmFuncAddr);
       } else if (isDrmMode && !useStaticAdrenoScatter) {
-        m_launcher->enableGdbStub(1294, false);
+        m_launcher->enableGdbStub(
+            configuredPort("CUSTOM_ANDROID_DRM_GDB_PORT", 1294), false);
         LOG_QEMU_INFO("VmManager: Enabled GDB stub on :1294 for one-shot DRM "
                       "plane discovery; guest remains unpaused");
       } else {
@@ -614,18 +625,21 @@ bool VmManager::startVm(const std::string &romName,
                   m_timer.elapsed());
     m_storageLock = std::move(selectedStorageLock);
 
-    // 7. Connect VNC frame receiver to QEMU display scanout (127.0.0.1:5900)
+    // 7. Connect VNC on its normal port or a process-scoped development port.
     if (m_vncReceiver) {
       QMetaObject::invokeMethod(m_vncReceiver, "connectToServer",
                                 Qt::QueuedConnection,
                                 Q_ARG(QString, "127.0.0.1"),
-                                Q_ARG(quint16, 5900));
+                                Q_ARG(quint16, configuredPort(
+                                    "CUSTOM_ANDROID_VNC_TCP_PORT", 5900)));
     }
 
     // 7b. VirtIO-GPU uses VNC directly. Legacy DRM modes also run a capture
     // worker, but VNC reception remains independent and stays connected.
     if (isDrmMode) {
-      startDrmWorker(interceptEnabled ? 1238 : 1294,
+      startDrmWorker(interceptEnabled
+                         ? configuredPort("CUSTOM_ANDROID_SMC_GDB_PORT", 1238)
+                         : configuredPort("CUSTOM_ANDROID_DRM_GDB_PORT", 1294),
                      useStaticAdrenoScatter, useStaticSwiftShaderScatter);
     }
 
@@ -648,7 +662,8 @@ bool VmManager::startVm(const std::string &romName,
       m_inputSocket = new QTcpSocket(this);
       connect(m_inputSocket, &QTcpSocket::connected, this, [this]() {
         LOG_QEMU_INFO(
-            "VmManager: input_bridge TCP connection established on port 7777");
+            "VmManager: input_bridge TCP connection established on host port {}",
+            configuredPort("CUSTOM_ANDROID_INPUT_BRIDGE_HOST_PORT", 7777));
         if (m_inputRetryTimer)
           m_inputRetryTimer->stop();
         triggerSharedFolderSync();
@@ -656,8 +671,8 @@ bool VmManager::startVm(const std::string &romName,
       connect(m_inputSocket, &QTcpSocket::errorOccurred, this,
               [this](QAbstractSocket::SocketError) {
                 if (m_inputSocket)
-                  LOG_QEMU_DEBUG("VmManager: input_bridge not ready yet (port "
-                                 "7777), retrying in 10 s...");
+                  LOG_QEMU_DEBUG("VmManager: input_bridge not ready yet (host port {}), retrying in 10 s...",
+                                 configuredPort("CUSTOM_ANDROID_INPUT_BRIDGE_HOST_PORT", 7777));
               });
       connect(m_inputSocket, &QTcpSocket::disconnected, this, [this]() {
         // If the connection drops (e.g. QEMU restarted), resume retrying
@@ -672,7 +687,8 @@ bool VmManager::startVm(const std::string &romName,
         if (m_inputSocket &&
             m_inputSocket->state() != QAbstractSocket::ConnectedState &&
             m_inputSocket->state() != QAbstractSocket::ConnectingState) {
-          m_inputSocket->connectToHost("127.0.0.1", 7777);
+          m_inputSocket->connectToHost(
+              "127.0.0.1", configuredPort("CUSTOM_ANDROID_INPUT_BRIDGE_HOST_PORT", 7777));
         }
       });
     }
@@ -683,11 +699,13 @@ bool VmManager::startVm(const std::string &romName,
       if (!m_isRunning)
         return;
       LOG_QEMU_INFO("VmManager: Boot delay elapsed — attempting input_bridge "
-                    "connection on port 7777");
+                    "connection on host port {}",
+                    configuredPort("CUSTOM_ANDROID_INPUT_BRIDGE_HOST_PORT", 7777));
       if (m_inputSocket &&
           m_inputSocket->state() != QAbstractSocket::ConnectedState &&
           m_inputSocket->state() != QAbstractSocket::ConnectingState) {
-        m_inputSocket->connectToHost("127.0.0.1", 7777);
+        m_inputSocket->connectToHost(
+            "127.0.0.1", configuredPort("CUSTOM_ANDROID_INPUT_BRIDGE_HOST_PORT", 7777));
       }
       if (m_inputRetryTimer)
         m_inputRetryTimer->start();
@@ -858,7 +876,8 @@ bool VmManager::startVm(const std::string &romName,
         QTcpSocket sock;
         sock.setSocketOption(QAbstractSocket::SendBufferSizeSocketOption, 256 * 1024);
         sock.setSocketOption(QAbstractSocket::ReceiveBufferSizeSocketOption, 64 * 1024);
-        sock.connectToHost("127.0.0.1", 7778);
+        sock.connectToHost(
+            "127.0.0.1", configuredPort("CUSTOM_ANDROID_INPUT_SYNC_HOST_PORT", 7778));
         if (!sock.waitForConnected(1500)) {
           transferFailed = true;
           break;
@@ -973,7 +992,8 @@ bool VmManager::startVm(const std::string &romName,
     LOG_QEMU_INFO("VmManager: Triggering guest AOT_COMPILE via 127.0.0.1:7777...");
     std::thread([this]() {
       QTcpSocket sock;
-      sock.connectToHost("127.0.0.1", 7777);
+      sock.connectToHost(
+          "127.0.0.1", configuredPort("CUSTOM_ANDROID_INPUT_BRIDGE_HOST_PORT", 7777));
       if (!sock.waitForConnected(5000)) {
         LOG_QEMU_ERROR("VmManager: AOT_COMPILE failed to connect to input_bridge on :7777");
         QMetaObject::invokeMethod(
@@ -1356,14 +1376,16 @@ bool VmManager::startVm(const std::string &romName,
     m_drmThread = std::thread([this, gdbPort, useStaticAdrenoScatter, useStaticSwiftShaderScatter]() {
       auto qmp = std::make_shared<emulator::runtime::QmpSession>();
       for (int i = 0; i < 120 && !m_drmStop.load(); ++i) {
-        if (qmp->Connect("127.0.0.1", 4444, 500)) {
+      if (qmp->Connect("127.0.0.1",
+                       configuredPort("CUSTOM_ANDROID_QMP_PORT", 4444), 500)) {
           break;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(250));
       }
       if (m_drmStop.load() || !qmp->IsConnected()) {
         LOG_QEMU_WARN(
-            "VmManager: QMP session did not connect on :4444 for DRM scanout.");
+            "VmManager: QMP session did not connect on configured port {} for DRM scanout.",
+            configuredPort("CUSTOM_ANDROID_QMP_PORT", 4444));
         return;
       }
       const auto initialStatus = qmp->QueryStatus(1000);

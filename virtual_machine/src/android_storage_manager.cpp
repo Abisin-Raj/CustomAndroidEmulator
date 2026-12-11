@@ -32,6 +32,9 @@ QString AndroidStorageManager::defaultMainOverlayPath() {
 }
 
 QString AndroidStorageManager::configuredMainOverlayPath() {
+    const QString developmentOverride =
+        qEnvironmentVariable("CUSTOM_ANDROID_EMULATOR_MAIN_STORAGE_PATH").trimmed();
+    if (!developmentOverride.isEmpty()) return normalizedPath(developmentOverride);
     QSettings settings(settingsOrganization(), kSettingsApp);
     return normalizedPath(settings.value(kMainOverlayKey,
                                          defaultMainOverlayPath()).toString());

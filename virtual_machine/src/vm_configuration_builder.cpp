@@ -67,6 +67,20 @@ std::string firstExistingPath(const std::vector<std::string>& candidates, const 
     return fallback;
 }
 
+int environmentPort(const char* name, int fallback, int minimum = 1024,
+                    int maximum = 65535) {
+    bool ok = false;
+    const int value = qEnvironmentVariable(name).toInt(&ok);
+    return ok && value >= minimum && value <= maximum ? value : fallback;
+}
+
+std::string environmentPath(const char* name, const std::string& fallback) {
+    const QString value = qEnvironmentVariable(name).trimmed();
+    return !value.isEmpty() && QFileInfo(value).isFile()
+               ? QDir::cleanPath(value).toStdString()
+               : fallback;
+}
+
 } // namespace
 
 VmLaunchOptions VmLaunchOptions::fromSettings() {
@@ -128,10 +142,16 @@ QemuConfigParameters VmConfigurationBuilder::build(
     params.nographic = false;
     params.enableVnc = true;
     params.displayDevice = "ramfb";
-    params.vncAddress = "127.0.0.1:0";
+    const int vncTcpPort = environmentPort("CUSTOM_ANDROID_VNC_TCP_PORT", 5900,
+                                           5900, 5999);
+    params.vncAddress = "127.0.0.1:" + std::to_string(vncTcpPort - 5900);
     params.enableMmioTrace = false;
     params.enableQmp = true;
-    params.qmpPort = 4444;
+    params.qmpPort = environmentPort("CUSTOM_ANDROID_QMP_PORT", 4444);
+    params.inputBridgeHostPort = environmentPort(
+        "CUSTOM_ANDROID_INPUT_BRIDGE_HOST_PORT", 7777);
+    params.inputSyncHostPort = environmentPort(
+        "CUSTOM_ANDROID_INPUT_SYNC_HOST_PORT", 7778);
     params.graphicsMode = mode;
     params.biosPath = "Z:/Projects/CustomAndroidQEMU/pc-bios";
 
@@ -154,7 +174,9 @@ QemuConfigParameters VmConfigurationBuilder::build(
 
     // Kernel selection by graphics mode
     if (useVirtioGpu) {
-        params.kernelPath = "Z:/Projects/qemu_work/kernel_virtio_gpu.img";
+        params.kernelPath = environmentPath(
+            "CUSTOM_ANDROID_VIRTIO_GPU_KERNEL",
+            "Z:/Projects/qemu_work/kernel_virtio_gpu.img");
     } else if (isDrmMode) {
         params.kernelPath = firstExistingPath({
             "Z:/Projects/qemu_work/kernel_kgsl_d8_8.img",
@@ -176,7 +198,9 @@ QemuConfigParameters VmConfigurationBuilder::build(
                  options.snapshotOverlayPath.find("fast") != std::string::npos)
               : std::filesystem::exists("Z:/Projects/qemu_work/boot_ramdisk_swiftshader_fast.gz")));
     if (useVirtioGpu) {
-        params.ramdiskPath = "Z:/Projects/qemu_work/boot_ramdisk_virtio_gpu.gz";
+        params.ramdiskPath = environmentPath(
+            "CUSTOM_ANDROID_VIRTIO_GPU_RAMDISK",
+            "Z:/Projects/qemu_work/boot_ramdisk_virtio_gpu.gz");
     } else if (isSwiftShaderLike) {
         std::vector<std::string> ssRamdisks;
         if (preferFastSwiftShader) {
@@ -203,6 +227,8 @@ QemuConfigParameters VmConfigurationBuilder::build(
         params.dtbPath = (cores >= 8 && std::filesystem::exists("Z:/Projects/qemu_work/virt_virtio_gpu_8core.dtb"))
                            ? "Z:/Projects/qemu_work/virt_virtio_gpu_8core.dtb"
                            : "Z:/Projects/qemu_work/virt_virtio_gpu_4core.dtb";
+        params.dtbPath = environmentPath("CUSTOM_ANDROID_VIRTIO_GPU_DTB",
+                                         params.dtbPath);
     } else if (isDrmMode) {
         std::vector<std::string> dtbCandidates;
         if (cores >= 8) {
@@ -293,7 +319,7 @@ QemuConfigParameters VmConfigurationBuilder::build(
     }
 
     params.enableQmp = isDrmMode;
-    params.qmpPort = 4444;
+    params.qmpPort = environmentPort("CUSTOM_ANDROID_QMP_PORT", 4444);
 
     params.logging.mode = core::ConfigManager::normalizeLoggingMode(options.logging.mode);
     params.logging.sdhciLogLevel = core::ConfigManager::normalizeLogLevel(options.logging.sdhciLogLevel);

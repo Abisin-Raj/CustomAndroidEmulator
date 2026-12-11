@@ -19,6 +19,10 @@ public:
      */
     void updateFramebuffer(int width, int height, int stride, const uint8_t* pixels);
     void updateFramebufferBytes(int width, int height, int stride, const QByteArray& pixels);
+    int displayedFrameCount() const;
+    QSize framebufferSize() const;
+    QImage currentFrameSnapshot() const;
+    bool lastUpdateRanOnWidgetThread() const;
 
 signals:
     void pointerEvent(int x, int y, uint8_t buttonMask);
@@ -38,8 +42,9 @@ private:
     QPoint mapToFramebuffer(const QPoint& pos) const;
 
     QImage m_currentFrame;
-    QMutex m_frameMutex;
+    mutable QMutex m_frameMutex;
     int m_frameCount = 0;
+    bool m_lastUpdateOnWidgetThread = false;
     int m_fbWidth = 1080;
     int m_fbHeight = 1920;
 };

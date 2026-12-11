@@ -3,6 +3,7 @@
 #include <QPaintEvent>
 #include <QMouseEvent>
 #include <QKeyEvent>
+#include <QThread>
 #include <algorithm>
 
 static uint32_t qtKeyToKeysym(int key) {
@@ -46,6 +47,7 @@ void DisplayViewport::updateFramebuffer(int width, int height, int stride, const
     if (!pixels || width <= 0 || height <= 0) return;
 
     QMutexLocker locker(&m_frameMutex);
+    m_lastUpdateOnWidgetThread = QThread::currentThread() == thread();
     const bool resolutionChanged = m_fbWidth != width || m_fbHeight != height;
     m_fbWidth = width;
     m_fbHeight = height;
@@ -70,6 +72,26 @@ void DisplayViewport::updateFramebuffer(int width, int height, int stride, const
 void DisplayViewport::updateFramebufferBytes(int width, int height, int stride, const QByteArray& pixels) {
     if (pixels.isEmpty() || width <= 0 || height <= 0) return;
     updateFramebuffer(width, height, stride, reinterpret_cast<const uint8_t*>(pixels.constData()));
+}
+
+int DisplayViewport::displayedFrameCount() const {
+    QMutexLocker locker(&m_frameMutex);
+    return m_frameCount;
+}
+
+QSize DisplayViewport::framebufferSize() const {
+    QMutexLocker locker(&m_frameMutex);
+    return QSize(m_fbWidth, m_fbHeight);
+}
+
+QImage DisplayViewport::currentFrameSnapshot() const {
+    QMutexLocker locker(&m_frameMutex);
+    return m_currentFrame.copy();
+}
+
+bool DisplayViewport::lastUpdateRanOnWidgetThread() const {
+    QMutexLocker locker(&m_frameMutex);
+    return m_lastUpdateOnWidgetThread;
 }
 
 QPoint DisplayViewport::mapToFramebuffer(const QPoint& pos) const {
