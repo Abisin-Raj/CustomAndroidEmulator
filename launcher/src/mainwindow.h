@@ -88,6 +88,8 @@ private:
     void setupDisplayPage();
     void setupRomsPage();
     void setupSnapshotsPage();
+    void setupOverlaysPage();
+    void refreshOverlayInventory();
     void setupSettingsPage();
     void setupLogsPage();
     void setupAboutPage();
@@ -171,6 +173,12 @@ private:
     int m_snapshotScanIndex = 0;
     int m_snapshotScanFileCount = 0;
     QProcess* m_snapshotScanProcess = nullptr;
+
+    // Page: Overlays
+    QCheckBox* m_customStorageDirectoryCheckBox = nullptr;
+    QLineEdit* m_storageDirectoryLineEdit = nullptr;
+    QPushButton* m_browseStorageDirectoryBtn = nullptr;
+    QTableWidget* m_overlayInventoryTable = nullptr;
 
     // Page 4: Logs (Split layout)
     QListWidget* m_timelineListWidget = nullptr;

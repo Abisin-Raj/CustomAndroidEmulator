@@ -2,6 +2,7 @@
 #include "core/config_manager.h"
 #include "core/logger.h"
 #include "core/runtime_asset_manifest.h"
+#include "virtual_machine/android_storage_manager.h"
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
@@ -205,8 +206,8 @@ QemuConfigParameters VmConfigurationBuilder::build(
         (isSwiftShaderLike &&
          (!options.coldBoot
               ? ((options.snapshotOverlayPath == "auto" && cores == 4 &&
-                  (std::filesystem::exists("Z:/Projects/qemu_work/emmc_overlay_angle_d3d11_fast.qcow2") ||
-                   std::filesystem::exists("Z:/Projects/qemu_work/emmc_overlay_swiftshader_fast.qcow2"))) ||
+                  (QFileInfo(QDir(AndroidStorageManager::snapshotDirectory()).filePath("emmc_overlay_angle_d3d11_fast.qcow2")).isFile() ||
+                   QFileInfo(QDir(AndroidStorageManager::snapshotDirectory()).filePath("emmc_overlay_swiftshader_fast.qcow2")).isFile())) ||
                  options.snapshotOverlayPath.find("fast") != std::string::npos)
               : std::filesystem::exists("Z:/Projects/qemu_work/boot_ramdisk_swiftshader_fast.gz")));
     if (useVirtioGpu) {
@@ -282,9 +283,9 @@ QemuConfigParameters VmConfigurationBuilder::build(
         params.loadVmSnapshot.clear();
     } else if (!options.coldBoot) {
         if (options.snapshotOverlayPath == "__disposable_persistent__") {
-            params.diskImagePath =
-                (romDir / ("persistent_overlay_" + options.graphicsMode + ".qcow2"))
-                    .string();
+            params.diskImagePath = AndroidStorageManager::developmentOverlayPath(
+                QString::fromStdString(romDir.string()),
+                QString::fromStdString(options.graphicsMode)).toStdString();
             params.loadVmSnapshot.clear();
         } else if (!options.snapshotOverlayPath.empty() &&
             options.snapshotOverlayPath != "auto" &&
@@ -293,9 +294,10 @@ QemuConfigParameters VmConfigurationBuilder::build(
             params.diskImagePath = options.snapshotOverlayPath;
             params.loadVmSnapshot = options.snapshotName;
         } else if (isSwiftShaderLike) {
-            const std::string angleFastOverlay = "Z:/Projects/qemu_work/emmc_overlay_angle_d3d11_fast.qcow2";
-            const std::string fastOverlay = "Z:/Projects/qemu_work/emmc_overlay_swiftshader_fast.qcow2";
-            const std::string ssOverlay = "Z:/Projects/qemu_work/emmc_overlay_swiftshader_" + std::to_string(cores) + "core.qcow2";
+            const QString snapshotDir = AndroidStorageManager::snapshotDirectory();
+            const std::string angleFastOverlay = QDir(snapshotDir).filePath("emmc_overlay_angle_d3d11_fast.qcow2").toStdString();
+            const std::string fastOverlay = QDir(snapshotDir).filePath("emmc_overlay_swiftshader_fast.qcow2").toStdString();
+            const std::string ssOverlay = QDir(snapshotDir).filePath(QString("emmc_overlay_swiftshader_%1core.qcow2").arg(cores)).toStdString();
             if (mode == "angle_d3d11" && cores == 4 && hasQcow2Snapshot(angleFastOverlay, "cp_angle_d3d11_ready")) {
                 params.diskImagePath = angleFastOverlay;
                 params.loadVmSnapshot = "cp_angle_d3d11_ready";
@@ -307,12 +309,12 @@ QemuConfigParameters VmConfigurationBuilder::build(
                 params.loadVmSnapshot = "cp_swiftshader_ready";
             }
         } else if (mode == "adreno" && cores == 1 &&
-                   std::filesystem::exists("Z:/Projects/qemu_work/emmc_overlay_d8_9_baseline.qcow2")) {
-            params.diskImagePath = "Z:/Projects/qemu_work/emmc_overlay_d8_9_baseline.qcow2";
+                   std::filesystem::exists(QDir(AndroidStorageManager::snapshotDirectory()).filePath("emmc_overlay_d8_9_baseline.qcow2").toStdString())) {
+            params.diskImagePath = QDir(AndroidStorageManager::snapshotDirectory()).filePath("emmc_overlay_d8_9_baseline.qcow2").toStdString();
             params.loadVmSnapshot = "cp02_sf_stable";
         } else if (mode == "ramfb" && cores == 1 &&
-                   std::filesystem::exists("Z:/Projects/qemu_work/emmc_overlay.qcow2")) {
-            params.diskImagePath = "Z:/Projects/qemu_work/emmc_overlay.qcow2";
+                   std::filesystem::exists(QDir(AndroidStorageManager::snapshotDirectory()).filePath("emmc_overlay.qcow2").toStdString())) {
+            params.diskImagePath = QDir(AndroidStorageManager::snapshotDirectory()).filePath("emmc_overlay.qcow2").toStdString();
             params.loadVmSnapshot = "cp02_rtr_token";
         }
     }

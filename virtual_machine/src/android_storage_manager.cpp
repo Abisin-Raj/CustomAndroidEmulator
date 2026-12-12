@@ -1,6 +1,4 @@
 #include "virtual_machine/android_storage_manager.h"
-#include "core/runtime_asset_manifest.h"
-
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFileInfo>
@@ -13,8 +11,9 @@
 
 namespace {
 constexpr auto kSettingsApp = "Launcher";
-constexpr auto kMainOverlayKey = "androidMainStoragePath";
-constexpr auto kDefaultMainOverlay = "Z:/Projects/qemu_work/persistantStorage.qcow2";
+constexpr auto kStorageDirectoryKey = "androidStorageDirectory";
+constexpr auto kUseCustomStorageDirectoryKey = "useCustomAndroidStorageDirectory";
+constexpr auto kDefaultDataDirectory = "Z:/AndroidEmulator/data";
 
 QString settingsOrganization() {
     const QString overrideName =
@@ -28,25 +27,55 @@ QString normalizedPath(const QString& path) {
 }
 } // namespace
 
+QString AndroidStorageManager::defaultDataDirectory() {
+    return QDir::cleanPath(QString::fromLatin1(kDefaultDataDirectory));
+}
+
+QString AndroidStorageManager::configuredDataDirectory() {
+    QSettings settings(settingsOrganization(), kSettingsApp);
+    if (settings.value(kUseCustomStorageDirectoryKey, false).toBool()) {
+        const QString custom = settings.value(kStorageDirectoryKey).toString().trimmed();
+        if (!custom.isEmpty()) return normalizedPath(custom);
+    }
+    return defaultDataDirectory();
+}
+
+QString AndroidStorageManager::overlayDirectory() {
+    return QDir(configuredDataDirectory()).filePath(QStringLiteral("overlays"));
+}
+
+QString AndroidStorageManager::snapshotDirectory() {
+    return QDir(configuredDataDirectory()).filePath(QStringLiteral("snapshots"));
+}
+
+QString AndroidStorageManager::sessionDirectory() {
+    return QDir(configuredDataDirectory()).filePath(QStringLiteral("sessions"));
+}
+
+void AndroidStorageManager::setConfiguredDataDirectory(const QString& path,
+                                                        bool useCustomPath) {
+    QSettings settings(settingsOrganization(), kSettingsApp);
+    settings.setValue(kStorageDirectoryKey, normalizedPath(path));
+    settings.setValue(kUseCustomStorageDirectoryKey, useCustomPath);
+    settings.sync();
+}
+
 QString AndroidStorageManager::defaultMainOverlayPath() {
-    return core::RuntimeAssetManifest::path(
-        QStringLiteral("persistent_storage"),
-        QString::fromLatin1(kDefaultMainOverlay));
+    return QDir(overlayDirectory()).filePath(QStringLiteral("persistantStorage.qcow2"));
 }
 
 QString AndroidStorageManager::configuredMainOverlayPath() {
     const QString developmentOverride =
         qEnvironmentVariable("CUSTOM_ANDROID_EMULATOR_MAIN_STORAGE_PATH").trimmed();
     if (!developmentOverride.isEmpty()) return normalizedPath(developmentOverride);
-    QSettings settings(settingsOrganization(), kSettingsApp);
-    return normalizedPath(settings.value(kMainOverlayKey,
-                                         defaultMainOverlayPath()).toString());
+    return normalizedPath(defaultMainOverlayPath());
 }
 
 QString AndroidStorageManager::developmentOverlayPath(
     const QString& romDirectory, const QString& graphicsMode) {
-    return QDir(romDirectory).filePath(
-        QStringLiteral("persistent_overlay_%1.qcow2").arg(graphicsMode));
+    const QString romName = QFileInfo(romDirectory).fileName();
+    return QDir(overlayDirectory()).filePath(
+        QStringLiteral("persistent_overlay_%1_%2.qcow2").arg(romName, graphicsMode));
 }
 
 bool AndroidStorageManager::validateMainOverlay(const QString& path,

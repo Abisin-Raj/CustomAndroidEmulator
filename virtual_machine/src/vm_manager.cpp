@@ -21,6 +21,7 @@
 #include "virtual_machine/vm_configuration_builder.h"
 #include "virtual_machine/android_storage_manager.h"
 #include "virtual_machine/vm_profile.h"
+#include <QDir>
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
@@ -289,7 +290,9 @@ bool VmManager::startVm(const std::string &romName,
   if (!launchOptions.persistentMode &&
       launchOptions.snapshotOverlayPath == "__disposable_persistent__") {
     const std::filesystem::path initializedOverlay =
-        romDir / ("persistent_overlay_" + params.graphicsMode + ".qcow2");
+        AndroidStorageManager::developmentOverlayPath(
+            QString::fromStdString(romDir.string()),
+            QString::fromStdString(params.graphicsMode)).toStdString();
     if (!std::filesystem::is_regular_file(initializedOverlay)) {
       LOG_QEMU_ERROR(
           "Disposable boot refused: initialized per-ROM overlay is missing: {}",
@@ -373,7 +376,9 @@ bool VmManager::startVm(const std::string &romName,
                   std::chrono::steady_clock::now().time_since_epoch())
                   .count();
   std::filesystem::path sessionOv =
-      tempDir / ("session_overlay_" + std::to_string(tsMs) + ".qcow2");
+      std::filesystem::path(AndroidStorageManager::sessionDirectory().toStdString()) /
+      ("session_overlay_" + std::to_string(tsMs) + ".qcow2");
+  std::filesystem::create_directories(sessionOv.parent_path());
   if (!params.diskImagePath.empty() &&
       std::filesystem::exists(params.diskImagePath)) {
     std::string qemuImg = findQemuImgPath(qemuPath);
@@ -515,8 +520,8 @@ bool VmManager::startVm(const std::string &romName,
       (isSwiftShaderLike && !launchOptions.coldBoot &&
        (launchOptions.snapshotOverlayPath.find("fast") != std::string::npos ||
         (launchOptions.snapshotOverlayPath == "auto" && m_activeCpuCores == 4 &&
-         (std::filesystem::exists("Z:/Projects/qemu_work/emmc_overlay_angle_d3d11_fast.qcow2") ||
-          std::filesystem::exists("Z:/Projects/qemu_work/emmc_overlay_swiftshader_fast.qcow2")))) &&
+         (std::filesystem::exists(QDir(AndroidStorageManager::snapshotDirectory()).filePath("emmc_overlay_angle_d3d11_fast.qcow2").toStdString()) ||
+          std::filesystem::exists(QDir(AndroidStorageManager::snapshotDirectory()).filePath("emmc_overlay_swiftshader_fast.qcow2").toStdString())))) &&
        std::filesystem::exists("Z:/Projects/qemu_work/swiftshader_fast_scatterlist.json"));
   const std::string swiftshaderPlaneJson = useFastSwiftShaderScatter
       ? "Z:/Projects/qemu_work/swiftshader_fast_scatterlist.json"
@@ -1415,7 +1420,7 @@ bool VmManager::startVm(const std::string &romName,
            m_activeCpuCores == 4 &&
            (core::ConfigManager::getSelectedSnapshotOverlay().find("fast") != std::string::npos ||
             (core::ConfigManager::getSelectedSnapshotOverlay() == "auto" &&
-             std::filesystem::exists("Z:/Projects/qemu_work/emmc_overlay_swiftshader_fast.qcow2"))));
+             std::filesystem::exists(QDir(AndroidStorageManager::snapshotDirectory()).filePath("emmc_overlay_swiftshader_fast.qcow2").toStdString()))));
       const std::string ssPlaneJson = useFastScatter
           ? "Z:/Projects/qemu_work/swiftshader_fast_scatterlist.json"
           : ("Z:/Projects/qemu_work/swiftshader_" + std::to_string(m_activeCpuCores) +

@@ -10,7 +10,7 @@ struct VmLaunchOptions {
     int cpuCores = 4;                         // 1, 2, 4, 8
     bool enableMttcg = true;                  // -accel tcg,thread=multi when cpuCores > 1
     bool coldBoot = false;                    // Force cold boot instead of -loadvm
-    bool persistentMode = true;               // Use persistent_overlay_<mode>.qcow2 across runs
+    bool persistentMode = true;               // Use the configured storage directory across runs
     bool nativeSdSharingEnabled = false;
     std::string nativeSdImagePath;
     std::string mainStorageOverlayPath;

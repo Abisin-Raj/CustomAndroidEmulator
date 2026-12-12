@@ -201,6 +201,7 @@ void MainWindow::setupUi() {
   m_sidebarList->addItem("Display");
   m_sidebarList->addItem("ROMs");
   m_sidebarList->addItem("Snapshots");
+  m_sidebarList->addItem("Overlays");
   m_sidebarList->addItem("Settings");
   m_sidebarList->addItem("Logs");
   m_sidebarList->addItem("About");
@@ -216,6 +217,7 @@ void MainWindow::setupUi() {
   setupDisplayPage();
   setupRomsPage();
   setupSnapshotsPage();
+  setupOverlaysPage();
   setupSettingsPage();
   setupLogsPage();
   setupAboutPage();
@@ -243,13 +245,15 @@ void MainWindow::onSidebarSelectionChanged(QListWidgetItem *current,
     if (m_snapshotsTable && m_snapshotsTable->rowCount() == 0) {
       refreshSnapshotsList();
     }
-  } else if (text == "Settings") {
+  } else if (text == "Overlays") {
     m_stackedWidget->setCurrentIndex(4);
-  } else if (text == "Logs") {
+  } else if (text == "Settings") {
     m_stackedWidget->setCurrentIndex(5);
+  } else if (text == "Logs") {
+    m_stackedWidget->setCurrentIndex(6);
     refreshLogPanel();
   } else if (text == "About") {
-    m_stackedWidget->setCurrentIndex(6);
+    m_stackedWidget->setCurrentIndex(7);
   }
 }
 
@@ -685,7 +689,7 @@ void MainWindow::requestRomLaunch(const QString &romName, const QString &romDir,
     const QString source = m_sharedFolderLineEdit
                                ? m_sharedFolderLineEdit->text().trimmed()
                                : QString();
-    const QString qcow2 = QStringLiteral("Z:/Projects/qemu_work/persistantStorage.qcow2");
+    const QString qcow2 = AndroidStorageManager::configuredMainOverlayPath();
     if (!source.isEmpty() && QFileInfo(source).isDir() &&
         !qcow2.isEmpty() && QFileInfo(qcow2).isFile()) {
       auto toWslPath = [](QString p) {
@@ -1280,55 +1284,6 @@ void MainWindow::setupSettingsPage() {
   formLayout->addRow("Internal Storage Sync:", m_syncToInternalStorageCheckBox);
   const QString sdEnabledOverride =
       qEnvironmentVariable("CUSTOM_ANDROID_NATIVE_SD_ENABLED").trimmed();
-  if (m_syncToInternalStorageCheckBox &&
-      m_syncToInternalStorageCheckBox->isChecked()) {
-    const QString source = m_sharedFolderLineEdit
-                               ? m_sharedFolderLineEdit->text().trimmed()
-                               : QString();
-    const QString qcow2 = QStringLiteral("Z:/Projects/qemu_work/persistantStorage.qcow2");
-    if (!source.isEmpty() && QFileInfo(source).isDir() &&
-        !qcow2.isEmpty() && QFileInfo(qcow2).isFile()) {
-      auto toWslPath = [](QString p) {
-        p = QDir::fromNativeSeparators(p);
-        if (p.size() >= 2 && p[1] == ':') {
-          p = QString("/mnt/%1%2").arg(p[0].toLower()).arg(p.mid(2));
-        }
-        return p;
-      };
-      const QString wslSrc = toWslPath(source);
-      const QString wslQcow = toWslPath(qcow2);
-      m_statusLabel->setText("Status: Syncing shared folder to internal storage (WSL)...");
-      QCoreApplication::processEvents();
-      const QString script = QString(
-          "set -e; modprobe nbd max_part=16 || true; "
-          "qemu-nbd -d /dev/nbd0 2>/dev/null || true; "
-          "qemu-nbd -c /dev/nbd0 '%1'; sleep 1; "
-          "mkdir -p /tmp/droid_userdata; "
-          "for p in /dev/nbd0p* /dev/nbd0; do "
-          "  if mount \"$p\" /tmp/droid_userdata 2>/dev/null; then "
-          "    if [ -d /tmp/droid_userdata/media/0 ]; then "
-          "      mkdir -p /tmp/droid_userdata/media/0/DCIM/Shared; "
-          "      cp -a '%2/.' /tmp/droid_userdata/media/0/DCIM/Shared/; "
-          "      chown -R 1023:1023 /tmp/droid_userdata/media/0/DCIM/Shared; "
-          "      sync; umount /tmp/droid_userdata; break; "
-          "    fi; "
-          "    umount /tmp/droid_userdata; "
-          "  fi; "
-          "done; "
-          "qemu-nbd -d /dev/nbd0 2>/dev/null || true")
-          .arg(wslQcow, wslSrc);
-      QProcess wslProc;
-      wslProc.start("wsl", {"-u", "root", "bash", "-c", script});
-      if (!wslProc.waitForFinished(120000) || wslProc.exitCode() != 0) {
-        LOG_LAUNCHER_WARN("Internal storage WSL sync failed: {}",
-                          QString::fromUtf8(wslProc.readAllStandardError()).toStdString());
-      } else {
-        LOG_LAUNCHER_INFO("Synced '{}' to internal storage DCIM/Shared via WSL.",
-                          source.toStdString());
-      }
-    }
-  }
-
   const bool nativeSdEnabled =
       sdEnabledOverride.isEmpty()
           ? settings.value("nativeSdSharingEnabled", false).toBool()
@@ -1371,14 +1326,8 @@ void MainWindow::setupSettingsPage() {
   if (savedStorageMode != "normal" && savedStorageMode != "development")
     savedStorageMode = "normal";
   settings.setValue("androidStorageMode", savedStorageMode);
-  settings.setValue(
-      "androidMainStoragePath",
-      settings.value("androidMainStoragePath",
-                     AndroidStorageManager::defaultMainOverlayPath()));
   auto *mainStoragePathLabel = new QLabel(
-      settings.value("androidMainStoragePath",
-                     AndroidStorageManager::defaultMainOverlayPath()).toString(),
-      this);
+      AndroidStorageManager::configuredMainOverlayPath(), this);
   mainStoragePathLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
   formLayout->addRow("Normal Android storage image:", mainStoragePathLabel);
   const int storageModeIndex = m_storageModeCombo->findData(savedStorageMode);
@@ -1592,7 +1541,7 @@ void MainWindow::setupSnapshotsPage() {
   layout->setContentsMargins(20, 20, 20, 20);
   layout->setSpacing(10);
 
-  auto *titleLabel = new QLabel("QEMU VM Snapshots (Z:/Projects/qemu_work)", this);
+  auto *titleLabel = new QLabel("QEMU VM Snapshots and Snapshot Overlays", this);
   QFont titleFont = titleLabel->font();
   titleFont.setPointSize(16);
   titleFont.setBold(true);
@@ -1634,6 +1583,149 @@ void MainWindow::setupSnapshotsPage() {
   m_stackedWidget->addWidget(page);
 }
 
+void MainWindow::setupOverlaysPage() {
+  auto *page = new QWidget(this);
+  auto *layout = new QVBoxLayout(page);
+  layout->setContentsMargins(20, 20, 20, 20);
+  layout->setSpacing(12);
+
+  auto *title = new QLabel("Overlay & Snapshot Storage", page);
+  QFont titleFont = title->font();
+  titleFont.setPointSize(16);
+  titleFont.setBold(true);
+  title->setFont(titleFont);
+  layout->addWidget(title);
+
+  auto *description = new QLabel(
+      "Choose the shared data folder for Android disk overlays and saved snapshot images. "
+      "The launcher stores persistent overlays in an overlays subfolder and QCOW2 "
+      "snapshot images in a snapshots subfolder. Snapshot tags remain inside each QCOW2 image.",
+      page);
+  description->setWordWrap(true);
+  layout->addWidget(description);
+
+  m_customStorageDirectoryCheckBox =
+      new QCheckBox("Use a custom storage folder", page);
+  QSettings settings(launcherSettingsOrganization(), "Launcher");
+  const bool useCustom = settings.value("useCustomAndroidStorageDirectory", false).toBool();
+  const QString configured = settings.value("androidStorageDirectory").toString().trimmed();
+  m_storageDirectoryLineEdit = new QLineEdit(
+      configured.isEmpty() ? AndroidStorageManager::defaultDataDirectory() : configured,
+      page);
+  m_browseStorageDirectoryBtn = new QPushButton("Browse...", page);
+  m_customStorageDirectoryCheckBox->setChecked(useCustom);
+  m_storageDirectoryLineEdit->setEnabled(useCustom);
+  m_browseStorageDirectoryBtn->setEnabled(useCustom);
+
+  auto *pathRow = new QHBoxLayout();
+  pathRow->addWidget(m_storageDirectoryLineEdit, 1);
+  pathRow->addWidget(m_browseStorageDirectoryBtn);
+  layout->addWidget(m_customStorageDirectoryCheckBox);
+  layout->addLayout(pathRow);
+
+  auto *paths = new QLabel(page);
+  paths->setWordWrap(true);
+  auto refreshPaths = [this, paths]() {
+    const QString root = m_customStorageDirectoryCheckBox->isChecked()
+        ? QDir::cleanPath(m_storageDirectoryLineEdit->text().trimmed())
+        : AndroidStorageManager::defaultDataDirectory();
+    paths->setText(QString("Active overlay folder: %1\n"
+                           "Active snapshot folder: %2\n"
+                           "Normal persistent overlay: %3")
+                       .arg(QDir(root).filePath("overlays"),
+                            QDir(root).filePath("snapshots"),
+                            QDir(QDir(root).filePath("overlays"))
+                                .filePath("persistantStorage.qcow2")));
+  };
+  layout->addWidget(paths);
+
+  m_overlayInventoryTable = new QTableWidget(page);
+  m_overlayInventoryTable->setColumnCount(3);
+  m_overlayInventoryTable->setHorizontalHeaderLabels(
+      {"Type", "QCOW2 Image", "Location"});
+  m_overlayInventoryTable->horizontalHeader()->setSectionResizeMode(
+      QHeaderView::Stretch);
+  m_overlayInventoryTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+  m_overlayInventoryTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+  layout->addWidget(m_overlayInventoryTable, 1);
+
+  auto *refreshBtn = new QPushButton("Refresh Overlay List", page);
+  connect(refreshBtn, &QPushButton::clicked, this,
+          &MainWindow::refreshOverlayInventory);
+  layout->addWidget(refreshBtn, 0, Qt::AlignLeft);
+
+  auto saveLocation = [this, refreshPaths]() {
+    const QString root = m_storageDirectoryLineEdit->text().trimmed().isEmpty()
+        ? AndroidStorageManager::defaultDataDirectory()
+        : m_storageDirectoryLineEdit->text().trimmed();
+    const bool enabled = m_customStorageDirectoryCheckBox->isChecked();
+    AndroidStorageManager::setConfiguredDataDirectory(root, enabled);
+    QDir().mkpath(AndroidStorageManager::overlayDirectory());
+    QDir().mkpath(AndroidStorageManager::snapshotDirectory());
+    QDir().mkpath(AndroidStorageManager::sessionDirectory());
+    refreshPaths();
+    refreshSnapshotsList();
+    refreshOverlayInventory();
+  };
+  connect(m_customStorageDirectoryCheckBox, &QCheckBox::toggled, this,
+          [this, saveLocation](bool enabled) {
+            m_storageDirectoryLineEdit->setEnabled(enabled);
+            m_browseStorageDirectoryBtn->setEnabled(enabled);
+            saveLocation();
+          });
+  connect(m_storageDirectoryLineEdit, &QLineEdit::editingFinished, this,
+          saveLocation);
+  connect(m_browseStorageDirectoryBtn, &QPushButton::clicked, this, [this, saveLocation]() {
+    const QString selected = QFileDialog::getExistingDirectory(
+        this, "Choose Overlay and Snapshot Folder",
+        m_storageDirectoryLineEdit->text().trimmed());
+    if (selected.isEmpty()) return;
+    m_storageDirectoryLineEdit->setText(QDir::cleanPath(selected));
+    if (!m_customStorageDirectoryCheckBox->isChecked())
+      m_customStorageDirectoryCheckBox->setChecked(true);
+    else
+      saveLocation();
+  });
+  refreshPaths();
+  QDir().mkpath(AndroidStorageManager::overlayDirectory());
+  QDir().mkpath(AndroidStorageManager::snapshotDirectory());
+  QDir().mkpath(AndroidStorageManager::sessionDirectory());
+  refreshOverlayInventory();
+  layout->addStretch();
+  m_stackedWidget->addWidget(page);
+}
+
+void MainWindow::refreshOverlayInventory() {
+  if (!m_overlayInventoryTable) return;
+  struct ImageRow { QString type; QFileInfo file; };
+  QList<ImageRow> images;
+  const QFileInfo mainOverlay(AndroidStorageManager::configuredMainOverlayPath());
+  if (mainOverlay.isFile()) images.push_back({"Persistent", mainOverlay});
+  for (const QString& directory : {AndroidStorageManager::overlayDirectory(),
+                                   AndroidStorageManager::snapshotDirectory()}) {
+    const QFileInfoList files = QDir(directory).entryInfoList(
+        {QStringLiteral("*.qcow2")}, QDir::Files | QDir::Readable,
+        QDir::Name | QDir::IgnoreCase);
+    for (const QFileInfo& file : files) {
+      if (file.absoluteFilePath().compare(mainOverlay.absoluteFilePath(),
+                                          Qt::CaseInsensitive) == 0)
+        continue;
+      images.push_back({directory == AndroidStorageManager::snapshotDirectory()
+                            ? "Snapshot overlay" : "Persistent overlay",
+                        file});
+    }
+  }
+  m_overlayInventoryTable->setRowCount(images.size());
+  for (int row = 0; row < images.size(); ++row) {
+    m_overlayInventoryTable->setItem(row, 0,
+        new QTableWidgetItem(images[row].type));
+    m_overlayInventoryTable->setItem(row, 1,
+        new QTableWidgetItem(images[row].file.fileName()));
+    m_overlayInventoryTable->setItem(row, 2,
+        new QTableWidgetItem(images[row].file.absoluteFilePath()));
+  }
+}
+
 void MainWindow::refreshSnapshotsList() {
   if (m_snapshotScanProcess &&
       m_snapshotScanProcess->state() != QProcess::NotRunning) {
@@ -1652,14 +1744,22 @@ void MainWindow::refreshSnapshotsList() {
 
   m_snapshotEntries.clear();
   m_snapshotScanIndex = 0;
+  m_snapshotScanFiles.clear();
+  QDir snapshotDir(AndroidStorageManager::snapshotDirectory());
+  const QFileInfoList snapshotFiles = snapshotDir.entryInfoList(
+      {QStringLiteral("*.qcow2")}, QDir::Files | QDir::Readable,
+      QDir::Name | QDir::IgnoreCase);
+  for (const QFileInfo& file : snapshotFiles)
+    m_snapshotScanFiles.push_back(file.absoluteFilePath());
   const QString configuredStorage =
       AndroidStorageManager::configuredMainOverlayPath();
-  const QFileInfo storageInfo(configuredStorage);
-  LOG_LAUNCHER_INFO("Snapshot scan restricted to configured Android storage: '{}'",
+  if (QFileInfo(configuredStorage).isFile() &&
+      !m_snapshotScanFiles.contains(QFileInfo(configuredStorage).absoluteFilePath()))
+    m_snapshotScanFiles.push_back(QFileInfo(configuredStorage).absoluteFilePath());
+  LOG_LAUNCHER_INFO("Snapshot scan includes {} configured QCOW2 file(s) in '{}' and main storage '{}'",
+                    m_snapshotScanFiles.size(),
+                    AndroidStorageManager::snapshotDirectory().toStdString(),
                     configuredStorage.toStdString());
-  m_snapshotScanFiles = storageInfo.isFile()
-                            ? QStringList{storageInfo.fileName()}
-                            : QStringList{};
   m_snapshotScanFileCount = m_snapshotScanFiles.size();
   processNextSnapshotFile();
 }
@@ -1674,8 +1774,8 @@ void MainWindow::processNextSnapshotFile() {
     return;
   }
 
-  const QString fileName = m_snapshotScanFiles[m_snapshotScanIndex];
-  const QString fullPath = AndroidStorageManager::configuredMainOverlayPath();
+  const QString fullPath = m_snapshotScanFiles[m_snapshotScanIndex];
+  const QString fileName = QFileInfo(fullPath).fileName();
   const QString qemuImg = resolvedQemuImgPath();
   if (qemuImg.isEmpty()) {
     LOG_LAUNCHER_WARN("Snapshot scan skipped for '{}': qemu-img was not found.",
@@ -1921,10 +2021,12 @@ void MainWindow::updateLaunchSummary() {
                    .arg(cores)
                    .arg(mttcg ? ", MTTCG" : "");
   } else if (mode == "swiftshader" || mode == "angle_d3d11") {
-    const std::string fastOverlay =
-        "Z:/Projects/qemu_work/emmc_overlay_swiftshader_fast.qcow2";
-    const std::string ssOverlay = "Z:/Projects/qemu_work/emmc_overlay_swiftshader_" +
-                                  std::to_string(cores) + "core.qcow2";
+    const QString snapshotDir = AndroidStorageManager::snapshotDirectory();
+    const std::string fastOverlay = QDir(snapshotDir)
+        .filePath("emmc_overlay_swiftshader_fast.qcow2").toStdString();
+    const std::string ssOverlay = QDir(snapshotDir)
+        .filePath(QString("emmc_overlay_swiftshader_%1core.qcow2").arg(cores))
+        .toStdString();
     const QString prefix =
         (mode == "angle_d3d11") ? "Windows GPU (ANGLE D3D11)" : "SwiftShader";
     if (cores == 4 && std::filesystem::exists(fastOverlay)) {
@@ -2274,15 +2376,15 @@ void MainWindow::onWipeDataClicked() {
           QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) {
     return;
   }
-  std::filesystem::path romDir =
-      (QCoreApplication::applicationDirPath() + "/roms/" + romName)
-          .toStdString();
   int removed = 0;
   std::error_code ec;
-  if (std::filesystem::exists(romDir, ec)) {
-    for (const auto &entry : std::filesystem::directory_iterator(romDir, ec)) {
+  const std::filesystem::path overlayDir =
+      AndroidStorageManager::overlayDirectory().toStdString();
+  if (std::filesystem::exists(overlayDir, ec)) {
+    const std::string prefix = "persistent_overlay_" + romName.toStdString() + "_";
+    for (const auto &entry : std::filesystem::directory_iterator(overlayDir, ec)) {
       std::string fn = entry.path().filename().string();
-      if (fn.rfind("persistent_overlay", 0) == 0 &&
+      if (fn.rfind(prefix, 0) == 0 &&
           entry.path().extension() == ".qcow2") {
         if (std::filesystem::remove(entry.path(), ec))
           ++removed;

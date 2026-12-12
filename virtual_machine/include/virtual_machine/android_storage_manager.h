@@ -6,6 +6,13 @@
 
 class AndroidStorageManager {
 public:
+    static QString defaultDataDirectory();
+    static QString configuredDataDirectory();
+    static QString overlayDirectory();
+    static QString snapshotDirectory();
+    static QString sessionDirectory();
+    static void setConfiguredDataDirectory(const QString& path,
+                                           bool useCustomPath);
     static QString defaultMainOverlayPath();
     static QString configuredMainOverlayPath();
     static QString developmentOverlayPath(const QString& romDirectory,
