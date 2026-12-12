@@ -4,6 +4,7 @@
 #include "boot_pipeline/boot_pipeline_manager.h"
 #include "core/config_manager.h"
 #include "core/logger.h"
+#include "core/runtime_asset_manifest.h"
 #include "display_viewport.h"
 #include "hardware_button_widget.h"
 #include "image_parser/image_parser.h"
@@ -134,7 +135,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   // Initialize configuration files
   core::ConfigManager::initializeDefaultConfigs();
 
-  QString romsDir = QCoreApplication::applicationDirPath() + "/roms";
+  QString romsDir = core::RuntimeAssetManifest::runtimeDirectory() + "/roms";
   m_romManager = std::make_unique<RomManager>(romsDir.toStdString());
   m_vmManager = new VmManager(this);
   LOG_LAUNCHER_INFO("MainWindow startup stage: VmManager constructed");
@@ -377,7 +378,7 @@ void MainWindow::setupDashboardPage() {
   gridLayout->addWidget(m_dashTotalRomsLabel, 0, 1);
 
   gridLayout->addWidget(new QLabel("Storage Directory:", this), 1, 0);
-  QString romsDir = QCoreApplication::applicationDirPath() + "/roms";
+  QString romsDir = core::RuntimeAssetManifest::runtimeDirectory() + "/roms";
   auto *dirLabel = new QLabel(romsDir, this);
   gridLayout->addWidget(dirLabel, 1, 1);
 
@@ -666,7 +667,7 @@ void MainWindow::onLaunchClicked() {
   }
 
   std::string name = m_romsTable->item(row, 0)->text().toStdString();
-  QString romDir = QCoreApplication::applicationDirPath() + "/roms/" +
+  QString romDir = core::RuntimeAssetManifest::runtimeDirectory() + "/roms/" +
                    QString::fromStdString(name);
 
   m_timelineListWidget->clear();
@@ -762,7 +763,7 @@ void MainWindow::requestRomLaunch(const QString &romName, const QString &romDir,
   const QString cache = m_sdStoragePathLineEdit
                             ? m_sdStoragePathLineEdit->text().trimmed()
                             : defaultSdStorageDirectory();
-  const QString tools = QCoreApplication::applicationDirPath() + "/native_sd_tools";
+  const QString tools = core::RuntimeAssetManifest::runtimeDirectory() + "/native_sd_tools";
   m_vmManager->setSharedFolderPath(source);
   m_vmManager->setNativeSdSharingEnabled(true);
   m_sdImagePreparer = new SdCardImagePreparer(source, cache, tools, this);
@@ -904,7 +905,7 @@ void MainWindow::onVmStateChanged(bool running) {
       m_vmManager && !m_vmManager->nativeSdImagePath().isEmpty()) {
     QString syncError;
     const QString tools =
-        QCoreApplication::applicationDirPath() + "/runtime/mtools";
+        core::RuntimeAssetManifest::runtimeDirectory() + "/runtime/mtools";
     if (!SdCardImagePreparer::syncDeletedFilesFromSdImage(
             m_sharedFolderLineEdit->text(),
             m_vmManager->nativeSdImagePath(), tools, &syncError)) {
@@ -1157,7 +1158,7 @@ void MainWindow::onRomInfoClicked() {
     const auto &meta = *it;
 
     // Generate a fresh Boot validation report on-the-fly to show check results
-    QString romDir = QCoreApplication::applicationDirPath() + "/roms/" +
+    QString romDir = core::RuntimeAssetManifest::runtimeDirectory() + "/roms/" +
                      QString::fromStdString(meta.name);
     auto report =
         BootManager::validateAndPrepareBoot(meta.name, romDir.toStdString());
@@ -1452,7 +1453,7 @@ void MainWindow::setupSettingsPage() {
   m_browseSharedBtn->setEnabled(nativeSdEnabled);
   m_openSharedBtn->setEnabled(nativeSdEnabled && QFileInfo(savedShared).isDir());
 
-  QString romsDir = QCoreApplication::applicationDirPath() + "/roms";
+  QString romsDir = core::RuntimeAssetManifest::runtimeDirectory() + "/roms";
   formLayout->addRow("ROMs Storage Path:", new QLabel(romsDir, this));
   formLayout->addRow("RAM Allocation:",
                      new QLabel("4096 MB (SM6150 Target)", this));
@@ -2484,7 +2485,7 @@ void MainWindow::onAotFinished(bool success, const QString &summary) {
 
 void MainWindow::autoLaunchRom(const QString &romName) {
   if (m_sdImagePreparer) return;
-  QString romDir = QCoreApplication::applicationDirPath() + "/roms/" + romName;
+  QString romDir = core::RuntimeAssetManifest::runtimeDirectory() + "/roms/" + romName;
   m_timelineListWidget->clear();
   m_crashAnalyzerEdit->clear();
   m_logsTextEdit->clear();

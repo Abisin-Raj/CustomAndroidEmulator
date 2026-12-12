@@ -7,6 +7,7 @@ namespace core {
 
 class RuntimeAssetManifest {
 public:
+    static QString runtimeDirectory();
     static QString manifestPath();
     static QJsonObject asset(const QString& name);
     static QString path(const QString& name, const QString& fallback = {});

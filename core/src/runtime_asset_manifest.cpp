@@ -8,11 +8,33 @@
 
 namespace core {
 
+QString RuntimeAssetManifest::runtimeDirectory() {
+    const QString overrideDirectory =
+        qEnvironmentVariable("CUSTOM_ANDROID_EMULATOR_RUNTIME_ROOT").trimmed();
+    if (!overrideDirectory.isEmpty() &&
+        QFileInfo(QDir(overrideDirectory).filePath("runtime_assets.json")).isFile()) {
+        return QDir::cleanPath(overrideDirectory);
+    }
+
+    const QString executableDirectory = QCoreApplication::applicationDirPath();
+    if (QFileInfo(QDir(executableDirectory).filePath("runtime_assets.json")).isFile()) {
+        return QDir::cleanPath(executableDirectory);
+    }
+
+    // Stable/test executables are kept separately from the full runtime package.
+    const QString deployedRuntime =
+        QStringLiteral("Z:/Projects/CustomAndroidEmulator/dist/CustomAndroidEmulator");
+    if (QFileInfo(QDir(deployedRuntime).filePath("runtime_assets.json")).isFile()) {
+        return QDir::cleanPath(deployedRuntime);
+    }
+    return QDir::cleanPath(executableDirectory);
+}
+
 QString RuntimeAssetManifest::manifestPath() {
     const QString overridePath =
         qEnvironmentVariable("CUSTOM_ANDROID_RUNTIME_ASSET_MANIFEST").trimmed();
     if (!overridePath.isEmpty()) return QDir::cleanPath(overridePath);
-    return QDir(QCoreApplication::applicationDirPath())
+    return QDir(runtimeDirectory())
         .filePath(QStringLiteral("runtime_assets.json"));
 }
 
@@ -32,7 +54,7 @@ QString RuntimeAssetManifest::path(const QString& name,
     if (configured.isEmpty()) return fallback;
     if (QDir::isAbsolutePath(configured)) return QDir::cleanPath(configured);
     return QDir::cleanPath(
-        QDir(QCoreApplication::applicationDirPath()).filePath(configured));
+        QDir(runtimeDirectory()).filePath(configured));
 }
 
 } // namespace core

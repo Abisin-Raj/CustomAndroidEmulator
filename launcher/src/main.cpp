@@ -2,6 +2,7 @@
 #include <QFileInfo>
 #include <QTimer>
 #include "core/logger.h"
+#include "core/runtime_asset_manifest.h"
 #include "mainwindow.h"
 
 #ifdef _WIN32
@@ -19,7 +20,7 @@ int main(int argc, char* argv[]) {
 
     QApplication app(argc, argv);
     if (qEnvironmentVariableIsEmpty("CUSTOM_ANDROID_EMULATOR_QSETTINGS_ORG") &&
-        QFileInfo(app.applicationDirPath() + "/runtime_assets.json").isFile()) {
+        QFileInfo(core::RuntimeAssetManifest::manifestPath()).isFile()) {
         qputenv("CUSTOM_ANDROID_EMULATOR_QSETTINGS_ORG",
                 "CustomAndroidEmulatorPermanent");
     }
