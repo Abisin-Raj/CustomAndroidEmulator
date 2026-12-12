@@ -1646,13 +1646,21 @@ void MainWindow::setupOverlaysPage() {
   m_overlayInventoryTable->horizontalHeader()->setSectionResizeMode(
       QHeaderView::Stretch);
   m_overlayInventoryTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+  m_overlayInventoryTable->setSelectionMode(QAbstractItemView::SingleSelection);
   m_overlayInventoryTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
   layout->addWidget(m_overlayInventoryTable, 1);
 
+  auto *inventoryButtons = new QHBoxLayout();
+  m_useOverlayBtn = new QPushButton("Use Selected Overlay for Development Boot", page);
+  connect(m_useOverlayBtn, &QPushButton::clicked, this,
+          &MainWindow::onUseSelectedOverlayClicked);
+  inventoryButtons->addWidget(m_useOverlayBtn);
   auto *refreshBtn = new QPushButton("Refresh Overlay List", page);
   connect(refreshBtn, &QPushButton::clicked, this,
           &MainWindow::refreshOverlayInventory);
-  layout->addWidget(refreshBtn, 0, Qt::AlignLeft);
+  inventoryButtons->addWidget(refreshBtn);
+  inventoryButtons->addStretch();
+  layout->addLayout(inventoryButtons);
 
   auto saveLocation = [this, refreshPaths]() {
     const QString root = m_storageDirectoryLineEdit->text().trimmed().isEmpty()
@@ -1724,6 +1732,36 @@ void MainWindow::refreshOverlayInventory() {
     m_overlayInventoryTable->setItem(row, 2,
         new QTableWidgetItem(images[row].file.absoluteFilePath()));
   }
+}
+
+void MainWindow::onUseSelectedOverlayClicked() {
+  if (!m_overlayInventoryTable || !m_storageModeCombo ||
+      (m_vmManager && m_vmManager->isVmRunning()))
+    return;
+  const int row = m_overlayInventoryTable->currentRow();
+  if (row < 0 || !m_overlayInventoryTable->item(row, 2)) {
+    QMessageBox::information(this, "Choose an overlay",
+                             "Select a QCOW2 overlay from the list first.");
+    return;
+  }
+
+  const QString path = m_overlayInventoryTable->item(row, 2)->text();
+  if (!QFileInfo(path).isFile()) {
+    QMessageBox::warning(this, "Overlay unavailable",
+                         "The selected QCOW2 image no longer exists.");
+    refreshOverlayInventory();
+    return;
+  }
+
+  core::ConfigManager::setSelectedSnapshotOverlay(path.toStdString());
+  core::ConfigManager::setSelectedSnapshotName("");
+  const int developmentIndex = m_storageModeCombo->findData("development");
+  if (developmentIndex >= 0)
+    m_storageModeCombo->setCurrentIndex(developmentIndex);
+  syncHardwareControlsFromConfig();
+  m_statusLabel->setText(
+      QString("Status: Selected %1 for a disposable development boot")
+          .arg(QFileInfo(path).fileName()));
 }
 
 void MainWindow::refreshSnapshotsList() {
@@ -1911,8 +1949,13 @@ void MainWindow::onUseSelectedSnapshotClicked() {
   QString fullPath = m_snapshotsTable->item(row, 4)->text();
   core::ConfigManager::setSelectedSnapshotOverlay(fullPath.toStdString());
   core::ConfigManager::setSelectedSnapshotName(tag.toStdString());
+  if (m_storageModeCombo) {
+    const int developmentIndex = m_storageModeCombo->findData("development");
+    if (developmentIndex >= 0)
+      m_storageModeCombo->setCurrentIndex(developmentIndex);
+  }
   syncHardwareControlsFromConfig();
-  m_statusLabel->setText(QString("Status: Selected snapshot %1").arg(tag));
+  m_statusLabel->setText(QString("Status: Selected snapshot %1 for a disposable development boot").arg(tag));
 }
 
 void MainWindow::syncHardwareControlsFromConfig() {
@@ -1970,6 +2013,8 @@ void MainWindow::syncHardwareControlsFromConfig() {
 }
 
 void MainWindow::setHardwareControlsEnabled(bool enabled) {
+  if (m_useOverlayBtn)
+    m_useOverlayBtn->setEnabled(enabled);
   if (m_dashGraphicsCombo)
     m_dashGraphicsCombo->setEnabled(enabled);
   if (m_displayGraphicsCombo)

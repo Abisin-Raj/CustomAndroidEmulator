@@ -18,6 +18,32 @@ inline ::emulator::logger::models::LogLevel getLogLevelError() { return ::emulat
 inline ::emulator::logger::models::LogLevel getLogLevelDebug() { return ::emulator::logger::models::LogLevel::DEBUG; }
 }
 
+#ifdef CUSTOM_ANDROID_NO_LOGGING
+#define LOG_ROM_INFO(...)       do {} while (0)
+#define LOG_ROM_WARN(...)       do {} while (0)
+#define LOG_ROM_ERROR(...)      do {} while (0)
+#define LOG_ROM_DEBUG(...)      do {} while (0)
+#define LOG_PARSER_INFO(...)    do {} while (0)
+#define LOG_PARSER_WARN(...)    do {} while (0)
+#define LOG_PARSER_ERROR(...)   do {} while (0)
+#define LOG_PARSER_DEBUG(...)   do {} while (0)
+#define LOG_LAUNCHER_INFO(...)  do {} while (0)
+#define LOG_LAUNCHER_WARN(...)  do {} while (0)
+#define LOG_LAUNCHER_ERROR(...) do {} while (0)
+#define LOG_LAUNCHER_DEBUG(...) do {} while (0)
+#define LOG_BOOT_INFO(...)      do {} while (0)
+#define LOG_BOOT_WARN(...)      do {} while (0)
+#define LOG_BOOT_ERROR(...)     do {} while (0)
+#define LOG_BOOT_DEBUG(...)     do {} while (0)
+#define LOG_QEMU_INFO(...)      do {} while (0)
+#define LOG_QEMU_WARN(...)      do {} while (0)
+#define LOG_QEMU_ERROR(...)     do {} while (0)
+#define LOG_QEMU_DEBUG(...)     do {} while (0)
+#define LOG_GENERIC_INFO(...)   do {} while (0)
+#define LOG_GENERIC_WARN(...)   do {} while (0)
+#define LOG_GENERIC_ERROR(...)  do {} while (0)
+#define LOG_GENERIC_DEBUG(...)  do {} while (0)
+#else
 // ROM category loggers
 #define LOG_ROM_INFO(...)       do { spdlog::info("[ROM] " __VA_ARGS__); ::emulator::logger::api::UnifiedLogger::Instance().Log(::emulator::logger::models::Subsystem::ROM, ::core::getLogLevelInfo(), fmt::format(__VA_ARGS__)); } while(0)
 #define LOG_ROM_WARN(...)       do { spdlog::warn("[ROM] " __VA_ARGS__); ::emulator::logger::api::UnifiedLogger::Instance().Log(::emulator::logger::models::Subsystem::ROM, ::core::getLogLevelWarn(), fmt::format(__VA_ARGS__)); } while(0)
@@ -54,4 +80,5 @@ inline ::emulator::logger::models::LogLevel getLogLevelDebug() { return ::emulat
 #define LOG_GENERIC_WARN(...)  spdlog::warn(__VA_ARGS__)
 #define LOG_GENERIC_ERROR(...) spdlog::error(__VA_ARGS__)
 #define LOG_GENERIC_DEBUG(...) spdlog::debug(__VA_ARGS__)
+#endif
 #endif

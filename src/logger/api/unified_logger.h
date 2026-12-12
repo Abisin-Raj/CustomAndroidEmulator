@@ -44,6 +44,27 @@ private:
 };
 
 // Global Macros
+#ifdef CUSTOM_ANDROID_NO_LOGGING
+#define LOG_MSG(subsys, level, msg) do {} while (0)
+#define LOG_INFO(subsys, msg) do {} while (0)
+#define LOG_DEBUG(subsys, msg) do {} while (0)
+#define LOG_WARN(subsys, msg) do {} while (0)
+#define LOG_ERROR(subsys, msg) do {} while (0)
+#define LOG_BOOT(msg) do {} while (0)
+#define LOG_ROM(msg) do {} while (0)
+#define LOG_DTB(msg) do {} while (0)
+#define LOG_QEMU(msg) do {} while (0)
+#define LOG_STORAGE(msg) do {} while (0)
+#define LOG_SMC(msg) do {} while (0)
+#define LOG_ANDROID(msg) do {} while (0)
+#define LOG_DISPLAY(msg) do {} while (0)
+#define LOG_LAUNCHER(msg) do {} while (0)
+#define LOG_PHASE_BEGIN(phase) do {} while (0)
+#define LOG_PHASE_END(phase) do {} while (0)
+#define LOG_GDB_HIT(pc, desc) do {} while (0)
+#define LOG_SYSCALL(nr, name, duration_ms, ret_val) do {} while (0)
+#define LOG_BINDER(code, handle, data_size, iface) do {} while (0)
+#else
 #define LOG_MSG(subsys, level, msg) \
     ::emulator::logger::api::UnifiedLogger::Instance().Log( \
         ::emulator::logger::models::Subsystem::subsys, \
@@ -78,5 +99,6 @@ private:
 
 #define LOG_BINDER(code, handle, data_size, iface) \
     ::emulator::logger::api::UnifiedLogger::Instance().LogBinder(code, handle, data_size, iface)
+#endif
 
 } // namespace emulator::logger::api

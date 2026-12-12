@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.20)
 project(CustomAndroidEmulator VERSION 0.1.0 LANGUAGES CXX)
 
+option(CUSTOM_ANDROID_NO_LOGGING "Compile the launcher without application log calls" OFF)
+if(CUSTOM_ANDROID_NO_LOGGING)
+    add_compile_definitions(CUSTOM_ANDROID_NO_LOGGING)
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 

@@ -6,6 +6,7 @@
 # Build system
 # ----------------------------------------------------------------------------
 build/
+build_no_logging/
 build_ninja/
 CMakeFiles/
 CMakeCache.txt
@@ -310,7 +311,6 @@ audit/phase815_qt_launcher_android.png
 tests/test_vnc_display_pipeline.cpp
 tests/test_drm_discovery_cancellation.cpp
 !tests/test_runtime_storage_config.cpp
-scripts/deploy_launcher.ps1
 tests/test_runtime_storage_config.cpp
 audit/103_performance_optimization.md
 audit/104_permanent_launcher.md

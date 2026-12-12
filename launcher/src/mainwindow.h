@@ -60,6 +60,7 @@ private slots:
     void onSnapshotChanged(int index);
     void refreshSnapshotsList();
     void onUseSelectedSnapshotClicked();
+    void onUseSelectedOverlayClicked();
 
     // VM State Slot Callbacks
     void onVmStateChanged(bool running);
@@ -179,6 +180,7 @@ private:
     QLineEdit* m_storageDirectoryLineEdit = nullptr;
     QPushButton* m_browseStorageDirectoryBtn = nullptr;
     QTableWidget* m_overlayInventoryTable = nullptr;
+    QPushButton* m_useOverlayBtn = nullptr;
 
     // Page 4: Logs (Split layout)
     QListWidget* m_timelineListWidget = nullptr;
