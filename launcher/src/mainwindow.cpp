@@ -1629,21 +1629,26 @@ void MainWindow::setupOverlaysPage() {
   layout->addWidget(m_customStorageDirectoryCheckBox);
   layout->addLayout(pathRow);
 
-  auto *paths = new QLabel(page);
-  paths->setWordWrap(true);
-  auto refreshPaths = [this, paths]() {
+  m_overlayPathsLabel = new QLabel(page);
+  m_overlayPathsLabel->setWordWrap(true);
+  auto refreshPaths = [this]() {
     const QString root = m_customStorageDirectoryCheckBox->isChecked()
         ? QDir::cleanPath(m_storageDirectoryLineEdit->text().trimmed())
         : AndroidStorageManager::defaultDataDirectory();
-    paths->setText(QString("Active overlay folder: %1\n"
-                           "Active snapshot folder: %2\n"
-                           "Normal persistent overlay: %3")
-                       .arg(QDir(root).filePath("overlays"),
-                            QDir(root).filePath("snapshots"),
-                            QDir(QDir(root).filePath("overlays"))
-                                .filePath("persistantStorage.qcow2")));
+    const std::string selectedMainStorage =
+        core::ConfigManager::getSelectedMainStorageOverlay();
+    const QString normalStorage = selectedMainStorage.empty()
+        ? QDir(QDir(root).filePath("overlays"))
+              .filePath("persistantStorage.qcow2")
+        : QString::fromStdString(selectedMainStorage);
+    m_overlayPathsLabel->setText(QString("Active overlay folder: %1\n"
+                                         "Active snapshot folder: %2\n"
+                                         "Normal persistent image: %3")
+                                     .arg(QDir(root).filePath("overlays"),
+                                          QDir(root).filePath("snapshots"),
+                                          normalStorage));
   };
-  layout->addWidget(paths);
+  layout->addWidget(m_overlayPathsLabel);
 
   m_overlayInventoryTable = new QTableWidget(page);
   m_overlayInventoryTable->setColumnCount(3);
@@ -1762,6 +1767,17 @@ void MainWindow::onUseSelectedOverlayClicked() {
   core::ConfigManager::setSelectedMainStorageOverlay(path.toStdString());
   if (m_mainStoragePathLabel)
     m_mainStoragePathLabel->setText(path);
+  if (m_overlayPathsLabel) {
+    const QString root = m_customStorageDirectoryCheckBox &&
+                                 m_customStorageDirectoryCheckBox->isChecked()
+                             ? QDir::cleanPath(m_storageDirectoryLineEdit->text().trimmed())
+                             : AndroidStorageManager::defaultDataDirectory();
+    m_overlayPathsLabel->setText(QString("Active overlay folder: %1\n"
+                                         "Active snapshot folder: %2\n"
+                                         "Normal persistent image: %3")
+                                     .arg(QDir(root).filePath("overlays"),
+                                          QDir(root).filePath("snapshots"), path));
+  }
   const int normalIndex = m_storageModeCombo->findData("normal");
   if (normalIndex >= 0)
     m_storageModeCombo->setCurrentIndex(normalIndex);

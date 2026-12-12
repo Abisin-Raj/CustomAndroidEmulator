@@ -180,6 +180,7 @@ private:
     QCheckBox* m_customStorageDirectoryCheckBox = nullptr;
     QLineEdit* m_storageDirectoryLineEdit = nullptr;
     QPushButton* m_browseStorageDirectoryBtn = nullptr;
+    QLabel* m_overlayPathsLabel = nullptr;
     QTableWidget* m_overlayInventoryTable = nullptr;
     QPushButton* m_useOverlayBtn = nullptr;
 
