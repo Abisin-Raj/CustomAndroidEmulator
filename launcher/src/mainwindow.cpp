@@ -1327,10 +1327,15 @@ void MainWindow::setupSettingsPage() {
   if (savedStorageMode != "normal" && savedStorageMode != "development")
     savedStorageMode = "normal";
   settings.setValue("androidStorageMode", savedStorageMode);
-  auto *mainStoragePathLabel = new QLabel(
-      AndroidStorageManager::configuredMainOverlayPath(), this);
-  mainStoragePathLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-  formLayout->addRow("Normal Android storage image:", mainStoragePathLabel);
+  const std::string selectedMainStorage =
+      core::ConfigManager::getSelectedMainStorageOverlay();
+  m_mainStoragePathLabel = new QLabel(
+      selectedMainStorage.empty()
+          ? AndroidStorageManager::configuredMainOverlayPath()
+          : QString::fromStdString(selectedMainStorage),
+      this);
+  m_mainStoragePathLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  formLayout->addRow("Normal Android storage image:", m_mainStoragePathLabel);
   const int storageModeIndex = m_storageModeCombo->findData(savedStorageMode);
   m_storageModeCombo->setCurrentIndex(storageModeIndex >= 0 ? storageModeIndex : 0);
   if (m_vmManager) {
@@ -1652,7 +1657,7 @@ void MainWindow::setupOverlaysPage() {
   layout->addWidget(m_overlayInventoryTable, 1);
 
   auto *inventoryButtons = new QHBoxLayout();
-  m_useOverlayBtn = new QPushButton("Use Selected Overlay for Development Boot", page);
+  m_useOverlayBtn = new QPushButton("Use Selected Overlay for Normal Boot", page);
   connect(m_useOverlayBtn, &QPushButton::clicked, this,
           &MainWindow::onUseSelectedOverlayClicked);
   inventoryButtons->addWidget(m_useOverlayBtn);
@@ -1754,14 +1759,17 @@ void MainWindow::onUseSelectedOverlayClicked() {
     return;
   }
 
-  core::ConfigManager::setSelectedSnapshotOverlay(path.toStdString());
-  core::ConfigManager::setSelectedSnapshotName("");
-  const int developmentIndex = m_storageModeCombo->findData("development");
-  if (developmentIndex >= 0)
-    m_storageModeCombo->setCurrentIndex(developmentIndex);
+  core::ConfigManager::setSelectedMainStorageOverlay(path.toStdString());
+  if (m_mainStoragePathLabel)
+    m_mainStoragePathLabel->setText(path);
+  const int normalIndex = m_storageModeCombo->findData("normal");
+  if (normalIndex >= 0)
+    m_storageModeCombo->setCurrentIndex(normalIndex);
+  if (m_vmManager)
+    m_vmManager->setDisposableDevelopmentStorage(false);
   syncHardwareControlsFromConfig();
   m_statusLabel->setText(
-      QString("Status: Selected %1 for a disposable development boot")
+      QString("Status: Selected %1 as normal persistent storage")
           .arg(QFileInfo(path).fileName()));
 }
 
@@ -2053,7 +2061,13 @@ void MainWindow::updateLaunchSummary() {
       m_storageModeCombo &&
       m_storageModeCombo->currentData().toString() == "development";
   if (!developmentStorageSelected) {
-    strategy = "Normal Android storage (persistantStorage.qcow2)";
+    const std::string selectedMainStorage =
+        core::ConfigManager::getSelectedMainStorageOverlay();
+    const QString activeMainStorage = selectedMainStorage.empty()
+        ? AndroidStorageManager::configuredMainOverlayPath()
+        : QString::fromStdString(selectedMainStorage);
+    strategy = QString("Normal persistent storage: %1")
+                   .arg(QFileInfo(activeMainStorage).fileName());
   } else if (selOverlay == "__cold_boot__") {
     strategy = QString("Forced Cold Boot (%1 · %2 Cores%3)")
                    .arg(graphicsDisplayName(mode))

@@ -182,8 +182,11 @@ bool VmManager::startVm(const std::string &romName,
     return false;
   }
   if (!m_disposableDevelopmentStorage) {
-    const QString mainOverlay =
-        AndroidStorageManager::configuredMainOverlayPath();
+    const std::string selectedMainStorage =
+        core::ConfigManager::getSelectedMainStorageOverlay();
+    const QString mainOverlay = selectedMainStorage.empty()
+        ? AndroidStorageManager::configuredMainOverlayPath()
+        : QDir::cleanPath(QString::fromStdString(selectedMainStorage));
     const std::string qemuImg = findQemuImgPath(qemuPath);
     QString storageError;
     if (!AndroidStorageManager::validateMainOverlay(

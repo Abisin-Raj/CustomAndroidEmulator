@@ -47,6 +47,9 @@ public:
     static std::string getSelectedSnapshotOverlay();
     static void setSelectedSnapshotOverlay(const std::string& overlayPath);
 
+    static std::string getSelectedMainStorageOverlay();
+    static void setSelectedMainStorageOverlay(const std::string& overlayPath);
+
     static std::string getSelectedSnapshotName();
     static void setSelectedSnapshotName(const std::string& snapshotName);
 

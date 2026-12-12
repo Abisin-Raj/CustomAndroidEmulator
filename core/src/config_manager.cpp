@@ -168,6 +168,19 @@ void ConfigManager::setSelectedSnapshotOverlay(const std::string& overlayPath) {
     writeJson(filepath, j);
 }
 
+std::string ConfigManager::getSelectedMainStorageOverlay() {
+    auto j = readJsonOrEmpty(getSettingsFilePath());
+    return j.value("selected_main_storage_overlay", "");
+}
+
+void ConfigManager::setSelectedMainStorageOverlay(
+    const std::string& overlayPath) {
+    auto filepath = getSettingsFilePath();
+    auto j = readJsonOrEmpty(filepath);
+    j["selected_main_storage_overlay"] = overlayPath;
+    writeJson(filepath, j);
+}
+
 std::string ConfigManager::getSelectedSnapshotName() {
     auto j = readJsonOrEmpty(getSettingsFilePath());
     return j.value("selected_snapshot_name", "");
