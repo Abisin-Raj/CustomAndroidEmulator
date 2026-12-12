@@ -101,6 +101,8 @@ private:
     void syncHardwareControlsFromConfig();
     void updateLaunchSummary();
     void updateSharedFolderControlsEnabled();
+    void startInternalStorageImport(const QString& sourceDirectory,
+                                    const QString& overlayPath);
     void setHardwareControlsEnabled(bool enabled);
     void processNextSnapshotFile();
     void completeSnapshotScan();
@@ -160,6 +162,9 @@ private:
     QPushButton* m_recreateSdCardBtn = nullptr;
     bool m_nativeSdSyncPending = false;
     class SdCardImagePreparer* m_sdImagePreparer = nullptr;
+    class QThread* m_internalStorageImportThread = nullptr;
+    QString m_pendingInternalStorageSource;
+    QString m_pendingInternalStorageOverlay;
     QString m_pendingRomName;
     QString m_pendingRomDir;
     QComboBox* m_settingsGraphicsCombo = nullptr;

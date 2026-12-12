@@ -15,6 +15,8 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QDirIterator>
+#include <QElapsedTimer>
+#include <QDirIterator>
 #include <QFileDialog>
 #include <QFile>
 #include <QFileInfo>
@@ -35,6 +37,8 @@
 #include <QSignalBlocker>
 #include <QStatusBar>
 #include <QTimer>
+#include <QThread>
+#include <QPointer>
 #include <QUuid>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -175,6 +179,12 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
 }
 
 MainWindow::~MainWindow() {
+  if (m_internalStorageImportThread) {
+    m_internalStorageImportThread->requestInterruption();
+    m_internalStorageImportThread->wait();
+    delete m_internalStorageImportThread;
+    m_internalStorageImportThread = nullptr;
+  }
   if (m_snapshotScanProcess &&
       m_snapshotScanProcess->state() != QProcess::NotRunning) {
     m_snapshotScanProcess->kill();
@@ -685,8 +695,16 @@ void MainWindow::requestRomLaunch(const QString &romName, const QString &romDir,
   m_pendingRomName = romName;
   m_pendingRomDir = romDir;
 
-  if (m_syncToInternalStorageCheckBox &&
-      m_syncToInternalStorageCheckBox->isChecked()) {
+  m_pendingInternalStorageSource.clear();
+  m_pendingInternalStorageOverlay.clear();
+  if (m_syncToInternalStorageCheckBox && m_syncToInternalStorageCheckBox->isChecked()) {
+    if (m_storageModeCombo && m_storageModeCombo->currentData().toString() == "development") {
+      const QString error = "Internal Storage Sync writes to the running Android storage. Switch to Normal Android storage to import into the selected persistent overlay.";
+      m_statusLabel->setText("Status: Internal storage import requires normal storage mode");
+      if (showErrors) QMessageBox::warning(this, "Internal storage import", error);
+      else LOG_LAUNCHER_ERROR("Auto-launch skipped: {}", error.toStdString());
+      return;
+    }
     const QString source = m_sharedFolderLineEdit
                                ? m_sharedFolderLineEdit->text().trimmed()
                                : QString();
@@ -709,65 +727,8 @@ void MainWindow::requestRomLaunch(const QString &romName, const QString &romDir,
       else LOG_LAUNCHER_ERROR("Auto-launch skipped: {}", error.toStdString());
       return;
     }
-    {
-      auto toWslPath = [](QString p) {
-        p = QDir::fromNativeSeparators(p);
-        if (p.size() >= 2 && p[1] == ':') {
-          p = QString("/mnt/%1%2").arg(p[0].toLower()).arg(p.mid(2));
-        }
-        return p;
-      };
-      const QString wslSrc = toWslPath(source);
-      const QString wslQcow = toWslPath(qcow2);
-      m_statusLabel->setText("Status: Syncing shared folder to internal storage (WSL)...");
-      QCoreApplication::processEvents();
-      const QString script =
-          "set -Eeuo pipefail; "
-          "image=$1; source=$2; dev=/dev/nbd0; mnt=/tmp/droid_userdata; "
-          "mounted=0; connected=0; "
-          "cleanup(){ if [ \"$mounted\" = 1 ]; then umount \"$mnt\" || true; fi; "
-          "if [ \"$connected\" = 1 ]; then qemu-nbd -d \"$dev\" || true; fi; }; "
-          "trap cleanup EXIT; "
-          "modprobe nbd max_part=16; "
-          "qemu-nbd --connect=\"$dev\" \"$image\"; connected=1; "
-          "udevadm settle || true; blockdev --rereadpt \"$dev\" || true; "
-          "partx -a \"$dev\" || true; udevadm settle || true; "
-          "mkdir -p \"$mnt\"; "
-          "parts=(); for p in \"$dev\"p*; do [ -b \"$p\" ] && parts+=(\"$p\"); done; "
-          "parts+=(\"$dev\"); found=0; "
-          "for p in \"${parts[@]}\"; do "
-          "  type=$(blkid -p -s TYPE -o value \"$p\" 2>/dev/null || true); "
-          "  [ \"$type\" = ext4 ] || continue; "
-          "  if mount \"$p\" \"$mnt\" 2>/dev/null; then mounted=1; "
-          "    if [ -d \"$mnt/media/0\" ]; then found=1; break; fi; "
-          "    umount \"$mnt\"; mounted=0; "
-          "  fi; "
-          "done; "
-          "if [ \"$found\" != 1 ]; then echo 'Could not find and mount the Android data filesystem (media/0) in the selected overlay.' >&2; exit 20; fi; "
-          "target=\"$mnt/media/0/DCIM/Shared\"; mkdir -p \"$target\"; "
-          "cp -an \"$source\"/. \"$target\"/; "
-          "chown -R 1023:1023 \"$target\"; sync; "
-          "echo 'Imported files that were not already present; existing files were preserved.'";
-      QProcess wslProc;
-      wslProc.start("wsl", {"-u", "root", "bash", "-c", script,
-                             "--", wslQcow, wslSrc});
-      if (!wslProc.waitForFinished(120000) || wslProc.exitStatus() != QProcess::NormalExit ||
-          wslProc.exitCode() != 0) {
-        const QString detail = QString::fromUtf8(wslProc.readAllStandardError()).trimmed();
-        const QString error = detail.isEmpty()
-            ? QString("WSL internal-storage import failed: %1").arg(wslProc.errorString())
-            : detail;
-        LOG_LAUNCHER_ERROR("Internal storage import failed for '{}' into '{}': {}",
-                           source.toStdString(), qcow2.toStdString(), error.toStdString());
-        m_statusLabel->setText("Status: Internal storage import failed");
-        if (showErrors) QMessageBox::critical(this, "Internal storage import failed", error);
-        else LOG_LAUNCHER_ERROR("Auto-launch skipped after internal storage import failure.");
-        return;
-      } else {
-        LOG_LAUNCHER_INFO("Synced '{}' to internal storage DCIM/Shared via WSL.",
-                          source.toStdString());
-      }
-    }
+    m_pendingInternalStorageSource = source;
+    m_pendingInternalStorageOverlay = qcow2;
   }
 
   const bool nativeSdEnabled =
@@ -875,6 +836,12 @@ void MainWindow::launchRomNow(const QString &romName, const QString &romDir,
   m_statusLabel->setText("Status: Starting Android");
   if (m_vmManager->startVm(romName.toStdString(), romDir.toStdString())) {
     LOG_LAUNCHER_INFO("Virtual machine launcher spawned successfully.");
+    if (!m_pendingInternalStorageSource.isEmpty()) {
+      startInternalStorageImport(m_pendingInternalStorageSource,
+                                 m_pendingInternalStorageOverlay);
+      m_pendingInternalStorageSource.clear();
+      m_pendingInternalStorageOverlay.clear();
+    }
     if (m_vmManager->isVmRunning() && m_nativeSdSharingCheckBox &&
         m_nativeSdSharingCheckBox->isChecked()) {
       if (m_nativeSdSyncPending) {
@@ -900,6 +867,183 @@ void MainWindow::launchRomNow(const QString &romName, const QString &romDir,
           ? "SYNC_PENDING — existing card preserved; QEMU failed to start"
           : "READY — SD card preserved; QEMU failed to start");
   }
+}
+
+void MainWindow::startInternalStorageImport(const QString &sourceDirectory,
+                                            const QString &overlayPath) {
+  if (m_internalStorageImportThread) return;
+  QString adb = QStandardPaths::findExecutable("adb.exe");
+  if (adb.isEmpty()) adb = QStandardPaths::findExecutable("adb");
+  if (adb.isEmpty()) {
+    const QString bundled = QDir(core::RuntimeAssetManifest::runtimeDirectory())
+                                .filePath("runtime/platform-tools/adb.exe");
+    const QString machineTool = "C:/Users/ABISIN RAJ/platform-tools/adb.exe";
+    if (QFileInfo(bundled).isFile()) adb = bundled;
+    else if (QFileInfo(machineTool).isFile()) adb = machineTool;
+  }
+  if (adb.isEmpty()) {
+    const QString error = "Internal storage import needs adb.exe. Add Android platform-tools to PATH and restart the launcher.";
+    m_statusLabel->setText("Status: Internal storage import failed");
+    QMessageBox::critical(this, "Internal storage import failed", error);
+    return;
+  }
+
+  const QString serial = "127.0.0.1:5555";
+  const QString remoteRoot = "/sdcard/DCIM/Shared";
+  QPointer<MainWindow> window(this);
+  auto *worker = QThread::create([window, adb, serial, remoteRoot,
+                                  sourceDirectory, overlayPath]() {
+    auto setStatus = [window](const QString &status) {
+      if (!window) return;
+      QMetaObject::invokeMethod(window.data(), [window, status]() {
+        if (window && window->m_statusLabel)
+          window->m_statusLabel->setText("Status: " + status);
+      }, Qt::QueuedConnection);
+    };
+    auto finish = [window](bool success, const QString &message) {
+      if (!window) return;
+      QMetaObject::invokeMethod(window.data(), [window, success, message]() {
+        if (!window) return;
+        if (window->m_statusLabel)
+          window->m_statusLabel->setText(success
+              ? "Status: " + message
+              : "Status: Internal storage import failed");
+        if (!success)
+          QMessageBox::critical(window.data(), "Internal storage import failed", message);
+      }, Qt::QueuedConnection);
+    };
+    auto runAdb = [adb](const QStringList &arguments, int timeoutMs,
+                        QByteArray *standardOutput, QString *error) {
+      QProcess process;
+      process.start(adb, arguments);
+      if (!process.waitForStarted(10000)) {
+        *error = QString("Could not start adb: %1").arg(process.errorString());
+        return false;
+      }
+      QElapsedTimer timer;
+      timer.start();
+      while (!process.waitForFinished(250)) {
+        if (QThread::currentThread()->isInterruptionRequested()) {
+          process.kill();
+          process.waitForFinished(3000);
+          *error = "Internal storage import cancelled because Android stopped.";
+          return false;
+        }
+        if (timer.elapsed() >= timeoutMs) {
+          process.kill();
+          process.waitForFinished(3000);
+          *error = QString("adb command timed out: %1").arg(arguments.join(' '));
+          return false;
+        }
+      }
+      const QByteArray output = process.readAllStandardOutput();
+      if (standardOutput) *standardOutput = output;
+      if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
+        *error = QString::fromLocal8Bit(process.readAllStandardError()).trimmed();
+        if (error->isEmpty())
+          *error = QString("adb command failed with exit code %1").arg(process.exitCode());
+        return false;
+      }
+      return true;
+    };
+    const auto shellQuote = [](QString value) {
+      value.replace("'", "'\\''");
+      return "'" + value + "'";
+    };
+
+    setStatus("Waiting for Android to finish booting before importing files...");
+    QString error;
+    QByteArray output;
+    runAdb({"connect", serial}, 10000, &output, &error);
+    bool booted = false;
+    for (int attempt = 0; attempt < 180; ++attempt) {
+      if (QThread::currentThread()->isInterruptionRequested()) {
+        finish(false, "Internal storage import cancelled because Android stopped.");
+        return;
+      }
+      QString connectError;
+      runAdb({"connect", serial}, 10000, nullptr, &connectError);
+      error.clear();
+      if (runAdb({"-s", serial, "shell", "getprop", "sys.boot_completed"},
+                 10000, &output, &error) && output.trimmed() == "1") {
+        booted = true;
+        break;
+      }
+      setStatus(QString("Waiting for Android (%1/180)").arg(attempt + 1));
+      QThread::sleep(2);
+    }
+    if (!booted) {
+      finish(false, error.isEmpty()
+          ? "Android did not finish booting, so no files were imported."
+          : error);
+      return;
+    }
+
+    const QString createRoot = "mkdir -p " + shellQuote(remoteRoot);
+    if (!runAdb({"-s", serial, "shell", "sh", "-c", createRoot},
+                30000, nullptr, &error)) {
+      finish(false, error);
+      return;
+    }
+    QDir sourceRoot(sourceDirectory);
+    QDirIterator iterator(sourceDirectory,
+        QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System,
+        QDirIterator::Subdirectories);
+    quint64 imported = 0;
+    quint64 preserved = 0;
+    while (iterator.hasNext()) {
+      if (QThread::currentThread()->isInterruptionRequested()) {
+        finish(false, "Internal storage import cancelled because Android stopped.");
+        return;
+      }
+      const QString localPath = iterator.next();
+      const QFileInfo info(localPath);
+      if (info.isSymLink()) continue;
+      QString relative = QDir::fromNativeSeparators(sourceRoot.relativeFilePath(localPath));
+      const QString remotePath = remoteRoot + "/" + relative;
+      if (info.isDir()) {
+        const QString mkdir = "mkdir -p " + shellQuote(remotePath);
+        if (!runAdb({"-s", serial, "shell", "sh", "-c", mkdir},
+                    30000, nullptr, &error)) {
+          finish(false, error);
+          return;
+        }
+        continue;
+      }
+      const QString probe = "if [ -e " + shellQuote(remotePath) +
+                            " ]; then printf present; else printf missing; fi";
+      if (!runAdb({"-s", serial, "shell", "sh", "-c", probe},
+                  30000, &output, &error)) {
+        finish(false, error);
+        return;
+      }
+      if (output.trimmed() == "present") {
+        ++preserved;
+        continue;
+      }
+      if (!runAdb({"-s", serial, "push", localPath, remotePath},
+                  300000, nullptr, &error)) {
+        finish(false, QString("Could not import '%1': %2").arg(relative, error));
+        return;
+      }
+      ++imported;
+      if ((imported % 10) == 0)
+        setStatus(QString("Imported %1 new files; preserved %2 existing files")
+                      .arg(imported).arg(preserved));
+    }
+    LOG_LAUNCHER_INFO("ADB imported {} missing files and preserved {} existing files from '{}' into '{}'",
+                      imported, preserved, sourceDirectory.toStdString(),
+                      overlayPath.toStdString());
+    finish(true, QString("Imported %1 files; kept %2 files already present in DCIM/Shared.")
+                     .arg(imported).arg(preserved));
+  });
+  m_internalStorageImportThread = worker;
+  connect(worker, &QThread::finished, this, [this, worker]() {
+    if (m_internalStorageImportThread == worker)
+      m_internalStorageImportThread = nullptr;
+    worker->deleteLater();
+  });
+  worker->start();
 }
 
 void MainWindow::onCancelSdPreparationClicked() {
@@ -960,6 +1104,8 @@ void MainWindow::onRecreateSdCardClicked() {
 void MainWindow::onVmStateChanged(bool running) {
   if (m_nativeSdSharingCheckBox) m_nativeSdSharingCheckBox->setEnabled(!running);
   updateSharedFolderControlsEnabled();
+  if (!running && m_internalStorageImportThread)
+    m_internalStorageImportThread->requestInterruption();
   if (!running && m_nativeSdSharingCheckBox &&
       m_nativeSdSharingCheckBox->isChecked() && m_sharedFolderLineEdit &&
       m_vmManager && !m_vmManager->nativeSdImagePath().isEmpty()) {
