@@ -268,7 +268,7 @@ QemuConfigParameters VmConfigurationBuilder::build(
     // graphics-mode DTB choice so the latter cannot replace this DTB.
     if (options.nativeSdSharingEnabled) {
         params.dtbPath = QDir::cleanPath(
-            QCoreApplication::applicationDirPath() +
+            core::RuntimeAssetManifest::runtimeDirectory() +
             "/native_sd/virt_native_sd_slot2.dtb").toStdString();
     }
 

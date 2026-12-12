@@ -306,6 +306,7 @@ audit/101_qt_display_validation.md
 !audit/103_performance_optimization.md
 !audit/104_permanent_launcher.md
 !scripts/deploy_launcher.ps1
+!scripts/freeze_no_logging_bundle.ps1
 !scripts/run_launcher_development.ps1
 audit/phase815_qt_launcher_android.png
 tests/test_vnc_display_pipeline.cpp

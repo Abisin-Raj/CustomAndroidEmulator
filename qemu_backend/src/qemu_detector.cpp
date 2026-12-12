@@ -76,9 +76,8 @@ std::string QemuDetector::detectNativeSdQemuPath() {
                       developmentOverride.toStdString());
         return developmentOverride.toStdString();
     }
-    const QString candidate = QDir::cleanPath(
-        QCoreApplication::applicationDirPath() +
-        "/../../../CustomAndroidQEMU/build/qemu-system-aarch64-phase712x-writable-final.exe");
+    const QString candidate = QStringLiteral(
+        "Z:/Projects/CustomAndroidQEMU/build/qemu-system-aarch64-phase712x-writable-final.exe");
     if (QFileInfo::exists(candidate)) {
         LOG_QEMU_INFO("QemuDetector: Selecting verified writable native-SD QEMU candidate: {}",
                       candidate.toStdString());

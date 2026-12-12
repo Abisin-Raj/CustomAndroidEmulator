@@ -206,7 +206,6 @@ try {
     $stableExe = Join-Path $stableVersionDir 'CustomAndroidEmulator.exe'
     $previousExe = Join-Path $previousVersionDir 'CustomAndroidEmulator.exe'
     $testExe = Join-Path $testVersionDir 'CustomAndroidEmulator.exe'
-    $noLoggingExe = Join-Path $noLoggingVersionDir 'CustomAndroidEmulator.exe'
     $stagedStableExe = Join-Path $externalRootPath '.CustomAndroidEmulator.staging.exe'
     $legacyStableExe = Join-Path $externalRootPath 'CustomAndroidEmulator.exe'
     if (-not (Test-Path -LiteralPath $stableExe) -and
@@ -230,7 +229,6 @@ try {
         throw
     }
     Copy-Item -LiteralPath $stableExe -Destination $testExe -Force
-    Copy-Item -LiteralPath (Join-Path $noLoggingBuild 'launcher/launcher.exe') -Destination $noLoggingExe -Force
 
     Get-ChildItem -LiteralPath $stable -Recurse -File -Filter '*.exe' |
         Where-Object { $_.Name -ne 'CustomAndroidEmulator.exe' } |
@@ -250,7 +248,7 @@ try {
     Write-Output "Deployed validated launcher: $(Join-Path $stable 'CustomAndroidEmulator.exe')"
     Write-Output "Stable launcher: $stableExe"
     Write-Output "Test launcher: $testExe"
-    Write-Output "No-logging launcher: $noLoggingExe"
+    Write-Output "Frozen no-logging bundle left untouched: $noLoggingVersionDir"
     if (Test-Path -LiteralPath $backup) { Write-Output "Rollback preserved at: $backup" }
 } finally {
     Pop-Location

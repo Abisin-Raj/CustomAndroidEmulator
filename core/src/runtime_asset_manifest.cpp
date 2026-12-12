@@ -17,7 +17,8 @@ QString RuntimeAssetManifest::runtimeDirectory() {
     }
 
     const QString executableDirectory = QCoreApplication::applicationDirPath();
-    if (QFileInfo(QDir(executableDirectory).filePath("runtime_assets.json")).isFile()) {
+    if (QFileInfo(QDir(executableDirectory).filePath("runtime_assets.json")).isFile() &&
+        QFileInfo(QDir(executableDirectory).filePath("roms")).isDir()) {
         return QDir::cleanPath(executableDirectory);
     }
 
@@ -34,6 +35,11 @@ QString RuntimeAssetManifest::manifestPath() {
     const QString overridePath =
         qEnvironmentVariable("CUSTOM_ANDROID_RUNTIME_ASSET_MANIFEST").trimmed();
     if (!overridePath.isEmpty()) return QDir::cleanPath(overridePath);
+    const QString executableManifest =
+        QDir(QCoreApplication::applicationDirPath())
+            .filePath(QStringLiteral("runtime_assets.json"));
+    if (QFileInfo(executableManifest).isFile())
+        return QDir::cleanPath(executableManifest);
     return QDir(runtimeDirectory())
         .filePath(QStringLiteral("runtime_assets.json"));
 }

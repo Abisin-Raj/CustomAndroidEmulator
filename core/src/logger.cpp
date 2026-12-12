@@ -9,6 +9,7 @@ namespace core {
 
 void initLogger() {
 #ifdef CUSTOM_ANDROID_NO_LOGGING
+    spdlog::set_level(spdlog::level::off);
     return;
 #else
     std::vector<spdlog::sink_ptr> sinks;

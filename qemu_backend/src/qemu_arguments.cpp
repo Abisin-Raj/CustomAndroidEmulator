@@ -1,4 +1,5 @@
 #include "qemu_backend/qemu_arguments.h"
+#include "core/runtime_asset_manifest.h"
 #include <QCoreApplication>
 #include <QDir>
 #include <QString>
@@ -145,10 +146,11 @@ QStringList QemuArguments::build(const QemuConfigParameters& params) {
         args << "-netdev" << netdevArg << "-device" << "virtio-net-pci,netdev=net0";
     }
 
+#ifndef CUSTOM_ANDROID_NO_LOGGING
     if (params.diskImagePath.find("fast") != std::string::npos ||
         params.ramdiskPath.find("fast") != std::string::npos ||
         params.ramdiskPath.find("virtio_gpu") != std::string::npos) {
-        QDir appDir(QCoreApplication::applicationDirPath());
+        QDir appDir(core::RuntimeAssetManifest::runtimeDirectory());
         appDir.mkpath("logs");
         const QString guestLogPath = QDir::fromNativeSeparators(
             appDir.filePath("logs/guest_logcat.log"));
@@ -156,6 +158,7 @@ QStringList QemuArguments::build(const QemuConfigParameters& params) {
              << "-chardev" << QString("file,id=log0,path=%1").arg(guestLogPath)
              << "-device" << "virtconsole,chardev=log0";
     }
+#endif
 
     // Phase 11.2: Attach system.img and vendor.img as virtio-blk-device (MMIO)
     if (!params.systemImagePath.empty()) {

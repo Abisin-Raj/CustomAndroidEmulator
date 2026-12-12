@@ -2348,7 +2348,7 @@ void MainWindow::resetBootChecklist() {
 
 void MainWindow::refreshLogPanel() {
   QString logPath =
-      QCoreApplication::applicationDirPath() + "/logs/launcher.log";
+      core::RuntimeAssetManifest::runtimeDirectory() + "/logs/launcher.log";
   std::ifstream in(logPath.toStdString());
   if (in) {
     std::stringstream ss;
