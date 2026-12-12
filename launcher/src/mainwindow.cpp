@@ -695,8 +695,21 @@ void MainWindow::requestRomLaunch(const QString &romName, const QString &romDir,
     const QString qcow2 = selectedStorageOverlay.empty()
         ? AndroidStorageManager::configuredMainOverlayPath()
         : QString::fromStdString(selectedStorageOverlay);
-    if (!source.isEmpty() && QFileInfo(source).isDir() &&
-        !qcow2.isEmpty() && QFileInfo(qcow2).isFile()) {
+    if (source.isEmpty() || !QFileInfo(source).isDir()) {
+      const QString error = "Internal Storage Sync is enabled, but the selected Windows source folder does not exist.";
+      m_statusLabel->setText("Status: Internal storage import failed");
+      if (showErrors) QMessageBox::critical(this, "Internal storage import", error);
+      else LOG_LAUNCHER_ERROR("Auto-launch skipped: {}", error.toStdString());
+      return;
+    }
+    if (qcow2.isEmpty() || !QFileInfo(qcow2).isFile()) {
+      const QString error = QString("The selected persistent storage overlay is missing: %1").arg(qcow2);
+      m_statusLabel->setText("Status: Internal storage import failed");
+      if (showErrors) QMessageBox::critical(this, "Internal storage import", error);
+      else LOG_LAUNCHER_ERROR("Auto-launch skipped: {}", error.toStdString());
+      return;
+    }
+    {
       auto toWslPath = [](QString p) {
         p = QDir::fromNativeSeparators(p);
         if (p.size() >= 2 && p[1] == ':') {
@@ -708,29 +721,48 @@ void MainWindow::requestRomLaunch(const QString &romName, const QString &romDir,
       const QString wslQcow = toWslPath(qcow2);
       m_statusLabel->setText("Status: Syncing shared folder to internal storage (WSL)...");
       QCoreApplication::processEvents();
-      const QString script = QString(
-          "set -e; modprobe nbd max_part=16 || true; "
-          "qemu-nbd -d /dev/nbd0 2>/dev/null || true; "
-          "qemu-nbd -c /dev/nbd0 '%1'; sleep 1; "
-          "mkdir -p /tmp/droid_userdata; "
-          "for p in /dev/nbd0p* /dev/nbd0; do "
-          "  if mount \"$p\" /tmp/droid_userdata 2>/dev/null; then "
-          "    if [ -d /tmp/droid_userdata/media/0 ]; then "
-          "      mkdir -p /tmp/droid_userdata/media/0/DCIM/Shared; "
-          "      cp -a '%2/.' /tmp/droid_userdata/media/0/DCIM/Shared/; "
-          "      chown -R 1023:1023 /tmp/droid_userdata/media/0/DCIM/Shared; "
-          "      sync; umount /tmp/droid_userdata; break; "
-          "    fi; "
-          "    umount /tmp/droid_userdata; "
+      const QString script =
+          "set -Eeuo pipefail; "
+          "image=$1; source=$2; dev=/dev/nbd0; mnt=/tmp/droid_userdata; "
+          "mounted=0; connected=0; "
+          "cleanup(){ if [ \"$mounted\" = 1 ]; then umount \"$mnt\" || true; fi; "
+          "if [ \"$connected\" = 1 ]; then qemu-nbd -d \"$dev\" || true; fi; }; "
+          "trap cleanup EXIT; "
+          "modprobe nbd max_part=16; "
+          "qemu-nbd --connect=\"$dev\" \"$image\"; connected=1; "
+          "udevadm settle || true; blockdev --rereadpt \"$dev\" || true; "
+          "partx -a \"$dev\" || true; udevadm settle || true; "
+          "mkdir -p \"$mnt\"; "
+          "parts=(); for p in \"$dev\"p*; do [ -b \"$p\" ] && parts+=(\"$p\"); done; "
+          "parts+=(\"$dev\"); found=0; "
+          "for p in \"${parts[@]}\"; do "
+          "  type=$(blkid -p -s TYPE -o value \"$p\" 2>/dev/null || true); "
+          "  [ \"$type\" = ext4 ] || continue; "
+          "  if mount \"$p\" \"$mnt\" 2>/dev/null; then mounted=1; "
+          "    if [ -d \"$mnt/media/0\" ]; then found=1; break; fi; "
+          "    umount \"$mnt\"; mounted=0; "
           "  fi; "
           "done; "
-          "qemu-nbd -d /dev/nbd0 2>/dev/null || true")
-          .arg(wslQcow, wslSrc);
+          "if [ \"$found\" != 1 ]; then echo 'Could not find and mount the Android data filesystem (media/0) in the selected overlay.' >&2; exit 20; fi; "
+          "target=\"$mnt/media/0/DCIM/Shared\"; mkdir -p \"$target\"; "
+          "cp -an \"$source\"/. \"$target\"/; "
+          "chown -R 1023:1023 \"$target\"; sync; "
+          "echo 'Imported files that were not already present; existing files were preserved.'";
       QProcess wslProc;
-      wslProc.start("wsl", {"-u", "root", "bash", "-c", script});
-      if (!wslProc.waitForFinished(120000) || wslProc.exitCode() != 0) {
-        LOG_LAUNCHER_WARN("Internal storage WSL sync failed: {}",
-                          QString::fromUtf8(wslProc.readAllStandardError()).toStdString());
+      wslProc.start("wsl", {"-u", "root", "bash", "-c", script,
+                             "--", wslQcow, wslSrc});
+      if (!wslProc.waitForFinished(120000) || wslProc.exitStatus() != QProcess::NormalExit ||
+          wslProc.exitCode() != 0) {
+        const QString detail = QString::fromUtf8(wslProc.readAllStandardError()).trimmed();
+        const QString error = detail.isEmpty()
+            ? QString("WSL internal-storage import failed: %1").arg(wslProc.errorString())
+            : detail;
+        LOG_LAUNCHER_ERROR("Internal storage import failed for '{}' into '{}': {}",
+                           source.toStdString(), qcow2.toStdString(), error.toStdString());
+        m_statusLabel->setText("Status: Internal storage import failed");
+        if (showErrors) QMessageBox::critical(this, "Internal storage import failed", error);
+        else LOG_LAUNCHER_ERROR("Auto-launch skipped after internal storage import failure.");
+        return;
       } else {
         LOG_LAUNCHER_INFO("Synced '{}' to internal storage DCIM/Shared via WSL.",
                           source.toStdString());
