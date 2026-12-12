@@ -690,7 +690,11 @@ void MainWindow::requestRomLaunch(const QString &romName, const QString &romDir,
     const QString source = m_sharedFolderLineEdit
                                ? m_sharedFolderLineEdit->text().trimmed()
                                : QString();
-    const QString qcow2 = AndroidStorageManager::configuredMainOverlayPath();
+    const std::string selectedStorageOverlay =
+        core::ConfigManager::getSelectedMainStorageOverlay();
+    const QString qcow2 = selectedStorageOverlay.empty()
+        ? AndroidStorageManager::configuredMainOverlayPath()
+        : QString::fromStdString(selectedStorageOverlay);
     if (!source.isEmpty() && QFileInfo(source).isDir() &&
         !qcow2.isEmpty() && QFileInfo(qcow2).isFile()) {
       auto toWslPath = [](QString p) {
@@ -777,9 +781,7 @@ void MainWindow::requestRomLaunch(const QString &romName, const QString &romDir,
   if (m_dashLaunchBtn) m_dashLaunchBtn->setEnabled(false);
   if (m_displayLaunchBtn) m_displayLaunchBtn->setEnabled(false);
   if (m_nativeSdSharingCheckBox) m_nativeSdSharingCheckBox->setEnabled(false);
-  if (m_sharedFolderLineEdit) m_sharedFolderLineEdit->setEnabled(false);
-  if (m_browseSharedBtn) m_browseSharedBtn->setEnabled(false);
-  if (m_openSharedBtn) m_openSharedBtn->setEnabled(false);
+  updateSharedFolderControlsEnabled();
   m_statusLabel->setText("Status: Preparing SD card");
 
   SdCardImagePreparer *worker = m_sdImagePreparer;
@@ -796,15 +798,13 @@ void MainWindow::requestRomLaunch(const QString &romName, const QString &romDir,
             worker->wait();
             if (m_sdImagePreparer == worker) m_sdImagePreparer = nullptr;
             delete worker;
+            updateSharedFolderControlsEnabled();
             if (m_cancelSdPreparationBtn) m_cancelSdPreparationBtn->setEnabled(false);
             if (m_nativeSdProgressBar) m_nativeSdProgressBar->setVisible(false);
             if (m_launchBtn) m_launchBtn->setEnabled(true);
             if (m_dashLaunchBtn) m_dashLaunchBtn->setEnabled(true);
             if (m_displayLaunchBtn) m_displayLaunchBtn->setEnabled(true);
             if (m_nativeSdSharingCheckBox) m_nativeSdSharingCheckBox->setEnabled(true);
-            if (m_sharedFolderLineEdit) m_sharedFolderLineEdit->setEnabled(true);
-            if (m_browseSharedBtn) m_browseSharedBtn->setEnabled(true);
-            if (m_openSharedBtn) m_openSharedBtn->setEnabled(true);
             if (!success) {
               m_vmManager->setNativeSdSharingEnabled(false);
               m_nativeSdSyncPending = false;
@@ -891,15 +891,43 @@ void MainWindow::onSynchronizeSdClicked() {
       "is not implemented yet, so this action made no changes to the SD image.");
 }
 
+void MainWindow::onRecreateSdCardClicked() {
+  if ((m_vmManager && m_vmManager->isVmRunning()) || m_sdImagePreparer) {
+    QMessageBox::warning(this, "Recreate SD card",
+        "Stop Android and finish SD preparation before recreating the card.");
+    return;
+  }
+  const QString source = m_sharedFolderLineEdit
+      ? m_sharedFolderLineEdit->text().trimmed() : QString();
+  if (source.isEmpty()) {
+    QMessageBox::warning(this, "Recreate SD card",
+        "Choose the Windows source folder associated with this SD card first.");
+    return;
+  }
+  const QString cache = m_sdStoragePathLineEdit
+      ? m_sdStoragePathLineEdit->text().trimmed() : defaultSdStorageDirectory();
+  const auto answer = QMessageBox::warning(
+      this, "Delete and recreate SD card",
+      "This permanently deletes the generated SD card image for the selected source folder. "
+      "The next Android launch with Removable SD sharing enabled will create a fresh image "
+      "and import the current source folder contents. Android-only files on that card will be lost.",
+      QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+  if (answer != QMessageBox::Yes) return;
+  QString error;
+  if (!SdCardImagePreparer::deleteIndexedImage(cache, source, &error)) {
+    QMessageBox::critical(this, "Could not recreate SD card", error);
+    return;
+  }
+  if (m_vmManager) m_vmManager->setNativeSdImagePath({});
+  if (m_nativeSdStatusLabel)
+    m_nativeSdStatusLabel->setText("Card deleted; a fresh image will be created on next launch");
+  QMessageBox::information(this, "SD card deleted",
+      "The old card image and its source index were removed. Enable Removable SD sharing and launch Android to create and populate a new card image.");
+}
+
 void MainWindow::onVmStateChanged(bool running) {
   if (m_nativeSdSharingCheckBox) m_nativeSdSharingCheckBox->setEnabled(!running);
-  if (m_sharedFolderLineEdit) m_sharedFolderLineEdit->setEnabled(!running &&
-      m_nativeSdSharingCheckBox && m_nativeSdSharingCheckBox->isChecked());
-  if (m_browseSharedBtn) m_browseSharedBtn->setEnabled(!running &&
-      m_nativeSdSharingCheckBox && m_nativeSdSharingCheckBox->isChecked());
-  if (m_openSharedBtn) m_openSharedBtn->setEnabled(!running &&
-      m_nativeSdSharingCheckBox && m_nativeSdSharingCheckBox->isChecked() &&
-      QFileInfo(m_sharedFolderLineEdit ? m_sharedFolderLineEdit->text() : QString()).isDir());
+  updateSharedFolderControlsEnabled();
   if (!running && m_nativeSdSharingCheckBox &&
       m_nativeSdSharingCheckBox->isChecked() && m_sharedFolderLineEdit &&
       m_vmManager && !m_vmManager->nativeSdImagePath().isEmpty()) {
@@ -968,6 +996,19 @@ void MainWindow::onVmStateChanged(bool running) {
 
     loadRomsList();
   }
+}
+
+void MainWindow::updateSharedFolderControlsEnabled() {
+  const bool enabled = (!m_vmManager || !m_vmManager->isVmRunning()) &&
+      !m_sdImagePreparer;
+  if (m_sharedFolderLineEdit) m_sharedFolderLineEdit->setEnabled(enabled);
+  if (m_browseSharedBtn) m_browseSharedBtn->setEnabled(enabled);
+  if (m_openSharedBtn)
+    m_openSharedBtn->setEnabled(enabled && m_sharedFolderLineEdit &&
+        QFileInfo(m_sharedFolderLineEdit->text().trimmed()).isDir());
+  if (m_recreateSdCardBtn)
+    m_recreateSdCardBtn->setEnabled(!m_sdImagePreparer &&
+        (!m_vmManager || !m_vmManager->isVmRunning()));
 }
 
 void MainWindow::onBootStateChanged(BootState state) {
@@ -1297,11 +1338,7 @@ void MainWindow::setupSettingsPage() {
             QSettings s(launcherSettingsOrganization(), "Launcher");
             s.setValue("nativeSdSharingEnabled", enabled);
             if (m_vmManager) m_vmManager->setNativeSdSharingEnabled(enabled);
-            if (m_sharedFolderLineEdit) m_sharedFolderLineEdit->setEnabled(enabled);
-            if (m_browseSharedBtn) m_browseSharedBtn->setEnabled(enabled);
-            if (m_openSharedBtn)
-              m_openSharedBtn->setEnabled(enabled && m_sharedFolderLineEdit &&
-                                           QFileInfo(m_sharedFolderLineEdit->text()).isDir());
+            updateSharedFolderControlsEnabled();
             if (m_nativeSdStatusLabel) {
               m_nativeSdStatusLabel->setText(enabled
                   ? (m_sharedFolderLineEdit && !m_sharedFolderLineEdit->text().trimmed().isEmpty()
@@ -1311,6 +1348,8 @@ void MainWindow::setupSettingsPage() {
             }
             updateSdStorageMetrics();
           });
+  connect(m_syncToInternalStorageCheckBox, &QCheckBox::toggled, this,
+          [this](bool) { updateSharedFolderControlsEnabled(); });
   formLayout->addRow("Removable SD sharing:", m_nativeSdSharingCheckBox);
 
   m_storageModeCombo = new QComboBox(this);
@@ -1381,13 +1420,17 @@ void MainWindow::setupSettingsPage() {
               m_vmManager->setSharedFolderPath(text.trimmed());
             }
             if (m_openSharedBtn)
-              m_openSharedBtn->setEnabled(QFileInfo(text.trimmed()).isDir());
+              m_openSharedBtn->setEnabled(QFileInfo(text.trimmed()).isDir() &&
+                  (!m_vmManager || !m_vmManager->isVmRunning()) &&
+                  ((m_nativeSdSharingCheckBox && m_nativeSdSharingCheckBox->isChecked()) ||
+                   (m_syncToInternalStorageCheckBox && m_syncToInternalStorageCheckBox->isChecked())));
             if (m_nativeSdStatusLabel && m_nativeSdSharingCheckBox &&
                 m_nativeSdSharingCheckBox->isChecked()) {
               m_nativeSdStatusLabel->setText(text.trimmed().isEmpty()
                   ? "Choose a folder to enable SD sharing"
                   : "SD card will be prepared before the next start");
             }
+            updateSharedFolderControlsEnabled();
           });
   m_browseSharedBtn = new QPushButton("Browse...", this);
   connect(m_browseSharedBtn, &QPushButton::clicked, this,
@@ -1454,9 +1497,12 @@ void MainWindow::setupSettingsPage() {
   sdStatusLayout->addWidget(m_syncSdBtn);
   sdStatusLayout->addWidget(m_cancelSdPreparationBtn);
   formLayout->addRow("SD image status:", sdStatusLayout);
-  m_sharedFolderLineEdit->setEnabled(nativeSdEnabled);
-  m_browseSharedBtn->setEnabled(nativeSdEnabled);
-  m_openSharedBtn->setEnabled(nativeSdEnabled && QFileInfo(savedShared).isDir());
+  m_recreateSdCardBtn = new QPushButton("Delete and recreate card", this);
+  m_recreateSdCardBtn->setToolTip("Deletes this source folder's generated SD card image. A fresh image is created the next time Android starts with SD sharing enabled.");
+  connect(m_recreateSdCardBtn, &QPushButton::clicked, this,
+          &MainWindow::onRecreateSdCardClicked);
+  formLayout->addRow("SD card recovery:", m_recreateSdCardBtn);
+  updateSharedFolderControlsEnabled();
 
   QString romsDir = core::RuntimeAssetManifest::runtimeDirectory() + "/roms";
   formLayout->addRow("ROMs Storage Path:", new QLabel(romsDir, this));

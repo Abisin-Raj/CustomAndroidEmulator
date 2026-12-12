@@ -572,6 +572,47 @@ void SdCardImagePreparer::cancel() {
   m_cancelRequested.store(true);
 }
 
+bool SdCardImagePreparer::deleteIndexedImage(const QString &cacheDirectory,
+                                             const QString &sourceDirectory,
+                                             QString *error) {
+  const QString indexPath = stableIndexPath(cacheDirectory, sourceDirectory);
+  QFile indexFile(indexPath);
+  if (!indexFile.exists()) return true;
+  if (!indexFile.open(QIODevice::ReadOnly)) {
+    if (error) *error = QString("Could not read SD image index '%1': %2")
+                            .arg(indexPath, indexFile.errorString());
+    return false;
+  }
+  QJsonParseError parseError;
+  const QJsonDocument document = QJsonDocument::fromJson(indexFile.readAll(), &parseError);
+  indexFile.close();
+  if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
+    if (error) *error = QString("SD image index is invalid: %1").arg(indexPath);
+    return false;
+  }
+  const QString imagePath = document.object().value("image_path").toString();
+  if (!imagePath.isEmpty() && QFileInfo::exists(imagePath)) {
+    const QString cacheRoot = QDir(cacheDirectory).canonicalPath();
+    const QString imageCanonical = QFileInfo(imagePath).canonicalFilePath();
+    const QString prefix = QDir(cacheRoot).filePath("");
+    if (cacheRoot.isEmpty() || imageCanonical.isEmpty() ||
+        !(imageCanonical.startsWith(prefix, Qt::CaseInsensitive) ||
+          imageCanonical.compare(cacheRoot, Qt::CaseInsensitive) == 0)) {
+      if (error) *error = "Refusing to delete the indexed SD image because it is outside the configured SD storage folder.";
+      return false;
+    }
+    if (!QFile::remove(imagePath)) {
+      if (error) *error = QString("Could not delete SD image '%1'. Close anything using it and retry.").arg(imagePath);
+      return false;
+    }
+  }
+  if (!QFile::remove(indexPath)) {
+    if (error) *error = QString("Could not remove SD image index '%1'.").arg(indexPath);
+    return false;
+  }
+  return true;
+}
+
 void SdCardImagePreparer::run() {
   QElapsedTimer preparationTimer;
   preparationTimer.start();

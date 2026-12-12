@@ -52,6 +52,7 @@ private slots:
     void onOpenSharedFolderClicked();
     void onCancelSdPreparationClicked();
     void onSynchronizeSdClicked();
+    void onRecreateSdCardClicked();
 
     // Switchable Graphics & Multi-Core Hardware Controls
     void onGraphicsModeChanged(int index);
@@ -99,6 +100,7 @@ private:
     void resetBootChecklist();
     void syncHardwareControlsFromConfig();
     void updateLaunchSummary();
+    void updateSharedFolderControlsEnabled();
     void setHardwareControlsEnabled(bool enabled);
     void processNextSnapshotFile();
     void completeSnapshotScan();
@@ -155,6 +157,7 @@ private:
     QProgressBar* m_nativeSdProgressBar = nullptr;
     QPushButton* m_cancelSdPreparationBtn = nullptr;
     QPushButton* m_syncSdBtn = nullptr;
+    QPushButton* m_recreateSdCardBtn = nullptr;
     bool m_nativeSdSyncPending = false;
     class SdCardImagePreparer* m_sdImagePreparer = nullptr;
     QString m_pendingRomName;

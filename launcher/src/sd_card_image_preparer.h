@@ -10,6 +10,9 @@ public:
   SdCardImagePreparer(QString sourceDirectory, QString cacheDirectory,
                       QString toolsDirectory, QObject *parent = nullptr);
   void cancel();
+  static bool deleteIndexedImage(const QString &cacheDirectory,
+                                 const QString &sourceDirectory,
+                                 QString *error = nullptr);
   static bool syncDeletedFilesFromSdImage(const QString &sourceDirectory,
                                             const QString &imagePath,
                                             const QString &toolsDirectory,
