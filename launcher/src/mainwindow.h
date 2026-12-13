@@ -15,7 +15,9 @@
 #include <QCloseEvent>
 #include <QList>
 #include <QProcess>
+#include <QThread>
 #include <QStringList>
+#include <functional>
 #include <memory>
 #include "rom_manager/rom_manager.h"
 #include "virtual_machine/vm_manager.h"
@@ -101,13 +103,17 @@ private:
     void syncHardwareControlsFromConfig();
     void updateLaunchSummary();
     void updateSharedFolderControlsEnabled();
-    void startInternalStorageImport(const QString& sourceDirectory,
-                                    const QString& overlayPath);
+    bool importSharedFolderToPersistentStorage(const QString& sourceDirectory,
+                                              const QString& overlayPath,
+                                              const QString& qemuImgPath,
+                                              const std::function<void(const QString&)>& progress,
+                                              QString* error);
     void setHardwareControlsEnabled(bool enabled);
     void processNextSnapshotFile();
     void completeSnapshotScan();
     void requestRomLaunch(const QString& romName, const QString& romDir,
-                          bool showErrors = true);
+                          bool showErrors = true,
+                          bool internalStorageAlreadyImported = false);
     void launchRomNow(const QString& romName, const QString& romDir,
                       bool showErrors);
 
@@ -162,9 +168,7 @@ private:
     QPushButton* m_recreateSdCardBtn = nullptr;
     bool m_nativeSdSyncPending = false;
     class SdCardImagePreparer* m_sdImagePreparer = nullptr;
-    class QThread* m_internalStorageImportThread = nullptr;
-    QString m_pendingInternalStorageSource;
-    QString m_pendingInternalStorageOverlay;
+    QThread* m_internalStorageImportThread = nullptr;
     QString m_pendingRomName;
     QString m_pendingRomDir;
     QComboBox* m_settingsGraphicsCombo = nullptr;

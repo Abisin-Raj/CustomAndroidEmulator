@@ -17,6 +17,11 @@ $qemuSource = Join-Path $qemuRoot 'qemu-system-aarch64-phase712x-writable-final.
 $qemuExpected = '78C80B2A6732D623A1A93D760622C34372935F5500EB3F512846DBFD1FCAA623'
 $romSource = Join-Path $repo 'build/launcher/roms/PixelExperience_violet-13.0-20240127-0711-OFFICIAL'
 $bootAssets = 'Z:/Projects/qemu_work/boot_assets/phase813_optimized'
+$bootAssetHashes = @{
+    'kernel_virtio_gpu.img' = 'EA484F0EEFE60F754510965D0ADAAC19B2A8119ED954CA98FD03D2A039FDFB9D'
+    'boot_ramdisk_phase813_optimized.gz' = '318135CB5738C9F82E050B2C26602FCAD2BDD4A5DA1B1BB0C2A7792B94338805'
+    'virt_virtio_gpu_4core.dtb' = '9B3D08A415D82B793E9CF459143EE245A559D9DDF2F1F0134E970FB243604987'
+}
 $objdump = 'C:/msys64/mingw64/bin/objdump.exe'
 $mingwBin = 'C:/msys64/mingw64/bin'
 $windeployqt = Join-Path $mingwBin 'windeployqt.exe'
@@ -50,6 +55,13 @@ function Copy-PeDependencyClosure([string]$Executable, [string]$Destination) {
 
 if ((Get-FileHash -LiteralPath $qemuSource -Algorithm SHA256).Hash -ne $qemuExpected) {
     throw 'Known-good QEMU hash mismatch; deployment stopped.'
+}
+foreach ($asset in $bootAssetHashes.GetEnumerator()) {
+    $assetPath = Join-Path $bootAssets $asset.Key
+    if (-not (Test-Path -LiteralPath $assetPath -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $assetPath -Algorithm SHA256).Hash -ne $asset.Value) {
+        throw "Verified Android boot asset hash mismatch: $assetPath"
+    }
 }
 if (Get-Process -Name CustomAndroidEmulator -ErrorAction SilentlyContinue) {
     throw 'A CustomAndroidEmulator process is running; deployment will not replace its files.'
