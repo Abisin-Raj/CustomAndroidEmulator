@@ -97,8 +97,13 @@ VmManager::VmManager(QObject *parent)
   m_displayFallbackTimer->start();
   m_guestAwakeRetryTimer = new QTimer(this);
   m_guestAwakeRetryTimer->setInterval(10000);
-  connect(m_guestAwakeRetryTimer, &QTimer::timeout, this,
-          &VmManager::tryApplyGuestStayAwakeSettings);
+  connect(m_guestAwakeRetryTimer, &QTimer::timeout, this, [this]() {
+    if (m_guestAwakeSettingsApplied) {
+      m_guestAwakeSettingsApplied = false;
+      m_guestAwakeRetryTimer->setInterval(10000);
+    }
+    tryApplyGuestStayAwakeSettings();
+  });
   m_vncReceiver->moveToThread(m_vncThread);
   connect(m_vncThread, &QThread::started, m_vncReceiver,
           &qemu_backend::VncFrameReceiver::initInThread);
@@ -851,7 +856,7 @@ bool VmManager::startVm(const std::string &romName,
     default:
       m_guestAwakeSettingsApplied = true;
       if (m_guestAwakeRetryTimer)
-        m_guestAwakeRetryTimer->stop();
+        m_guestAwakeRetryTimer->setInterval(24 * 60 * 60 * 1000);
       LOG_QEMU_INFO("VmManager: Android stay-awake settings applied and verified.");
       return;
     }
