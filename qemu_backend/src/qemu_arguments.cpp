@@ -147,6 +147,9 @@ QStringList QemuArguments::build(const QemuConfigParameters& params) {
             const QString adapter = QString::fromStdString(params.tapAdapterName);
             args << "-netdev" << QString("tap,id=net0,ifname=%1").arg(adapter)
                  << "-device" << "virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56";
+            // Keep the user-mode NIC only for localhost forwards. Restricting
+            // it prevents Android from validating/selecting it for Internet,
+            // so the TAP NIC remains the guest's only Internet path.
             const QString controlNet = QString("user,id=netctl,restrict=on,hostfwd=tcp::%1-:7777,hostfwd=tcp::%2-:7778,hostfwd=tcp::5555-:5555")
                                            .arg(params.inputBridgeHostPort)
                                            .arg(params.inputSyncHostPort);

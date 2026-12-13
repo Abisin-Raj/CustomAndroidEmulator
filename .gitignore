@@ -325,3 +325,4 @@ experimental/gpu_tcg_experimental/shaders/neon_batch.comp
 audit/108_native_sd_rehash_fix.md
 tests/test_sd_card_image_preparer.cpp
 audit/109_sd_persistence_validation.md
+docs/qemu.md

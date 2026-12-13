@@ -123,13 +123,19 @@ VmManager::VmManager(QObject *parent)
   connect(m_launcher, &QemuLauncher::logLineRead, this,
           &VmManager::onLogLineRead);
 
-  // Forward live 32-bit RGBA display frames from QEMU scanout to
-  // DisplayViewport (implicitly-shared QByteArray from worker QThread)
-  connect(m_vncReceiver, &qemu_backend::VncFrameReceiver::frameBufferReady,
-          this, [this](int width, int height, int stride,
-                       const QByteArray &pixels) {
-            if (m_displayBackend.load() == DisplayBackendState::Vnc)
+  // The worker publishes a one-shot notification while storing frames in a
+  // latest-frame mailbox. If the UI is behind, this drops stale frames rather
+  // than queueing full 8 MiB framebuffer payloads behind the UI event loop.
+  connect(m_vncReceiver, &qemu_backend::VncFrameReceiver::frameAvailable,
+          this, [this]() {
+            int width = 0;
+            int height = 0;
+            int stride = 0;
+            QByteArray pixels;
+            if (m_vncReceiver->takeLatestFrame(width, height, stride, pixels) &&
+                m_displayBackend.load() == DisplayBackendState::Vnc) {
               emit frameBufferReady(width, height, stride, pixels);
+            }
           }, Qt::QueuedConnection);
 }
 

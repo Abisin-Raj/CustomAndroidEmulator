@@ -3,6 +3,7 @@
 #include <QObject>
 #include <QTcpSocket>
 #include <QByteArray>
+#include <QMutex>
 #include <QTimer>
 #include <QElapsedTimer>
 #include <vector>
@@ -46,6 +47,11 @@ public:
      */
     bool isConnected() const;
 
+    // Returns the newest completed framebuffer and clears the one-shot
+    // notification state. Intermediate frames are intentionally coalesced.
+    bool takeLatestFrame(int& width, int& height, int& stride,
+                         QByteArray& pixels);
+
     /**
      * @brief Dispatches pointer (touch/mouse) events to the guest.
      */
@@ -57,8 +63,7 @@ public:
     Q_INVOKABLE void sendKeyEvent(uint32_t keysym, bool down);
 
 signals:
-    void frameReady(int width, int height, int stride, const uint8_t* pixels);
-    void frameBufferReady(int width, int height, int stride, const QByteArray& pixels);
+    void frameAvailable();
     void connectionStateChanged(bool connected);
 
 private slots:
@@ -96,6 +101,12 @@ private:
     bool m_reconnectEnabled = false;
     QElapsedTimer m_connectionClock;
     quint64 m_frameCount = 0;
+    QMutex m_latestFrameMutex;
+    QByteArray m_latestFrame;
+    int m_latestFrameWidth = 0;
+    int m_latestFrameHeight = 0;
+    int m_latestFrameStride = 0;
+    bool m_frameNotificationPending = false;
 };
 
 } // namespace qemu_backend

@@ -1912,7 +1912,7 @@ void MainWindow::setupSettingsPage() {
   m_settingsNetworkCombo->addItem("User mode (current)", "user");
   m_settingsNetworkCombo->addItem("TAP (experimental)", "tap");
   m_settingsNetworkCombo->setToolTip(
-      "TAP can improve throughput but requires a configured Windows TAP adapter and network sharing or bridging. Applied on next VM launch.");
+      "Android Internet uses the selected Windows TAP adapter. The separate user-mode NIC is restricted to input/ADB port forwards so Android does not select it for Internet. Configure Windows Internet Connection Sharing or a bridge for TAP. Applied on next VM launch.");
   connect(m_settingsNetworkCombo,
           QOverload<int>::of(&QComboBox::currentIndexChanged), this,
           &MainWindow::onNetworkBackendChanged);

@@ -1,6 +1,7 @@
 #include "qemu_backend/vnc_frame_receiver.h"
 #include "core/logger.h"
 #include <cstring>
+#include <utility>
 
 namespace qemu_backend {
 
@@ -70,6 +71,22 @@ void VncFrameReceiver::disconnectFromServer() {
 
 bool VncFrameReceiver::isConnected() const {
     return m_state == VncState::Connected;
+}
+
+bool VncFrameReceiver::takeLatestFrame(int& width, int& height, int& stride,
+                                       QByteArray& pixels) {
+    QMutexLocker locker(&m_latestFrameMutex);
+    if (m_latestFrame.isEmpty()) {
+        m_frameNotificationPending = false;
+        return false;
+    }
+
+    width = m_latestFrameWidth;
+    height = m_latestFrameHeight;
+    stride = m_latestFrameStride;
+    pixels = std::move(m_latestFrame);
+    m_frameNotificationPending = false;
+    return true;
 }
 
 void VncFrameReceiver::onSocketConnected() {
@@ -350,10 +367,23 @@ void VncFrameReceiver::processServerMessages() {
                                       m_frameCount, m_fbWidth, m_fbHeight,
                                       m_connectionClock.elapsed());
                     }
-                    emit frameReady(m_fbWidth, m_fbHeight, m_stride, m_framebuffer.data());
-                    emit frameBufferReady(m_fbWidth, m_fbHeight, m_stride,
-                                          QByteArray(reinterpret_cast<const char*>(m_framebuffer.data()),
-                                                     static_cast<qsizetype>(m_framebuffer.size())));
+                    bool notify = false;
+                    {
+                        QMutexLocker locker(&m_latestFrameMutex);
+                        m_latestFrameWidth = m_fbWidth;
+                        m_latestFrameHeight = m_fbHeight;
+                        m_latestFrameStride = m_stride;
+                        m_latestFrame = QByteArray(
+                            reinterpret_cast<const char*>(m_framebuffer.data()),
+                            static_cast<qsizetype>(m_framebuffer.size()));
+                        if (!m_frameNotificationPending) {
+                            m_frameNotificationPending = true;
+                            notify = true;
+                        }
+                    }
+                    if (notify) {
+                        emit frameAvailable();
+                    }
                     m_updatePending = false;
                     requestFramebufferUpdate(true);
                 }
