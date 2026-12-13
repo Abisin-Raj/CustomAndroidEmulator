@@ -1046,9 +1046,11 @@ bool MainWindow::importSharedFolderToPersistentStorage(
       "mkdir -p \"$mnt\"; mount \"$dev\" \"$mnt\" || { echo 'Could not mount ext4 userdata partition.' >&2; exit 33; }; mounted=1; "
       "[ -d \"$mnt/media/0\" ] || { echo 'Mounted userdata filesystem does not contain media/0.' >&2; exit 34; }; "
       "target=\"$mnt/media/0/DCIM/Shared\"; mkdir -p \"$target\"; "
-      "needed=0; while IFS= read -r -d '' file; do rel=\"${file#\"$source\"/}\"; "
-      "if [ ! -e \"$target/$rel\" ]; then size=$(stat -c %s \"$file\"); needed=$((needed + size)); printf '%s\\0' \"$rel\" >> \"$missingList\"; fi; "
+      "needed=0; missingFiles=0; while IFS= read -r -d '' file; do rel=\"${file#\"$source\"/}\"; "
+      "if [ ! -e \"$target/$rel\" ]; then size=$(stat -c %s \"$file\"); needed=$((needed + size)); missingFiles=$((missingFiles + 1)); printf '%s\\0' \"$rel\" >> \"$missingList\"; fi; "
       "done < <(find \"$source\" -type f -print0); "
+      "missingDirs=0; while IFS= read -r -d '' dir; do if [ \"$dir\" != \"$source\" ]; then rel=\"${dir#\"$source\"/}\"; if [ ! -d \"$target/$rel\" ]; then missingDirs=$((missingDirs + 1)); fi; fi; done < <(find \"$source\" -type d -print0); "
+      "if [ \"$missingFiles\" -eq 0 ] && [ \"$missingDirs\" -eq 0 ]; then echo 'NO_MISSING_FILES: all source files already exist in internal storage.'; exit 0; fi; "
       "available=$(df -Pk \"$target\" | awk 'NR==2 {print $4 * 1024}'); required=$((needed + 67108864)); "
       "if [ \"$available\" -lt \"$required\" ]; then "
       "echo \"Not enough internal storage: missing files need $needed bytes plus 64 MiB reserve; only $available bytes are free.\" >&2; exit 35; fi; "
@@ -1090,6 +1092,13 @@ bool MainWindow::importSharedFolderToPersistentStorage(
     *error = QString::fromUtf8(wslProcess.readAllStandardError()).trimmed();
     if (error->isEmpty()) *error = "WSL failed while importing files into internal storage.";
     return false;
+  }
+  const QByteArray wslOutput = wslProcess.readAllStandardOutput();
+  if (wslOutput.contains("NO_MISSING_FILES")) {
+    LOG_LAUNCHER_INFO("Internal storage import skipped: every source file and folder already exists in DCIM/Shared; WSL check took {} ms.",
+                      wslElapsedMs);
+    setStatus("No new files to import; existing Android files were kept");
+    return true;
   }
   LOG_LAUNCHER_INFO("Internal import phase 'WSL copy and ownership' finished in {} ms.",
                     wslElapsedMs);
