@@ -144,6 +144,37 @@ void ConfigManager::setCpuCores(int cores) {
     writeJson(filepath, j);
 }
 
+int ConfigManager::getMemoryMb() {
+    auto j = readJsonOrEmpty(getSettingsFilePath());
+    const int value = j.value("memory_mb", 2048);
+    switch (value) {
+    case 1024:
+    case 2048:
+    case 3072:
+    case 4096:
+        return value;
+    default:
+        return 2048;
+    }
+}
+
+void ConfigManager::setMemoryMb(int memoryMb) {
+    auto filepath = getSettingsFilePath();
+    auto j = readJsonOrEmpty(filepath);
+    switch (memoryMb) {
+    case 1024:
+    case 2048:
+    case 3072:
+    case 4096:
+        j["memory_mb"] = memoryMb;
+        break;
+    default:
+        j["memory_mb"] = 2048;
+        break;
+    }
+    writeJson(filepath, j);
+}
+
 bool ConfigManager::getMttcgEnabled() {
     auto j = readJsonOrEmpty(getSettingsFilePath());
     return j.value("mttcg_enabled", true);

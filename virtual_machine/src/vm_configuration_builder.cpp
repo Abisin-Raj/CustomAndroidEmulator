@@ -89,6 +89,7 @@ VmLaunchOptions VmLaunchOptions::fromSettings() {
     VmLaunchOptions opts;
     opts.graphicsMode = core::ConfigManager::getGraphicsMode();
     opts.cpuCores = core::ConfigManager::getCpuCores();
+    opts.memoryMb = core::ConfigManager::getMemoryMb();
     opts.enableMttcg = core::ConfigManager::getMttcgEnabled();
     opts.snapshotOverlayPath = core::ConfigManager::getSelectedSnapshotOverlay();
     opts.snapshotName = core::ConfigManager::getSelectedSnapshotName();
@@ -140,7 +141,7 @@ QemuConfigParameters VmConfigurationBuilder::build(
     params.machine = "virt,gic-version=3";
     params.smp = std::to_string(cores);
     params.enableMttcg = options.enableMttcg && (cores > 1);
-    params.memory = "2048";
+    params.memory = std::to_string(options.memoryMb);
     params.nographic = false;
     params.enableVnc = true;
     params.displayDevice = "ramfb";

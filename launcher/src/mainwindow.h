@@ -60,6 +60,8 @@ private slots:
     void onGraphicsModeChanged(int index);
     void onCpuCoresChanged(int index);
     void onMttcgToggled(bool checked);
+    void onMemoryChanged(int index);
+    void onRebootVmClicked();
     void onSnapshotChanged(int index);
     void refreshSnapshotsList();
     void onUseSelectedSnapshotClicked();
@@ -173,9 +175,14 @@ private:
     QString m_pendingRomDir;
     QComboBox* m_settingsGraphicsCombo = nullptr;
     QComboBox* m_settingsCoresCombo = nullptr;
+    QComboBox* m_settingsRamCombo = nullptr;
     QComboBox* m_settingsSnapshotCombo = nullptr;
     QCheckBox* m_mttcgCheckBox = nullptr;
     QLabel* m_settingsBootStrategyLabel = nullptr;
+    QPushButton* m_rebootVmBtn = nullptr;
+    QString m_activeRomName;
+    QString m_activeRomDir;
+    bool m_rebootRequested = false;
 
     // Page: Snapshots
     QTableWidget* m_snapshotsTable = nullptr;

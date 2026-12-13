@@ -897,6 +897,8 @@ void MainWindow::launchRomNow(const QString &romName, const QString &romDir,
                               bool showErrors) {
   m_statusLabel->setText("Status: Starting Android");
   if (m_vmManager->startVm(romName.toStdString(), romDir.toStdString())) {
+    m_activeRomName = romName;
+    m_activeRomDir = romDir;
     LOG_LAUNCHER_INFO("Virtual machine launcher spawned successfully.");
     if (m_vmManager->isVmRunning() && m_nativeSdSharingCheckBox &&
         m_nativeSdSharingCheckBox->isChecked()) {
@@ -1222,6 +1224,7 @@ void MainWindow::onVmStateChanged(bool running) {
     }
   }
   if (running) {
+    if (m_rebootVmBtn) m_rebootVmBtn->setEnabled(true);
     m_statusLabel->setText("Status: Virtual Machine Active");
     m_launchBtn->setText("Stop VM");
     m_launchBtn->setEnabled(true);
@@ -1246,6 +1249,7 @@ void MainWindow::onVmStateChanged(bool running) {
     setHardwareControlsEnabled(false);
     m_sidebarList->setCurrentRow(1); // Auto-switch to live Display Viewport
   } else {
+    if (m_rebootVmBtn) m_rebootVmBtn->setEnabled(false);
     m_statusLabel->setText("Status: Ready");
     m_launchBtn->setText("Launch");
     m_romsTable->setEnabled(true);
@@ -1275,6 +1279,19 @@ void MainWindow::onVmStateChanged(bool running) {
     m_bootStatsLabel->setText(statsSummary);
 
     loadRomsList();
+    if (m_rebootRequested) {
+      m_rebootRequested = false;
+      const QString romName = m_activeRomName;
+      const QString romDir = m_activeRomDir;
+      if (!romName.isEmpty() && !romDir.isEmpty()) {
+        m_statusLabel->setText("Status: Rebooting Android...");
+        QTimer::singleShot(250, this, [this, romName, romDir]() {
+          launchRomNow(romName, romDir, true);
+        });
+      } else {
+        m_statusLabel->setText("Status: Reboot cancelled; no active ROM was recorded");
+      }
+    }
   }
 }
 
@@ -1786,8 +1803,23 @@ void MainWindow::setupSettingsPage() {
 
   QString romsDir = core::RuntimeAssetManifest::runtimeDirectory() + "/roms";
   formLayout->addRow("ROMs Storage Path:", new QLabel(romsDir, this));
-  formLayout->addRow("RAM Allocation:",
-                     new QLabel("4096 MB (SM6150 Target)", this));
+  m_settingsRamCombo = new QComboBox(this);
+  m_settingsRamCombo->addItem("1024 MB (1 GB)", 1024);
+  m_settingsRamCombo->addItem("2048 MB (2 GB)", 2048);
+  m_settingsRamCombo->addItem("3072 MB (3 GB)", 3072);
+  m_settingsRamCombo->addItem("4096 MB (4 GB)", 4096);
+  m_settingsRamCombo->setToolTip(
+      "Guest RAM is applied on the next VM launch; it cannot be changed while Android is running.");
+  connect(m_settingsRamCombo,
+          QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+          &MainWindow::onMemoryChanged);
+  formLayout->addRow("RAM Allocation:", m_settingsRamCombo);
+
+  m_rebootVmBtn = new QPushButton("Reboot Android VM", this);
+  m_rebootVmBtn->setEnabled(false);
+  connect(m_rebootVmBtn, &QPushButton::clicked, this,
+          &MainWindow::onRebootVmClicked);
+  formLayout->addRow("VM Control:", m_rebootVmBtn);
   formLayout->addRow("Emulation Target:",
                      new QLabel("ARM64 (aarch64 / Cortex-A55)", this));
 
@@ -1851,6 +1883,31 @@ void MainWindow::onMttcgToggled(bool checked) {
   core::ConfigManager::setMttcgEnabled(checked);
   LOG_LAUNCHER_INFO("Multi-Threaded TCG set to: {}", checked);
   updateLaunchSummary();
+}
+
+void MainWindow::onMemoryChanged(int index) {
+  if (!m_settingsRamCombo || index < 0) return;
+  const int memoryMb = m_settingsRamCombo->itemData(index).toInt();
+  core::ConfigManager::setMemoryMb(memoryMb);
+  LOG_LAUNCHER_INFO("VM memory allocation set to {} MiB", memoryMb);
+  updateLaunchSummary();
+}
+
+void MainWindow::onRebootVmClicked() {
+  if (!m_vmManager || !m_vmManager->isVmRunning() || m_rebootRequested ||
+      m_activeRomName.isEmpty() || m_activeRomDir.isEmpty()) {
+    return;
+  }
+  const auto answer = QMessageBox::question(
+      this, "Reboot Android VM",
+      "Android will shut down cleanly and then start again with the current settings. Continue?",
+      QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+  if (answer != QMessageBox::Yes) return;
+
+  m_rebootRequested = true;
+  m_rebootVmBtn->setEnabled(false);
+  m_statusLabel->setText("Status: Shutting down Android for reboot...");
+  m_vmManager->stopVm();
 }
 
 void MainWindow::onSnapshotChanged(int index) {
@@ -2332,6 +2389,9 @@ void MainWindow::syncHardwareControlsFromConfig() {
   setComboByData(m_displayCoresCombo, cores);
   setComboByData(m_settingsCoresCombo, cores);
 
+  setComboByData(m_settingsRamCombo,
+                 core::ConfigManager::getMemoryMb());
+
   const QString selOverlay =
       QString::fromStdString(core::ConfigManager::getSelectedSnapshotOverlay());
   const QString selSnap =
@@ -2378,6 +2438,8 @@ void MainWindow::setHardwareControlsEnabled(bool enabled) {
     m_displayCoresCombo->setEnabled(enabled);
   if (m_settingsCoresCombo)
     m_settingsCoresCombo->setEnabled(enabled);
+  if (m_settingsRamCombo)
+    m_settingsRamCombo->setEnabled(enabled);
   const bool developmentStorageSelected =
       m_storageModeCombo &&
       m_storageModeCombo->currentData().toString() == "development";
@@ -2393,6 +2455,7 @@ void MainWindow::setHardwareControlsEnabled(bool enabled) {
 void MainWindow::updateLaunchSummary() {
   const std::string mode = core::ConfigManager::getGraphicsMode();
   const int cores = core::ConfigManager::getCpuCores();
+  const int memoryMb = core::ConfigManager::getMemoryMb();
   const bool mttcg = core::ConfigManager::getMttcgEnabled() && cores > 1;
 
   QString strategy;
@@ -2408,8 +2471,10 @@ void MainWindow::updateLaunchSummary() {
     const QString activeMainStorage = selectedMainStorage.empty()
         ? AndroidStorageManager::configuredMainOverlayPath()
         : QString::fromStdString(selectedMainStorage);
-    strategy = QString("Normal persistent storage: %1")
-                   .arg(QFileInfo(activeMainStorage).fileName());
+    strategy = QString("Normal persistent storage: %1 · %2 MB RAM · %3 Cores")
+                   .arg(QFileInfo(activeMainStorage).fileName())
+                   .arg(memoryMb)
+                   .arg(cores);
   } else if (selOverlay == "__cold_boot__") {
     strategy = QString("Forced Cold Boot (%1 · %2 Cores%3)")
                    .arg(graphicsDisplayName(mode))

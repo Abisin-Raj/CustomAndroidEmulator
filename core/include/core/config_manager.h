@@ -41,6 +41,9 @@ public:
     static int getCpuCores();
     static void setCpuCores(int cores);
 
+    static int getMemoryMb();
+    static void setMemoryMb(int memoryMb);
+
     static bool getMttcgEnabled();
     static void setMttcgEnabled(bool enabled);
 
