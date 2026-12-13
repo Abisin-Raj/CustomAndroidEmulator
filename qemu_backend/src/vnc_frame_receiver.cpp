@@ -235,6 +235,7 @@ void VncFrameReceiver::processServerInit() {
     m_framebuffer.resize(m_stride * m_fbHeight, 0);
     m_updatePending = false;
     m_pendingRects = 0;
+    m_frameCount = 0;
 
     LOG_QEMU_INFO("VncFrameReceiver: Server initialized '{}' [{}x{}]", serverName, m_fbWidth, m_fbHeight);
     LOG_QEMU_INFO("VncFrameReceiver: ServerInit received {} ms after TCP connection.",

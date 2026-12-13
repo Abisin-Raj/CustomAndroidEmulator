@@ -3039,7 +3039,8 @@ void MainWindow::refreshLogPanel() {
 void MainWindow::closeEvent(QCloseEvent *event) {
   if (m_vmManager && m_vmManager->isVmRunning()) {
     m_statusLabel->setText("Status: Saving state and stopping VM...");
-    m_vmManager->stopVm();
+    m_statusLabel->repaint();
+    m_vmManager->stopVmBlocking(15000, 5000);
   }
   event->accept();
 }

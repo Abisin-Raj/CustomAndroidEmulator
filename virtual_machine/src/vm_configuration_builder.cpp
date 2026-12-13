@@ -335,7 +335,7 @@ QemuConfigParameters VmConfigurationBuilder::build(
         }
     }
 
-    params.enableQmp = isDrmMode;
+    params.enableQmp = true;
     params.qmpPort = environmentPort("CUSTOM_ANDROID_QMP_PORT", 4444);
 
     params.logging.mode = core::ConfigManager::normalizeLoggingMode(options.logging.mode);

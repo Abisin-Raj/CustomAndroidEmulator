@@ -47,9 +47,14 @@ public:
     void triggerSharedFolderSync();
 
     /**
-     * @brief Terminates the running virtual machine and cleans up temporary assets.
+     * @brief Requests an asynchronous clean VM shutdown (SYS_OFF with QMP quit fallback).
      */
     void stopVm();
+
+    /**
+     * @brief Synchronously stops the running VM (SYS_OFF wait, then QMP quit, then force stop).
+     */
+    void stopVmBlocking(int sysOffWaitMs = 15000, int qmpWaitMs = 5000);
 
     /**
      * @brief Checks if QEMU is actively executing.
@@ -96,6 +101,9 @@ private:
     void tryApplyGuestStayAwakeSettings();
     void runGuestStayAwakeStep(int step);
     void stopGuestStayAwakeController();
+    void teardownRuntimeConnections();
+    bool tryQmpQuit(int waitMs = 5000);
+    void finishStopSequence(int qmpWaitMs = 5000);
 
     QemuLauncher*       m_launcher       = nullptr;
     EventDispatcher*    m_dispatcher     = nullptr;
@@ -128,6 +136,11 @@ private:
     QString m_fullLogText;
     class QTcpSocket* m_inputSocket      = nullptr;
     class QTimer*     m_inputRetryTimer  = nullptr;
+    QTimer*           m_stopTimeoutTimer = nullptr;
+    bool              m_stopRequested    = false;
+    bool              m_activeQmpEnabled = false;
+    quint16           m_activeQmpPort    = 4444;
+    uint64_t          m_vmGeneration     = 0;
     class QProcess*   m_guestAwakeProcess = nullptr;
     QTimer*           m_guestAwakeRetryTimer = nullptr;
     QString           m_guestAwakeAdbPath;

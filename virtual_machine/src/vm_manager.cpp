@@ -95,6 +95,14 @@ VmManager::VmManager(QObject *parent)
     }
   });
   m_displayFallbackTimer->start();
+  m_stopTimeoutTimer = new QTimer(this);
+  m_stopTimeoutTimer->setSingleShot(true);
+  connect(m_stopTimeoutTimer, &QTimer::timeout, this, [this]() {
+    if (m_stopRequested && m_launcher && m_launcher->isRunning()) {
+      LOG_QEMU_WARN("VmManager: Guest did not exit within 15s after SYS_OFF; requesting clean QMP quit.");
+      finishStopSequence(5000);
+    }
+  });
   m_guestAwakeRetryTimer = new QTimer(this);
   m_guestAwakeRetryTimer->setInterval(10000);
   connect(m_guestAwakeRetryTimer, &QTimer::timeout, this, [this]() {
@@ -140,7 +148,7 @@ VmManager::VmManager(QObject *parent)
 }
 
 VmManager::~VmManager() {
-  stopVm();
+  stopVmBlocking(5000, 5000);
   if (m_vncThread) {
     if (m_vncReceiver) {
       QMetaObject::invokeMethod(m_vncReceiver, "disconnectFromServer",
@@ -632,6 +640,14 @@ bool VmManager::startVm(const std::string &romName,
       }
     }
 
+    if (m_stopTimeoutTimer) {
+      m_stopTimeoutTimer->stop();
+    }
+    m_stopRequested = false;
+    ++m_vmGeneration;
+    m_activeQmpEnabled = params.enableQmp;
+    m_activeQmpPort = static_cast<quint16>(params.qmpPort);
+
     m_timer.start();
     LOG_QEMU_INFO("VmManager: Launching QEMU with display backend='{}', VNC={}, QMP={}",
                   params.displayDevice, params.enableVnc, params.enableQmp);
@@ -719,8 +735,10 @@ bool VmManager::startVm(const std::string &romName,
     // Wait 90 s before the first attempt — the guest needs time to reach
     // userspace. QTimer::singleShot fires once, then the retry timer takes
     // over.
-    QTimer::singleShot(90000, this, [this]() {
-      if (!m_isRunning || !m_launcher || !m_launcher->isRunning())
+    const uint64_t launchGen = m_vmGeneration;
+    QTimer::singleShot(90000, this, [this, launchGen]() {
+      if (launchGen != m_vmGeneration || !m_isRunning || !m_launcher ||
+          !m_launcher->isRunning())
         return;
       LOG_QEMU_INFO("VmManager: Boot delay elapsed — attempting input_bridge "
                     "connection on host port {}",
@@ -759,42 +777,32 @@ bool VmManager::startVm(const std::string &romName,
     return true;
   }
 
-  void VmManager::stopVm() {
+  void VmManager::teardownRuntimeConnections() {
+    if (m_stopTimeoutTimer) {
+      m_stopTimeoutTimer->stop();
+    }
     m_sharedSyncStop = true;
     m_sharedSyncPending = false;
     if (m_sharedSyncTimer) {
       m_sharedSyncTimer->stop();
     }
-    if (m_launcher && m_launcher->isRunning() && m_inputSocket &&
-        m_inputSocket->state() == QAbstractSocket::ConnectedState) {
-      LOG_QEMU_INFO("VmManager: Sending SYS_OFF to guest for clean /data flush...");
-      m_inputSocket->write("SYS_OFF\n");
-      m_inputSocket->flush();
-      QTimer::singleShot(8000, this, [this]() {
-        if (m_launcher && m_launcher->isRunning()) {
-          LOG_QEMU_WARN("VmManager: Guest did not exit within 8s after SYS_OFF; forcing stop.");
-          m_launcher->stop();
-        }
-      });
-      return;
-    }
-    stopDrmWorker();
     if (m_sharedSyncThread.joinable()) {
       m_sharedSyncThread.join();
     }
-  if (m_angleServer) {
-    m_angleServer->Stop();
-    m_angleServer.reset();
-  }
-
+    stopGuestStayAwakeController();
+    stopDrmWorker();
+    if (m_angleServer) {
+      m_angleServer->Stop();
+      m_angleServer.reset();
+    }
     m_pointerDown = false;
     if (m_inputRetryTimer) {
       m_inputRetryTimer->stop();
       // Do NOT delete — owned by QObject parent, will be cleaned up safely
     }
     if (m_inputSocket) {
-      // abort() instead of disconnectFromHost() avoids queued callbacks
-      // that would fire after m_inputSocket is set to nullptr
+      // Disconnect signals first so abort() never re-starts m_inputRetryTimer
+      m_inputSocket->disconnect(this);
       m_inputSocket->abort();
       delete m_inputSocket;
       m_inputSocket = nullptr;
@@ -806,9 +814,105 @@ bool VmManager::startVm(const std::string &romName,
     if (m_smcInterceptor) {
       m_smcInterceptor->stop();
     }
-    m_launcher->stop();
-    if (!m_launcher->isRunning())
+  }
+
+  bool VmManager::tryQmpQuit(int waitMs) {
+    if (!m_launcher || !m_launcher->isRunning()) {
+      return true;
+    }
+    if (!m_activeQmpEnabled) {
+      return false;
+    }
+
+    const quint16 qmpPort = m_activeQmpPort != 0
+                                ? m_activeQmpPort
+                                : configuredPort("CUSTOM_ANDROID_QMP_PORT", 4444);
+    emulator::runtime::QmpSession qmp;
+    if (!qmp.Connect("127.0.0.1", qmpPort, 1500)) {
+      LOG_QEMU_WARN("VmManager: Could not connect to QMP on 127.0.0.1:{} for clean quit.",
+                    qmpPort);
+      return false;
+    }
+
+    LOG_QEMU_INFO("VmManager: Sending QMP quit on port {} to flush block devices cleanly...",
+                  qmpPort);
+    qmp.ExecuteCommand("quit", "", 1500);
+    qmp.Disconnect();
+    return m_launcher->waitForFinished(waitMs);
+  }
+
+  void VmManager::finishStopSequence(int qmpWaitMs) {
+    teardownRuntimeConnections();
+    if (m_launcher && m_launcher->isRunning()) {
+      if (!tryQmpQuit(qmpWaitMs) && m_launcher->isRunning()) {
+        LOG_QEMU_WARN("VmManager: QMP quit did not terminate QEMU within {} ms; invoking process stop.",
+                      qmpWaitMs);
+        m_launcher->stop();
+      }
+    }
+    if (!m_launcher || !m_launcher->isRunning()) {
+      m_isRunning = false;
+      m_stopRequested = false;
       m_storageLock.reset();
+    }
+  }
+
+  void VmManager::stopVm() {
+    m_sharedSyncStop = true;
+    m_sharedSyncPending = false;
+    if (m_sharedSyncTimer) {
+      m_sharedSyncTimer->stop();
+    }
+    if (m_launcher && m_launcher->isRunning() && !m_stopRequested &&
+        m_inputSocket &&
+        m_inputSocket->state() == QAbstractSocket::ConnectedState) {
+      m_stopRequested = true;
+      LOG_QEMU_INFO("VmManager: Sending SYS_OFF to guest for clean /data flush...");
+      m_inputSocket->write("SYS_OFF\n");
+      m_inputSocket->flush();
+      if (m_stopTimeoutTimer) {
+        m_stopTimeoutTimer->start(15000);
+      }
+      return;
+    }
+    finishStopSequence(5000);
+  }
+
+  void VmManager::stopVmBlocking(int sysOffWaitMs, int qmpWaitMs) {
+    m_sharedSyncStop = true;
+    m_sharedSyncPending = false;
+    if (m_sharedSyncTimer) {
+      m_sharedSyncTimer->stop();
+    }
+    if (m_stopTimeoutTimer) {
+      m_stopTimeoutTimer->stop();
+    }
+
+    if (m_launcher && m_launcher->isRunning()) {
+      bool waitedForSysOff = false;
+      if (!m_stopRequested && m_inputSocket &&
+          m_inputSocket->state() == QAbstractSocket::ConnectedState) {
+        m_stopRequested = true;
+        waitedForSysOff = true;
+        LOG_QEMU_INFO("VmManager: Sending SYS_OFF to guest and waiting up to {} ms for clean /data flush...",
+                      sysOffWaitMs);
+        m_inputSocket->write("SYS_OFF\n");
+        m_inputSocket->flush();
+        m_inputSocket->waitForBytesWritten(200);
+        m_launcher->waitForFinished(sysOffWaitMs);
+      } else if (m_stopRequested) {
+        waitedForSysOff = true;
+        LOG_QEMU_INFO("VmManager: Waiting up to {} ms for pending guest SYS_OFF shutdown...",
+                      sysOffWaitMs);
+        m_launcher->waitForFinished(sysOffWaitMs);
+      }
+      if (waitedForSysOff && m_launcher->isRunning()) {
+        LOG_QEMU_WARN("VmManager: Guest did not exit within {} ms after SYS_OFF; requesting clean QMP quit.",
+                      sysOffWaitMs);
+      }
+    }
+
+    finishStopSequence(qmpWaitMs);
   }
 
   void VmManager::tryApplyGuestStayAwakeSettings() {
@@ -1398,21 +1502,11 @@ bool VmManager::startVm(const std::string &romName,
 
   void VmManager::onLauncherStateChanged(bool running) {
     if (!running) {
-      stopGuestStayAwakeController();
+      m_isRunning = false;
+      m_stopRequested = false;
+      ++m_vmGeneration;
+      teardownRuntimeConnections();
       m_storageLock.reset();
-      stopDrmWorker();
-    m_sharedSyncStop = true;
-    if (m_sharedSyncTimer) {
-      m_sharedSyncTimer->stop();
-    }
-    if (m_sharedSyncThread.joinable()) {
-      m_sharedSyncThread.join();
-    }
-  if (m_angleServer) {
-    m_angleServer->Stop();
-    m_angleServer.reset();
-  }
-      m_pointerDown = false;
       LOG_QEMU_INFO("VmManager: VM execution finished. Releasing active "
                     "session locks...");
 
@@ -1492,7 +1586,6 @@ bool VmManager::startVm(const std::string &romName,
         m_activeRomDir.clear();
       }
 
-      m_isRunning = false;
       emit vmStateChanged(false);
     }
   }

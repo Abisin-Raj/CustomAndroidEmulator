@@ -181,7 +181,10 @@ std::string QmpSession::ExecuteCommand(const std::string& command_name,
     auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms > 0 ? timeout_ms : 2000);
     while (std::chrono::steady_clock::now() < deadline) {
         std::string line = ReceiveLine(timeout_ms);
-        if (line.empty()) continue;
+        if (line.empty()) {
+            if (!connected_) break;
+            continue;
+        }
 
         if (line.find("\"return\"") != std::string::npos || line.find("\"error\"") != std::string::npos) {
             return line;
