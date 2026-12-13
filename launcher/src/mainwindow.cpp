@@ -941,6 +941,10 @@ bool MainWindow::importSharedFolderToPersistentStorage(
   auto setStatus = [&progress](const QString &text) {
     if (progress) progress(text);
   };
+  QElapsedTimer importTimer;
+  importTimer.start();
+  QElapsedTimer phaseTimer;
+  phaseTimer.start();
   auto runTool = [](const QString &program, const QStringList &arguments,
                         int timeoutMs, QByteArray *output, QString *toolError) {
     QProcess process;
@@ -1004,12 +1008,15 @@ bool MainWindow::importSharedFolderToPersistentStorage(
   }
   const QString flattened = QDir(workspace.path()).filePath("flattened.qcow2");
   const QString delta = QDir(workspace.path()).filePath("import-delta.qcow2");
+  phaseTimer.restart();
   setStatus("Flattening the selected overlay temporarily for WSL...");
   if (!runTool(qemuImg, {"convert", "-p", "-O", "qcow2", overlayPath, flattened},
                900000, nullptr, &toolError)) {
     *error = QString("Could not create a temporary flattened overlay: %1").arg(toolError);
     return false;
   }
+  LOG_LAUNCHER_INFO("Internal import phase 'flatten overlay' finished in {} ms.",
+                    phaseTimer.elapsed());
 
   const QString sourceWsl = toWslPath(sourceDirectory);
   const QString imageWsl = toWslPath(flattened);
@@ -1017,11 +1024,14 @@ bool MainWindow::importSharedFolderToPersistentStorage(
       "set -Eeuo pipefail; image=" + shellQuote(imageWsl) +
       "; source=" + shellQuote(sourceWsl) +
       "; dev=/dev/nbd0; mnt=/tmp/internal_storage_import; "
+      "missingList=/tmp/internal-storage-import-missing.$$; "
       "mounted=0; connected=0; "
       "cleanup(){ if [ \"$mounted\" = 1 ]; then sync; umount \"$mnt\" || true; fi; "
-      "if [ \"$connected\" = 1 ]; then qemu-nbd -d \"$dev\" || true; fi; }; "
+      "if [ \"$connected\" = 1 ]; then qemu-nbd -d \"$dev\" || true; fi; "
+      "rm -f \"$missingList\"; }; "
       "trap cleanup EXIT; "
       "[ -d \"$source\" ] || { echo \"Windows source folder is not visible in WSL: [$source]\" >&2; exit 30; }; "
+      ": > \"$missingList\"; "
       "modprobe nbd max_part=16; "
       "qemu-nbd --connect=\"$dev\" \"$image\"; connected=1; "
       "userdataStart=$(sfdisk --dump \"$dev\" | awk -F'[,=]' '/userdata/ { gsub(/[[:space:]]/, \"\", $2); print $2 }'); "
@@ -1037,14 +1047,18 @@ bool MainWindow::importSharedFolderToPersistentStorage(
       "[ -d \"$mnt/media/0\" ] || { echo 'Mounted userdata filesystem does not contain media/0.' >&2; exit 34; }; "
       "target=\"$mnt/media/0/DCIM/Shared\"; mkdir -p \"$target\"; "
       "needed=0; while IFS= read -r -d '' file; do rel=\"${file#\"$source\"/}\"; "
-      "if [ ! -e \"$target/$rel\" ]; then size=$(stat -c %s \"$file\"); needed=$((needed + size)); fi; "
+      "if [ ! -e \"$target/$rel\" ]; then size=$(stat -c %s \"$file\"); needed=$((needed + size)); printf '%s\\0' \"$rel\" >> \"$missingList\"; fi; "
       "done < <(find \"$source\" -type f -print0); "
       "available=$(df -Pk \"$target\" | awk 'NR==2 {print $4 * 1024}'); required=$((needed + 67108864)); "
       "if [ \"$available\" -lt \"$required\" ]; then "
       "echo \"Not enough internal storage: missing files need $needed bytes plus 64 MiB reserve; only $available bytes are free.\" >&2; exit 35; fi; "
       "cpError=/tmp/internal-storage-import-cp-errors.$$; "
       "if ! cp -a --update=none \"$source\"/. \"$target\"/ 2>\"$cpError\"; then cat \"$cpError\" >&2; rm -f \"$cpError\"; exit 36; fi; "
-      "rm -f \"$cpError\"; chown -R 1023:1023 \"$target\"; "
+      "rm -f \"$cpError\"; "
+      "while IFS= read -r -d '' rel; do chown 1023:1023 -- \"$target/$rel\"; done < \"$missingList\"; "
+      "while IFS= read -r -d '' dir; do if [ \"$dir\" = \"$source\" ]; then dest=\"$target\"; else dest=\"$target/${dir#\"$source\"/}\"; fi; "
+      "chown 1023:1023 -- \"$dest\"; done < <(find \"$source\" -type d -print0); "
+      "chown 1023:1023 -- \"$target\"; "
       "sync; echo 'Internal storage import completed; existing files were preserved.'";
   setStatus("Copying missing files into the internal data filesystem via WSL...");
   QProcess wslProcess;
@@ -1071,13 +1085,17 @@ bool MainWindow::importSharedFolderToPersistentStorage(
       return false;
     }
   }
+  const qint64 wslElapsedMs = wslTimer.elapsed();
   if (wslProcess.exitStatus() != QProcess::NormalExit || wslProcess.exitCode() != 0) {
     *error = QString::fromUtf8(wslProcess.readAllStandardError()).trimmed();
     if (error->isEmpty()) *error = "WSL failed while importing files into internal storage.";
     return false;
   }
+  LOG_LAUNCHER_INFO("Internal import phase 'WSL copy and ownership' finished in {} ms.",
+                    wslElapsedMs);
 
   setStatus("Merging the imported files into the selected persistent overlay...");
+  phaseTimer.restart();
   const QStringList convertArgs = {"convert", "-p", "-f", "qcow2", "-O", "qcow2",
                                    "-B", overlayPath, "-F", "qcow2",
                                    flattened, delta};
@@ -1086,18 +1104,27 @@ bool MainWindow::importSharedFolderToPersistentStorage(
                  .arg(toolError);
     return false;
   }
+  LOG_LAUNCHER_INFO("Internal import phase 'prepare delta' finished in {} ms.",
+                    phaseTimer.elapsed());
+  phaseTimer.restart();
   if (!runTool(qemuImg, {"compare", "-f", "qcow2", flattened,
                           "-F", "qcow2", delta},
                300000, nullptr, &toolError)) {
     *error = QString("Imported overlay verification failed: %1").arg(toolError);
     return false;
   }
+  LOG_LAUNCHER_INFO("Internal import phase 'verify delta' finished in {} ms.",
+                    phaseTimer.elapsed());
+  phaseTimer.restart();
   if (!runTool(qemuImg, {"commit", "-f", "qcow2", delta},
                900000, nullptr, &toolError)) {
     *error = QString("Could not commit imported files to the persistent overlay: %1")
                  .arg(toolError);
     return false;
   }
+  LOG_LAUNCHER_INFO("Internal import phase 'commit delta' finished in {} ms.",
+                    phaseTimer.elapsed());
+  phaseTimer.restart();
   if (!runTool(qemuImg, {"compare", "-f", "qcow2", flattened,
                           "-F", "qcow2", overlayPath},
                300000, nullptr, &toolError)) {
@@ -1105,6 +1132,10 @@ bool MainWindow::importSharedFolderToPersistentStorage(
                  .arg(toolError);
     return false;
   }
+  LOG_LAUNCHER_INFO("Internal import phase 'verify committed overlay' finished in {} ms.",
+                    phaseTimer.elapsed());
+  LOG_LAUNCHER_INFO("Internal storage import finished in {} ms.",
+                    importTimer.elapsed());
   LOG_LAUNCHER_INFO("Imported Windows folder '{}' into internal DCIM/Shared on selected persistent overlay '{}'.",
                     sourceDirectory.toStdString(), overlayPath.toStdString());
   setStatus("Imported files into internal storage; existing files were kept");
