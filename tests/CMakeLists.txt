@@ -99,6 +99,16 @@ target_link_libraries(test_runtime_storage_config PRIVATE
 )
 add_test(NAME test_runtime_storage_config COMMAND test_runtime_storage_config)
 
+add_executable(test_tap_dhcp_server
+    test_tap_dhcp_server.cpp
+)
+target_link_libraries(test_tap_dhcp_server PRIVATE
+    qemu_backend
+    Qt6::Core
+    Qt6::Network
+)
+add_test(NAME test_tap_dhcp_server COMMAND test_tap_dhcp_server)
+
 if(WIN32)
     add_executable(test_sd_card_image_preparer
         test_sd_card_image_preparer.cpp

@@ -14,6 +14,7 @@
 #include "qemu_backend/qemu_launcher.h"
 #include "qemu_backend/smc_interceptor.h"
 #include "qemu_backend/vnc_frame_receiver.h"
+#include "qemu_backend/tap_dhcp_server.h"
 #include "src/runtime/android_drm_pixel_source.h"
 #include "src/runtime/drm_scanout_tracker.h"
 #include "src/runtime/guest_input_bridge.h"
@@ -648,6 +649,15 @@ bool VmManager::startVm(const std::string &romName,
     m_activeQmpEnabled = params.enableQmp;
     m_activeQmpPort = static_cast<quint16>(params.qmpPort);
 
+    if (params.enableInputBridge && params.networkBackend == "tap") {
+      if (!m_tapDhcpServer) {
+        m_tapDhcpServer = new qemu_backend::TapDhcpServer(this);
+      }
+      m_tapDhcpServer->start(QString::fromStdString(params.tapAdapterName));
+    } else if (m_tapDhcpServer) {
+      m_tapDhcpServer->stop();
+    }
+
     m_timer.start();
     LOG_QEMU_INFO("VmManager: Launching QEMU with display backend='{}', VNC={}, QMP={}",
                   params.displayDevice, params.enableVnc, params.enableQmp);
@@ -813,6 +823,9 @@ bool VmManager::startVm(const std::string &romName,
     }
     if (m_smcInterceptor) {
       m_smcInterceptor->stop();
+    }
+    if (m_tapDhcpServer) {
+      m_tapDhcpServer->stop();
     }
   }
 

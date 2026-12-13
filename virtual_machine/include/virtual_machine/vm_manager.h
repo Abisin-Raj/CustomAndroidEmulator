@@ -22,6 +22,7 @@ namespace firmware { class SmcDispatcher; }
 namespace qemu_backend { 
     class SmcInterceptor; 
     class VncFrameReceiver; 
+    class TapDhcpServer;
 }
 
 class VmManager : public QObject {
@@ -114,6 +115,7 @@ private:
     // Firmware compatibility layer — intercepts SMC calls via QEMU GDB stub
     firmware::SmcDispatcher*        m_smcDispatcher  = nullptr;
     qemu_backend::SmcInterceptor*   m_smcInterceptor = nullptr;
+    qemu_backend::TapDhcpServer*    m_tapDhcpServer  = nullptr;
 
     std::filesystem::path m_activeRomDir;
     std::string m_activeRomName;

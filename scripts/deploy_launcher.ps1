@@ -13,8 +13,8 @@ $externalRoot = 'Z:/AndroidEmulator/executables'
 $noLoggingBuild = Join-Path $repo 'build_no_logging'
 $storageRoot = 'Z:/AndroidEmulator/data'
 $qemuRoot = 'Z:/Projects/CustomAndroidQEMU/build'
-$qemuSource = Join-Path $qemuRoot 'qemu-system-aarch64-phase712x-writable-final.exe'
-$qemuExpected = '78C80B2A6732D623A1A93D760622C34372935F5500EB3F512846DBFD1FCAA623'
+$qemuSource = Join-Path $qemuRoot 'qemu-system-aarch64.exe'
+$qemuExpected = 'C82EBDD364475211931F34E76513E8D8136D04F77AC955FE4D7343FFCD927C42'
 $romSource = Join-Path $repo 'build/launcher/roms/PixelExperience_violet-13.0-20240127-0711-OFFICIAL'
 $bootAssets = 'Z:/Projects/qemu_work/boot_assets/phase813_optimized'
 $bootAssetHashes = @{
@@ -80,7 +80,7 @@ try {
     if ($SkipTests) {
         cmake --build build --target launcher -j 4
     } else {
-        cmake --build build --target launcher test_vnc_display_pipeline test_drm_discovery_cancellation test_runtime_storage_config -j 4
+        cmake --build build --target launcher test_vnc_display_pipeline test_drm_discovery_cancellation test_runtime_storage_config test_tap_dhcp_server -j 4
     }
     if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
 
@@ -102,7 +102,7 @@ try {
     & cmake --build $noLoggingBuild --target launcher -j 4
     if ($LASTEXITCODE -ne 0) { throw 'No-logging launcher build failed.' }
     if (-not $SkipTests) {
-        foreach ($test in @('test_vnc_display_pipeline','test_drm_discovery_cancellation','test_runtime_storage_config')) {
+        foreach ($test in @('test_vnc_display_pipeline','test_drm_discovery_cancellation','test_runtime_storage_config','test_tap_dhcp_server')) {
             $testPath = Join-Path $repo "build/tests/$test.exe"
             & $testPath
             if ($LASTEXITCODE -ne 0) { throw "Regression test failed: $test" }
@@ -165,7 +165,7 @@ try {
     }
 
     $assets = [ordered]@{
-        qemu = @{path='runtime/qemu/bin/qemu-system-aarch64.exe'; purpose='Known-good ARM64 QEMU'; required=$true; sha256=(Get-FileHash $qemu -Algorithm SHA256).Hash; architecture='x86_64 Windows host'; compatibility_group='phase712x-phase813-android13'}
+        qemu = @{path='runtime/qemu/bin/qemu-system-aarch64.exe'; purpose='Known-good ARM64 QEMU (cmd19 / SMC fix)'; required=$true; sha256=(Get-FileHash $qemu -Algorithm SHA256).Hash; architecture='x86_64 Windows host'; compatibility_group='cmd19-phase813-android13'}
         qemu_img = @{path='runtime/qemu/bin/qemu-img.exe'; purpose='QCOW2 validation and disposable overlay creation'; required=$true; sha256=(Get-FileHash (Join-Path $qemuDir 'qemu-img.exe') -Algorithm SHA256).Hash; architecture='x86_64 Windows host'; compatibility_group='qemu-build'}
         qemu_bios = @{path='runtime/qemu/pc-bios'; purpose='QEMU firmware and device ROMs'; required=$true; sha256='directory'; architecture='ARM64 guest'; compatibility_group='phase712x'}
         qemu_dll_directory = @{path='runtime/qemu/bin'; purpose='QEMU runtime DLL closure'; required=$true; sha256='directory'; architecture='x86_64 Windows host'; compatibility_group='phase712x'}
@@ -224,23 +224,59 @@ try {
         (Test-Path -LiteralPath $legacyStableExe)) {
         Copy-Item -LiteralPath $legacyStableExe -Destination $stableExe
     }
-    Copy-Item -LiteralPath (Join-Path $stable 'CustomAndroidEmulator.exe') -Destination $stagedStableExe -Force
-
-    if (Test-Path -LiteralPath $previousExe) { Remove-Item -LiteralPath $previousExe -Force }
-    $rotatedStable = $false
-    if (Test-Path -LiteralPath $stableExe) {
-        Move-Item -LiteralPath $stableExe -Destination $previousExe
-        $rotatedStable = $true
-    }
-    try {
-        Move-Item -LiteralPath $stagedStableExe -Destination $stableExe
-    } catch {
-        if ($rotatedStable -and (Test-Path -LiteralPath $previousExe)) {
-            Move-Item -LiteralPath $previousExe -Destination $stableExe
+    $deployedLauncher = Join-Path $stable 'CustomAndroidEmulator.exe'
+    $launcherHash = (Get-FileHash -LiteralPath $deployedLauncher -Algorithm SHA256).Hash
+    $launcherNeedsRotation = (-not (Test-Path -LiteralPath $stableExe)) -or
+        ((Get-FileHash -LiteralPath $stableExe -Algorithm SHA256).Hash -ne $launcherHash)
+    if ($launcherNeedsRotation) {
+        Copy-Item -LiteralPath $deployedLauncher -Destination $stagedStableExe -Force
+        if (Test-Path -LiteralPath $previousExe) { Remove-Item -LiteralPath $previousExe -Force }
+        $rotatedStable = $false
+        if (Test-Path -LiteralPath $stableExe) {
+            Move-Item -LiteralPath $stableExe -Destination $previousExe
+            $rotatedStable = $true
         }
-        throw
+        try {
+            Move-Item -LiteralPath $stagedStableExe -Destination $stableExe
+        } catch {
+            if ($rotatedStable -and (Test-Path -LiteralPath $previousExe)) {
+                Move-Item -LiteralPath $previousExe -Destination $stableExe
+            }
+            throw
+        }
     }
     Copy-Item -LiteralPath $stableExe -Destination $testExe -Force
+
+    $qemuStableDir = Join-Path $externalRootPath 'qemu/stable'
+    $qemuPreviousDir = Join-Path $externalRootPath 'qemu/previous'
+    New-Item -ItemType Directory -Path $qemuStableDir,$qemuPreviousDir -Force | Out-Null
+    $qemuStableExe = Join-Path $qemuStableDir 'qemu-system-aarch64.exe'
+    $qemuPreviousExe = Join-Path $qemuPreviousDir 'qemu-system-aarch64.exe'
+    $supportingQemuExe = Join-Path $supportingExeDir 'qemu-system-aarch64.exe'
+    if (-not (Test-Path -LiteralPath $qemuStableExe) -and
+        (Test-Path -LiteralPath $supportingQemuExe)) {
+        Copy-Item -LiteralPath $supportingQemuExe -Destination $qemuStableExe
+    }
+    $qemuNeedsRotation = (-not (Test-Path -LiteralPath $qemuStableExe)) -or
+        ((Get-FileHash -LiteralPath $qemuStableExe -Algorithm SHA256).Hash -ne $hash)
+    if ($qemuNeedsRotation) {
+        $stagedStableQemu = Join-Path $externalRootPath '.qemu-system-aarch64.staging.exe'
+        Copy-Item -LiteralPath (Join-Path $stable 'runtime/qemu/bin/qemu-system-aarch64.exe') -Destination $stagedStableQemu -Force
+        if (Test-Path -LiteralPath $qemuPreviousExe) { Remove-Item -LiteralPath $qemuPreviousExe -Force }
+        $rotatedQemuStable = $false
+        if (Test-Path -LiteralPath $qemuStableExe) {
+            Move-Item -LiteralPath $qemuStableExe -Destination $qemuPreviousExe
+            $rotatedQemuStable = $true
+        }
+        try {
+            Move-Item -LiteralPath $stagedStableQemu -Destination $qemuStableExe
+        } catch {
+            if ($rotatedQemuStable -and (Test-Path -LiteralPath $qemuPreviousExe)) {
+                Move-Item -LiteralPath $qemuPreviousExe -Destination $qemuStableExe
+            }
+            throw
+        }
+    }
 
     Get-ChildItem -LiteralPath $stable -Recurse -File -Filter '*.exe' |
         Where-Object { $_.Name -ne 'CustomAndroidEmulator.exe' } |
@@ -259,7 +295,10 @@ try {
 
     Write-Output "Deployed validated launcher: $(Join-Path $stable 'CustomAndroidEmulator.exe')"
     Write-Output "Stable launcher: $stableExe"
+    Write-Output "Previous launcher: $previousExe"
     Write-Output "Test launcher: $testExe"
+    Write-Output "Stable QEMU: $qemuStableExe"
+    Write-Output "Previous QEMU: $qemuPreviousExe"
     Write-Output "Frozen no-logging bundle left untouched: $noLoggingVersionDir"
     if (Test-Path -LiteralPath $backup) { Write-Output "Rollback preserved at: $backup" }
 } finally {
