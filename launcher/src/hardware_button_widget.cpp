@@ -20,16 +20,16 @@ QPushButton* HardwareButtonWidget::createButton(const QString& text, const QStri
     // Premium styling with press animations
     btn->setStyleSheet(QString(
         "QPushButton {"
-        "   background: #272A32;"
-        "   color: #E1E2ED;"
+        "   background: #2A2A2A;"
+        "   color: #F3F3F3;"
         "   font-size: 16px;"
         "   font-weight: bold;"
-        "   border: 1px solid #404752;"
+        "   border: 1px solid #3A3A3A;"
         "   border-radius: 4px;"
         "   padding: 4px;"
         "}"
         "QPushButton:hover {"
-        "   background: #32343D;"
+        "   background: #383838;"
         "   border: 1px solid %1;"
         "}"
         "QPushButton:pressed {"
@@ -57,7 +57,7 @@ void HardwareButtonWidget::setupUi() {
 
     QLabel* title = new QLabel("KEYS", this);
     title->setAlignment(Qt::AlignCenter);
-    title->setStyleSheet("color: #C0C7D4; font-size: 10px; font-weight: 600;");
+    title->setStyleSheet("color: #C8C8C8; font-size: 10px; font-weight: 600;");
     layout->addWidget(title);
 
     // 1. Volume Up
@@ -96,22 +96,22 @@ void HardwareButtonWidget::setupUi() {
 
     // Hardware Input Inspector Box
     QFrame* inspectorFrame = new QFrame(this);
-    inspectorFrame->setStyleSheet("QFrame { background: #191B23; border: 1px solid #404752; border-radius: 6px; padding: 6px; }");
+    inspectorFrame->setStyleSheet("QFrame { background: #202020; border: 1px solid #3A3A3A; border-radius: 6px; padding: 6px; }");
     QVBoxLayout* inspLayout = new QVBoxLayout(inspectorFrame);
     inspLayout->setContentsMargins(6, 6, 6, 6);
     inspLayout->setSpacing(4);
 
     QLabel* inspTitle = new QLabel("INSPECTOR", inspectorFrame);
     inspTitle->setAlignment(Qt::AlignCenter);
-    inspTitle->setStyleSheet("color: #60CDFF; font-size: 9px; font-weight: 600; border: none;");
+    inspTitle->setStyleSheet("color: #4CC2D0; font-size: 9px; font-weight: 600; border: none;");
     inspLayout->addWidget(inspTitle);
 
     m_lastKeyLabel = new QLabel("Key: None", inspectorFrame);
-    m_lastKeyLabel->setStyleSheet("color: #E1E2ED; font-size: 10px; border: none;");
+    m_lastKeyLabel->setStyleSheet("color: #F3F3F3; font-size: 10px; border: none;");
     inspLayout->addWidget(m_lastKeyLabel);
 
     m_codeLabel = new QLabel("Code: -", inspectorFrame);
-    m_codeLabel->setStyleSheet("color: #8A919E; font-size: 10px; border: none;");
+    m_codeLabel->setStyleSheet("color: #A0A0A0; font-size: 10px; border: none;");
     inspLayout->addWidget(m_codeLabel);
 
     m_irqLabel = new QLabel("IRQs: 0", inspectorFrame);
@@ -119,7 +119,7 @@ void HardwareButtonWidget::setupUi() {
     inspLayout->addWidget(m_irqLabel);
 
     m_driverStatusLabel = new QLabel("Status: Active", inspectorFrame);
-    m_driverStatusLabel->setStyleSheet("color: #8A919E; font-size: 9px; border: none;");
+    m_driverStatusLabel->setStyleSheet("color: #A0A0A0; font-size: 9px; border: none;");
     inspLayout->addWidget(m_driverStatusLabel);
 
     layout->addWidget(inspectorFrame);

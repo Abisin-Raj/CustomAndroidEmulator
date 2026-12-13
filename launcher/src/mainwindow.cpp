@@ -206,79 +206,82 @@ void MainWindow::setupUi() {
   setFont(QFont("Segoe UI", 10));
   setStyleSheet(R"QSS(
     QMainWindow, QWidget {
-      background-color: #11131B;
-      color: #E1E2ED;
+      background-color: #181818;
+      color: #F3F3F3;
       font-family: "Segoe UI";
       font-size: 10pt;
     }
     QListWidget {
-      background-color: #191B23; border: 0; padding: 8px 6px; outline: 0;
+      background-color: #202020; border: 0; padding: 6px 5px; outline: 0;
     }
     QListWidget::item {
-      color: #C0C7D4; padding: 9px 12px; margin: 2px 3px; border-radius: 4px;
+      color: #C8C8C8; padding: 6px 8px; margin: 1px 2px; border-radius: 3px;
     }
-    QListWidget::item:hover { background-color: #272A32; color: #E1E2ED; }
+    QListWidget::item:hover { background-color: #2A2A2A; color: #F3F3F3; }
     QListWidget::item:selected {
-      background-color: #272A32; color: #FFFFFF;
-      border-left: 3px solid #60CDFF; padding-left: 9px;
+      background-color: #303030; color: #FFFFFF;
+      border-left: 0 solid transparent; padding-left: 8px;
     }
-    QStackedWidget { background-color: #11131B; }
+    QStackedWidget { background-color: #181818; }
     QPushButton {
-      background-color: #272A32; color: #E1E2ED;
-      border: 1px solid #404752; border-radius: 4px;
+      background-color: #2A2A2A; color: #F3F3F3;
+      border: 1px solid #3A3A3A; border-radius: 4px;
       padding: 7px 12px; min-height: 18px;
     }
-    QPushButton:hover { background-color: #32343D; border-color: #717783; }
-    QPushButton:pressed { background-color: #1D1F28; }
-    QPushButton:disabled { color: #8A919E; background-color: #191B23; border-color: #32343D; }
+    QPushButton:hover { background-color: #383838; border-color: #555555; }
+    QPushButton:pressed { background-color: #222222; }
+    QPushButton:disabled { color: #898989; background-color: #202020; border-color: #303030; }
     QPushButton#primaryActionButton {
       background-color: #0078D4; color: #FFFFFF;
       border: 1px solid #60CDFF; font-weight: 600;
     }
-    QPushButton#primaryActionButton:hover { background-color: #106EBE; }
+    QPushButton#primaryActionButton:hover { background-color: #1C80D8; }
     QPushButton#dangerActionButton {
       background-color: #C42B1C; color: #FFFFFF;
       border: 1px solid #F1707A; font-weight: 600;
     }
     QPushButton#dangerActionButton:hover { background-color: #A4262C; }
     QComboBox, QLineEdit, QSpinBox, QDoubleSpinBox {
-      background-color: #272A32; color: #E1E2ED;
-      border: 1px solid #404752; border-radius: 4px; padding: 6px 8px;
+      background-color: #2A2A2A; color: #F3F3F3;
+      border: 1px solid #3A3A3A; border-radius: 4px; padding: 6px 8px;
       selection-background-color: #0078D4;
     }
-    QComboBox:hover, QLineEdit:hover, QSpinBox:hover, QDoubleSpinBox:hover { border-color: #8A919E; }
+    QComboBox:hover, QLineEdit:hover, QSpinBox:hover, QDoubleSpinBox:hover { border-color: #666666; }
     QComboBox:focus, QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus {
-      border: 2px solid #60CDFF; padding: 5px 7px;
+      border: 2px solid #0078D4; padding: 5px 7px;
     }
     QComboBox QAbstractItemView {
-      background-color: #272A32; color: #E1E2ED;
-      selection-background-color: #0078D4; border: 1px solid #404752;
+      background-color: #2A2A2A; color: #F3F3F3;
+      selection-background-color: #0067C0; border: 1px solid #3A3A3A;
     }
     QCheckBox { spacing: 8px; }
-    QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid #8A919E; border-radius: 3px; background: #272A32; }
-    QCheckBox::indicator:checked { background: #0078D4; border-color: #60CDFF; }
+    QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid #777777; border-radius: 3px; background: #2A2A2A; }
+    QCheckBox::indicator:checked { background: #0078D4; border-color: #0078D4; }
     QGroupBox {
-      background-color: #191B23; border: 1px solid #404752;
+      background-color: #202020; border: 1px solid #3A3A3A;
       border-radius: 6px; margin-top: 10px; padding: 12px 10px 10px;
       font-weight: 600;
     }
-    QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 5px; color: #60CDFF; }
+    QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 5px; color: #4CC2D0; }
     QTableWidget, QTreeWidget, QListView {
-      background-color: #191B23; alternate-background-color: #1D1F28;
-      color: #E1E2ED; gridline-color: #32343D;
-      border: 1px solid #404752; border-radius: 4px;
-      selection-background-color: #164A70; selection-color: #FFFFFF;
+      background-color: #181818; alternate-background-color: #1C1C1C;
+      color: #F3F3F3; gridline-color: #2E2E2E;
+      border: 1px solid #3A3A3A; border-radius: 8px;
+      selection-background-color: #303030; selection-color: #FFFFFF;
     }
-    QHeaderView::section { background-color: #272A32; color: #C0C7D4; border: 0; border-bottom: 1px solid #404752; padding: 8px; font-weight: 600; }
-    QTextEdit, QPlainTextEdit { background-color: #0B0E16; color: #E1E2ED; border: 1px solid #404752; border-radius: 4px; selection-background-color: #164A70; }
-    QProgressBar { background-color: #272A32; color: #E1E2ED; border: 1px solid #404752; border-radius: 4px; text-align: center; }
+    QTableWidget::item { padding: 7px 8px; border-bottom: 1px solid #2E2E2E; }
+    QHeaderView::section { background-color: #202020; color: #C8C8C8; border: 0; border-bottom: 1px solid #3A3A3A; padding: 8px 12px; font-weight: 600; }
+    QTextEdit, QPlainTextEdit { background-color: #181818; color: #F3F3F3; border: 1px solid #3A3A3A; border-radius: 4px; selection-background-color: #303030; }
+    QLabel#romCountBadge { background: #202020; color: #C8C8C8; border: 1px solid #3A3A3A; border-radius: 4px; padding: 6px 10px; font-family: Consolas; }
+    QLabel#pathSummary { background: #202020; color: #C8C8C8; border: 1px solid #3A3A3A; border-radius: 6px; padding: 10px; }
+    QProgressBar { background-color: #2A2A2A; color: #F3F3F3; border: 1px solid #3A3A3A; border-radius: 4px; text-align: center; }
     QProgressBar::chunk { background-color: #0078D4; border-radius: 3px; }
-    QStatusBar { background-color: #191B23; color: #C0C7D4; border-top: 1px solid #404752; }
-    QScrollBar:vertical { background: #191B23; width: 12px; margin: 0; }
-    QScrollBar::handle:vertical { background: #404752; min-height: 24px; border-radius: 5px; }
-    QScrollBar::handle:vertical:hover { background: #717783; }
+    QStatusBar { background-color: #202020; color: #C8C8C8; border-top: 1px solid #3A3A3A; }
+    QScrollBar:vertical { background: #202020; width: 10px; margin: 0; }
+    QScrollBar::handle:vertical { background: #444444; min-height: 24px; border-radius: 4px; }
+    QScrollBar::handle:vertical:hover { background: #666666; }
     QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
-    QToolTip { background-color: #272A32; color: #E1E2ED; border: 1px solid #717783; padding: 4px; }
+    QToolTip { background-color: #2A2A2A; color: #F3F3F3; border: 1px solid #555555; padding: 4px; }
   )QSS");
 
   auto *centralWidget = new QWidget(this);
@@ -289,7 +292,7 @@ void MainWindow::setupUi() {
   mainLayout->setSpacing(0);
 
   m_sidebarList = new QListWidget(this);
-  m_sidebarList->setFixedWidth(224);
+  m_sidebarList->setFixedWidth(176);
   m_sidebarList->addItem("Dashboard");
   m_sidebarList->addItem("Display");
   m_sidebarList->addItem("ROMs");
@@ -523,40 +526,53 @@ void MainWindow::updateDashboardStats() {
 void MainWindow::setupRomsPage() {
   auto *page = new QWidget(this);
   auto *layout = new QVBoxLayout(page);
-  layout->setContentsMargins(20, 20, 20, 20);
-  layout->setSpacing(10);
+  layout->setContentsMargins(16, 16, 16, 16);
+  layout->setSpacing(16);
 
+  auto *headingLayout = new QHBoxLayout();
   auto *titleLabel = new QLabel("Installed ROM Packages", this);
   QFont titleFont = titleLabel->font();
-  titleFont.setPointSize(16);
-  titleFont.setBold(true);
+  titleFont.setPointSize(18);
+  titleFont.setWeight(QFont::DemiBold);
   titleLabel->setFont(titleFont);
-  layout->addWidget(titleLabel);
+  headingLayout->addWidget(titleLabel);
+  headingLayout->addStretch();
+  m_romCountLabel = new QLabel("0 packages installed", this);
+  m_romCountLabel->setObjectName("romCountBadge");
+  headingLayout->addWidget(m_romCountLabel);
+  layout->addLayout(headingLayout);
 
   m_romsTable = new QTableWidget(this);
   m_romsTable->setColumnCount(5);
-  m_romsTable->setHorizontalHeaderLabels({"ROM Name", "Target Device",
-                                          "Codename", "Android Version",
-                                          "Bootable Status"});
+  m_romsTable->setHorizontalHeaderLabels({"ROM NAME", "TARGET DEVICE",
+                                          "CODENAME", "ANDROID VERSION",
+                                          "BOOTABLE STATUS"});
   m_romsTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+  m_romsTable->verticalHeader()->setFixedWidth(42);
+  m_romsTable->verticalHeader()->setDefaultAlignment(Qt::AlignCenter);
+  m_romsTable->setAlternatingRowColors(true);
   m_romsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
   m_romsTable->setSelectionMode(QAbstractItemView::SingleSelection);
   m_romsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+  m_romsTable->setShowGrid(false);
   layout->addWidget(m_romsTable);
 
   auto *actionLayout = new QHBoxLayout();
-  actionLayout->setSpacing(10);
+  actionLayout->setSpacing(8);
 
   auto *installBtn = new QPushButton("Install ROM", this);
+  installBtn->setObjectName("primaryActionButton");
   connect(installBtn, &QPushButton::clicked, this,
           &MainWindow::onInstallRomClicked);
   actionLayout->addWidget(installBtn);
 
   m_launchBtn = new QPushButton("Launch", this);
+  m_launchBtn->setObjectName("primaryActionButton");
   m_launchBtn->setEnabled(false);
   connect(m_launchBtn, &QPushButton::clicked, this,
           &MainWindow::onLaunchClicked);
   actionLayout->addWidget(m_launchBtn);
+  actionLayout->addStretch();
 
   m_removeBtn = new QPushButton("Remove", this);
   connect(m_removeBtn, &QPushButton::clicked, this,
@@ -589,6 +605,12 @@ void MainWindow::loadRomsList() {
   m_romsTable->setRowCount(0);
 
   auto roms = m_romManager->getInstalledRoms();
+  if (m_romCountLabel) {
+    m_romCountLabel->setText(
+        QString("%1 %2 installed")
+            .arg(roms.size())
+            .arg(roms.size() == 1 ? "package" : "packages"));
+  }
   m_romsTable->setRowCount(static_cast<int>(roms.size()));
 
   for (size_t i = 0; i < roms.size(); ++i) {
@@ -601,8 +623,15 @@ void MainWindow::loadRomsList() {
     m_romsTable->setItem(
         i, 3,
         new QTableWidgetItem(QString::fromStdString(roms[i].androidVersion)));
-    m_romsTable->setItem(
-        i, 4, new QTableWidgetItem(QString::fromStdString(roms[i].status)));
+    const QString bootStatus = QString::fromStdString(roms[i].status);
+    auto *statusItem = new QTableWidgetItem(bootStatus);
+    statusItem->setForeground(
+        bootStatus.contains("ready", Qt::CaseInsensitive) ||
+        bootStatus.contains("bootable", Qt::CaseInsensitive) ||
+                bootStatus.contains("valid", Qt::CaseInsensitive)
+            ? QColor("#6CCB5F")
+            : QColor("#F1707A"));
+    m_romsTable->setItem(i, 4, statusItem);
   }
 
   bool hasRows = roms.size() > 0;
@@ -2095,30 +2124,36 @@ void MainWindow::onSnapshotChanged(int index) {
 void MainWindow::setupSnapshotsPage() {
   auto *page = new QWidget(this);
   auto *layout = new QVBoxLayout(page);
-  layout->setContentsMargins(20, 20, 20, 20);
-  layout->setSpacing(10);
+  layout->setContentsMargins(16, 16, 16, 16);
+  layout->setSpacing(16);
 
+  auto *headingLayout = new QHBoxLayout();
   auto *titleLabel = new QLabel("QEMU VM Snapshots and Snapshot Overlays", this);
   QFont titleFont = titleLabel->font();
-  titleFont.setPointSize(16);
-  titleFont.setBold(true);
+  titleFont.setPointSize(18);
+  titleFont.setWeight(QFont::DemiBold);
   titleLabel->setFont(titleFont);
-  layout->addWidget(titleLabel);
+  headingLayout->addWidget(titleLabel);
 
   m_snapshotStatusLabel =
       new QLabel("Scanning QCOW2 overlays for saved VM snapshots...", this);
   m_snapshotStatusLabel->setStyleSheet("color: #8A919E;");
-  layout->addWidget(m_snapshotStatusLabel);
+  m_snapshotStatusLabel->setObjectName("romCountBadge");
+  headingLayout->addStretch();
+  headingLayout->addWidget(m_snapshotStatusLabel);
+  layout->addLayout(headingLayout);
 
   m_snapshotsTable = new QTableWidget(this);
   m_snapshotsTable->setColumnCount(5);
   m_snapshotsTable->setHorizontalHeaderLabels(
-      {"Overlay File", "Snapshot Tag", "VM Size", "Date", "Full Path"});
+      {"OVERLAY FILE", "SNAPSHOT TAG", "VM SIZE", "DATE", "FULL PATH"});
   m_snapshotsTable->horizontalHeader()->setSectionResizeMode(
       QHeaderView::Stretch);
   m_snapshotsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
   m_snapshotsTable->setSelectionMode(QAbstractItemView::SingleSelection);
   m_snapshotsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+  m_snapshotsTable->setAlternatingRowColors(true);
+  m_snapshotsTable->setShowGrid(false);
   layout->addWidget(m_snapshotsTable);
 
   auto *btnLayout = new QHBoxLayout();
@@ -2141,13 +2176,13 @@ void MainWindow::setupSnapshotsPage() {
 void MainWindow::setupOverlaysPage() {
   auto *page = new QWidget(this);
   auto *layout = new QVBoxLayout(page);
-  layout->setContentsMargins(20, 20, 20, 20);
-  layout->setSpacing(12);
+  layout->setContentsMargins(16, 16, 16, 16);
+  layout->setSpacing(16);
 
   auto *title = new QLabel("Overlay & Snapshot Storage", page);
   QFont titleFont = title->font();
-  titleFont.setPointSize(16);
-  titleFont.setBold(true);
+  titleFont.setPointSize(18);
+  titleFont.setWeight(QFont::DemiBold);
   title->setFont(titleFont);
   layout->addWidget(title);
 
@@ -2180,6 +2215,7 @@ void MainWindow::setupOverlaysPage() {
 
   m_overlayPathsLabel = new QLabel(page);
   m_overlayPathsLabel->setWordWrap(true);
+  m_overlayPathsLabel->setObjectName("pathSummary");
   auto refreshPaths = [this]() {
     const QString root = m_customStorageDirectoryCheckBox->isChecked()
         ? QDir::cleanPath(m_storageDirectoryLineEdit->text().trimmed())
@@ -2208,10 +2244,13 @@ void MainWindow::setupOverlaysPage() {
   m_overlayInventoryTable->setSelectionBehavior(QAbstractItemView::SelectRows);
   m_overlayInventoryTable->setSelectionMode(QAbstractItemView::SingleSelection);
   m_overlayInventoryTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+  m_overlayInventoryTable->setAlternatingRowColors(true);
+  m_overlayInventoryTable->setShowGrid(false);
   layout->addWidget(m_overlayInventoryTable, 1);
 
   auto *inventoryButtons = new QHBoxLayout();
   m_useOverlayBtn = new QPushButton("Use Selected Overlay for Normal Boot", page);
+  m_useOverlayBtn->setObjectName("primaryActionButton");
   connect(m_useOverlayBtn, &QPushButton::clicked, this,
           &MainWindow::onUseSelectedOverlayClicked);
   inventoryButtons->addWidget(m_useOverlayBtn);

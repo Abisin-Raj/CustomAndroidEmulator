@@ -142,6 +142,7 @@ private:
     QComboBox* m_displayGraphicsCombo = nullptr;
     QComboBox* m_displayCoresCombo = nullptr;
     QTableWidget* m_romsTable = nullptr;
+    QLabel* m_romCountLabel = nullptr;
     QPushButton* m_launchBtn = nullptr;
     QPushButton* m_removeBtn = nullptr;
     QPushButton* m_wipeDataBtn = nullptr;
