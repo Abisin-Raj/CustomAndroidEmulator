@@ -35,6 +35,7 @@
 #include <QProcess>
 #include <QProgressDialog>
 #include <QProgressBar>
+#include <QScrollArea>
 #include <QRegularExpression>
 #include <QSettings>
 #include <QStandardPaths>
@@ -202,15 +203,93 @@ MainWindow::~MainWindow() {
 }
 
 void MainWindow::setupUi() {
+  setFont(QFont("Segoe UI", 10));
+  setStyleSheet(R"QSS(
+    QMainWindow, QWidget {
+      background-color: #11131B;
+      color: #E1E2ED;
+      font-family: "Segoe UI";
+      font-size: 10pt;
+    }
+    QListWidget {
+      background-color: #191B23; border: 0; padding: 8px 6px; outline: 0;
+    }
+    QListWidget::item {
+      color: #C0C7D4; padding: 9px 12px; margin: 2px 3px; border-radius: 4px;
+    }
+    QListWidget::item:hover { background-color: #272A32; color: #E1E2ED; }
+    QListWidget::item:selected {
+      background-color: #272A32; color: #FFFFFF;
+      border-left: 3px solid #60CDFF; padding-left: 9px;
+    }
+    QStackedWidget { background-color: #11131B; }
+    QPushButton {
+      background-color: #272A32; color: #E1E2ED;
+      border: 1px solid #404752; border-radius: 4px;
+      padding: 7px 12px; min-height: 18px;
+    }
+    QPushButton:hover { background-color: #32343D; border-color: #717783; }
+    QPushButton:pressed { background-color: #1D1F28; }
+    QPushButton:disabled { color: #8A919E; background-color: #191B23; border-color: #32343D; }
+    QPushButton#primaryActionButton {
+      background-color: #0078D4; color: #FFFFFF;
+      border: 1px solid #60CDFF; font-weight: 600;
+    }
+    QPushButton#primaryActionButton:hover { background-color: #106EBE; }
+    QPushButton#dangerActionButton {
+      background-color: #C42B1C; color: #FFFFFF;
+      border: 1px solid #F1707A; font-weight: 600;
+    }
+    QPushButton#dangerActionButton:hover { background-color: #A4262C; }
+    QComboBox, QLineEdit, QSpinBox, QDoubleSpinBox {
+      background-color: #272A32; color: #E1E2ED;
+      border: 1px solid #404752; border-radius: 4px; padding: 6px 8px;
+      selection-background-color: #0078D4;
+    }
+    QComboBox:hover, QLineEdit:hover, QSpinBox:hover, QDoubleSpinBox:hover { border-color: #8A919E; }
+    QComboBox:focus, QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus {
+      border: 2px solid #60CDFF; padding: 5px 7px;
+    }
+    QComboBox QAbstractItemView {
+      background-color: #272A32; color: #E1E2ED;
+      selection-background-color: #0078D4; border: 1px solid #404752;
+    }
+    QCheckBox { spacing: 8px; }
+    QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid #8A919E; border-radius: 3px; background: #272A32; }
+    QCheckBox::indicator:checked { background: #0078D4; border-color: #60CDFF; }
+    QGroupBox {
+      background-color: #191B23; border: 1px solid #404752;
+      border-radius: 6px; margin-top: 10px; padding: 12px 10px 10px;
+      font-weight: 600;
+    }
+    QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 5px; color: #60CDFF; }
+    QTableWidget, QTreeWidget, QListView {
+      background-color: #191B23; alternate-background-color: #1D1F28;
+      color: #E1E2ED; gridline-color: #32343D;
+      border: 1px solid #404752; border-radius: 4px;
+      selection-background-color: #164A70; selection-color: #FFFFFF;
+    }
+    QHeaderView::section { background-color: #272A32; color: #C0C7D4; border: 0; border-bottom: 1px solid #404752; padding: 8px; font-weight: 600; }
+    QTextEdit, QPlainTextEdit { background-color: #0B0E16; color: #E1E2ED; border: 1px solid #404752; border-radius: 4px; selection-background-color: #164A70; }
+    QProgressBar { background-color: #272A32; color: #E1E2ED; border: 1px solid #404752; border-radius: 4px; text-align: center; }
+    QProgressBar::chunk { background-color: #0078D4; border-radius: 3px; }
+    QStatusBar { background-color: #191B23; color: #C0C7D4; border-top: 1px solid #404752; }
+    QScrollBar:vertical { background: #191B23; width: 12px; margin: 0; }
+    QScrollBar::handle:vertical { background: #404752; min-height: 24px; border-radius: 5px; }
+    QScrollBar::handle:vertical:hover { background: #717783; }
+    QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+    QToolTip { background-color: #272A32; color: #E1E2ED; border: 1px solid #717783; padding: 4px; }
+  )QSS");
+
   auto *centralWidget = new QWidget(this);
   setCentralWidget(centralWidget);
 
   auto *mainLayout = new QHBoxLayout(centralWidget);
-  mainLayout->setContentsMargins(10, 10, 10, 10);
-  mainLayout->setSpacing(10);
+  mainLayout->setContentsMargins(0, 0, 0, 0);
+  mainLayout->setSpacing(0);
 
   m_sidebarList = new QListWidget(this);
-  m_sidebarList->setFixedWidth(180);
+  m_sidebarList->setFixedWidth(224);
   m_sidebarList->addItem("Dashboard");
   m_sidebarList->addItem("Display");
   m_sidebarList->addItem("ROMs");
@@ -218,7 +297,6 @@ void MainWindow::setupUi() {
   m_sidebarList->addItem("Overlays");
   m_sidebarList->addItem("Settings");
   m_sidebarList->addItem("Logs");
-  m_sidebarList->addItem("About");
 
   connect(m_sidebarList, &QListWidget::currentItemChanged, this,
           &MainWindow::onSidebarSelectionChanged);
@@ -234,7 +312,6 @@ void MainWindow::setupUi() {
   setupOverlaysPage();
   setupSettingsPage();
   setupLogsPage();
-  setupAboutPage();
 
   m_statusLabel = new QLabel("Status: Ready", this);
   statusBar()->addWidget(m_statusLabel);
@@ -266,8 +343,6 @@ void MainWindow::onSidebarSelectionChanged(QListWidgetItem *current,
   } else if (text == "Logs") {
     m_stackedWidget->setCurrentIndex(6);
     refreshLogPanel();
-  } else if (text == "About") {
-    m_stackedWidget->setCurrentIndex(7);
   }
 }
 
@@ -303,10 +378,7 @@ void MainWindow::setupDisplayPage() {
   headerLayout->addWidget(m_displayCoresCombo);
 
   m_displayLaunchBtn = new QPushButton("▶ Launch Android VM", this);
-  m_displayLaunchBtn->setStyleSheet(
-      "QPushButton { background-color: #238636; color: white; font-weight: "
-      "bold; padding: 6px 16px; border-radius: 4px; } QPushButton:hover { "
-      "background-color: #2ea44f; }");
+  m_displayLaunchBtn->setObjectName("primaryActionButton");
   connect(m_displayLaunchBtn, &QPushButton::clicked, this,
           &MainWindow::onLaunchClicked);
   headerLayout->addWidget(m_displayLaunchBtn);
@@ -426,17 +498,14 @@ void MainWindow::setupDashboardPage() {
 
   gridLayout->addWidget(new QLabel("Boot Strategy:", this), 7, 0);
   m_dashBootModeLabel = new QLabel("", this);
-  m_dashBootModeLabel->setStyleSheet("color: #8b949e;");
+  m_dashBootModeLabel->setStyleSheet("color: #8A919E;");
   gridLayout->addWidget(m_dashBootModeLabel, 7, 1);
 
   layout->addWidget(infoGroupBox);
 
   m_dashLaunchBtn = new QPushButton(
       "▶ Launch Android ROM in Emulator Display (Fast Resume)", this);
-  m_dashLaunchBtn->setStyleSheet(
-      "QPushButton { background-color: #238636; color: white; font-size: 14px; "
-      "font-weight: bold; padding: 12px 24px; border-radius: 6px; } "
-      "QPushButton:hover { background-color: #2ea44f; }");
+  m_dashLaunchBtn->setObjectName("primaryActionButton");
   connect(m_dashLaunchBtn, &QPushButton::clicked, this,
           &MainWindow::onLaunchClicked);
   layout->addWidget(m_dashLaunchBtn);
@@ -1232,10 +1301,7 @@ void MainWindow::onVmStateChanged(bool running) {
       m_dashLaunchBtn->setText("⏹ Stop Android VM");
     if (m_displayLaunchBtn) {
       m_displayLaunchBtn->setText("⏹ Stop VM");
-      m_displayLaunchBtn->setStyleSheet(
-          "QPushButton { background-color: #da3633; color: white; font-weight: "
-          "bold; padding: 6px 16px; border-radius: 4px; } QPushButton:hover { "
-          "background-color: #f85149; }");
+      m_displayLaunchBtn->setObjectName("dangerActionButton");
     }
     if (m_aotBtn) {
       m_aotBtn->setEnabled(true);
@@ -1257,10 +1323,7 @@ void MainWindow::onVmStateChanged(bool running) {
     updateLaunchSummary();
     if (m_displayLaunchBtn) {
       m_displayLaunchBtn->setText("▶ Launch Android VM");
-      m_displayLaunchBtn->setStyleSheet(
-          "QPushButton { background-color: #238636; color: white; font-weight: "
-          "bold; padding: 6px 16px; border-radius: 4px; } QPushButton:hover { "
-          "background-color: #2ea44f; }");
+      m_displayLaunchBtn->setObjectName("primaryActionButton");
     }
     if (m_aotBtn) {
       m_aotBtn->setEnabled(false);
@@ -1293,6 +1356,7 @@ void MainWindow::onVmStateChanged(bool running) {
       }
     }
   }
+  onLoggingSettingsChanged();
 }
 
 void MainWindow::updateSharedFolderControlsEnabled() {
@@ -1313,29 +1377,29 @@ void MainWindow::onBootStateChanged(BootState state) {
   case BootState::VM_STARTING:
     m_stateVmStarting->setText("✓ VM Started");
     m_stateVmStarting->setStyleSheet(
-        "color: #2196F3; font-weight: bold;"); // Blue
+        "color: #60CDFF; font-weight: 600;");
     break;
   case BootState::KERNEL_LOADING:
     m_stateVmStarting->setText("✓ Kernel Loaded");
     m_stateVmStarting->setStyleSheet(
-        "color: #4CAF50; font-weight: bold;"); // Green
+        "color: #6CCB5F; font-weight: 600;");
     break;
   case BootState::KERNEL_RUNNING:
     m_stateKernelRunning->setText("✓ Kernel Running");
-    m_stateKernelRunning->setStyleSheet("color: #4CAF50; font-weight: bold;");
+    m_stateKernelRunning->setStyleSheet("color: #6CCB5F; font-weight: 600;");
     break;
   case BootState::USERSPACE_STARTING:
     m_stateUserspaceStarting->setText("✓ Userspace Starting");
     m_stateUserspaceStarting->setStyleSheet(
-        "color: #4CAF50; font-weight: bold;");
+        "color: #6CCB5F; font-weight: 600;");
     break;
   case BootState::SYSTEM_SERVICES:
     m_stateSystemServices->setText("✓ System Services");
-    m_stateSystemServices->setStyleSheet("color: #4CAF50; font-weight: bold;");
+    m_stateSystemServices->setStyleSheet("color: #6CCB5F; font-weight: 600;");
     break;
   case BootState::BOOT_COMPLETE:
     m_stateBootComplete->setText("✓ Boot Completed");
-    m_stateBootComplete->setStyleSheet("color: #4CAF50; font-weight: bold;");
+    m_stateBootComplete->setStyleSheet("color: #6CCB5F; font-weight: 600;");
     break;
   case BootState::EMULATION_FAILED:
     m_statusLabel->setText("Status: Emulation Failed / Panicked");
@@ -1356,14 +1420,14 @@ void MainWindow::onBootEventDispatched(const BootEvent &event) {
   // Apply styling based on severity level
   switch (event.severity) {
   case EventSeverity::Info:
-    item->setForeground(QBrush(QColor("#2196F3"))); // Blue
+    item->setForeground(QBrush(QColor("#60CDFF")));
     break;
   case EventSeverity::Warning:
-    item->setForeground(QBrush(QColor("#FF9800"))); // Orange
+    item->setForeground(QBrush(QColor("#FCE100")));
     break;
   case EventSeverity::Error:
   case EventSeverity::Critical:
-    item->setForeground(QBrush(QColor("#F44336"))); // Red
+    item->setForeground(QBrush(QColor("#F1707A")));
     item->setFont(QFont("Segoe UI", -1, QFont::Bold));
     break;
   }
@@ -1417,16 +1481,16 @@ void MainWindow::onBootEventDispatched(const BootEvent &event) {
     if (m_vmManager->getPipelineManager()->getContext().currentState <
         BootState::KERNEL_RUNNING) {
       m_stateKernelRunning->setText("✗ Kernel Panic");
-      m_stateKernelRunning->setStyleSheet("color: #F44336; font-weight: bold;");
+      m_stateKernelRunning->setStyleSheet("color: #F1707A; font-weight: 600;");
     } else if (m_vmManager->getPipelineManager()->getContext().currentState <
                BootState::USERSPACE_STARTING) {
       m_stateUserspaceStarting->setText("✗ Boot Failed");
       m_stateUserspaceStarting->setStyleSheet(
-          "color: #F44336; font-weight: bold;");
+          "color: #F1707A; font-weight: 600;");
     } else {
       m_stateSystemServices->setText("✗ Systems Crashed");
       m_stateSystemServices->setStyleSheet(
-          "color: #F44336; font-weight: bold;");
+          "color: #F1707A; font-weight: 600;");
     }
   }
 
@@ -1854,9 +1918,78 @@ void MainWindow::setupSettingsPage() {
   formLayout->addRow("Resolved Boot Strategy:", m_settingsBootStrategyLabel);
 
   layout->addLayout(formLayout);
+
+  const core::LoggingSettings savedLogging =
+      core::ConfigManager::getLoggingSettings();
+  auto *loggingGroup = new QGroupBox("Logging Settings", page);
+  auto *loggingForm = new QFormLayout(loggingGroup);
+  loggingForm->setSpacing(8);
+
+  m_loggingModeCombo = new QComboBox(loggingGroup);
+  m_loggingModeCombo->addItem("Normal (recommended)", "normal");
+  m_loggingModeCombo->addItem("Diagnostic", "diagnostic");
+  m_loggingModeCombo->setCurrentIndex(
+      m_loggingModeCombo->findData(QString::fromStdString(savedLogging.mode)));
+  loggingForm->addRow("QEMU logging:", m_loggingModeCombo);
+
+  auto makeLogLevelCombo = [loggingGroup](int initialValue) {
+    auto *combo = new QComboBox(loggingGroup);
+    combo->addItem("Off", 0);
+    combo->addItem("Errors and warnings", 1);
+    combo->addItem("Verbose", 2);
+    combo->setCurrentIndex(combo->findData(initialValue));
+    return combo;
+  };
+  m_sdhciLogLevelCombo = makeLogLevelCombo(savedLogging.sdhciLogLevel);
+  m_dispccLogLevelCombo = makeLogLevelCombo(savedLogging.dispccLogLevel);
+  m_gicLogLevelCombo = makeLogLevelCombo(savedLogging.gicLogLevel);
+  m_ufsLogLevelCombo = makeLogLevelCombo(savedLogging.ufsLogLevel);
+  loggingForm->addRow("SD card controller:", m_sdhciLogLevelCombo);
+  loggingForm->addRow("Display controller:", m_dispccLogLevelCombo);
+  loggingForm->addRow("Interrupt controller:", m_gicLogLevelCombo);
+  loggingForm->addRow("UFS storage controller:", m_ufsLogLevelCombo);
+
+  m_pl011CaptureCheckBox = new QCheckBox(
+      "Capture PL011 serial output to a file", loggingGroup);
+  m_pl011CaptureCheckBox->setChecked(savedLogging.pl011CaptureEnabled);
+  loggingForm->addRow("Serial capture:", m_pl011CaptureCheckBox);
+  auto *capturePathLayout = new QHBoxLayout();
+  m_pl011CapturePathEdit = new QLineEdit(
+      QString::fromStdString(savedLogging.pl011CapturePath), loggingGroup);
+  capturePathLayout->addWidget(m_pl011CapturePathEdit, 1);
+  m_browsePl011CaptureBtn = new QPushButton("Browse…", loggingGroup);
+  connect(m_browsePl011CaptureBtn, &QPushButton::clicked, this,
+          &MainWindow::onBrowsePl011CaptureClicked);
+  capturePathLayout->addWidget(m_browsePl011CaptureBtn);
+  loggingForm->addRow("Capture file:", capturePathLayout);
+
+  auto *loggingHint = new QLabel(
+      "Logging changes apply the next time the VM starts.", loggingGroup);
+  loggingHint->setWordWrap(true);
+  loggingForm->addRow(loggingHint);
+  layout->addWidget(loggingGroup);
+
+  connect(m_loggingModeCombo,
+          QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+          &MainWindow::onLoggingSettingsChanged);
+  for (QComboBox *levelCombo : {m_sdhciLogLevelCombo, m_dispccLogLevelCombo,
+                                m_gicLogLevelCombo, m_ufsLogLevelCombo}) {
+    connect(levelCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &MainWindow::onLoggingSettingsChanged);
+  }
+  connect(m_pl011CaptureCheckBox, &QCheckBox::toggled, this,
+          &MainWindow::onLoggingSettingsChanged);
+  connect(m_pl011CapturePathEdit, &QLineEdit::textChanged, this,
+          &MainWindow::onLoggingSettingsChanged);
+  onLoggingSettingsChanged();
+
   layout->addStretch();
 
-  m_stackedWidget->addWidget(page);
+  auto *settingsScrollArea = new QScrollArea(this);
+  settingsScrollArea->setWidgetResizable(true);
+  settingsScrollArea->setFrameShape(QFrame::NoFrame);
+  settingsScrollArea->setWidget(page);
+  m_stackedWidget->addWidget(settingsScrollArea);
 }
 
 void MainWindow::onGraphicsModeChanged(int index) {
@@ -1910,6 +2043,41 @@ void MainWindow::onRebootVmClicked() {
   m_vmManager->stopVm();
 }
 
+void MainWindow::onLoggingSettingsChanged() {
+  if (!m_loggingModeCombo || !m_pl011CapturePathEdit) return;
+  core::LoggingSettings settings = core::ConfigManager::getLoggingSettings();
+  settings.mode = m_loggingModeCombo->currentData().toString().toStdString();
+  settings.sdhciLogLevel = m_sdhciLogLevelCombo->currentData().toInt();
+  settings.dispccLogLevel = m_dispccLogLevelCombo->currentData().toInt();
+  settings.gicLogLevel = m_gicLogLevelCombo->currentData().toInt();
+  settings.ufsLogLevel = m_ufsLogLevelCombo->currentData().toInt();
+  settings.pl011CaptureEnabled = m_pl011CaptureCheckBox->isChecked();
+  settings.pl011CapturePath =
+      m_pl011CapturePathEdit->text().trimmed().toStdString();
+  core::ConfigManager::setLoggingSettings(settings);
+
+  const bool diagnostic = settings.mode == "diagnostic";
+  for (QComboBox *levelCombo : {m_sdhciLogLevelCombo, m_dispccLogLevelCombo,
+                                m_gicLogLevelCombo, m_ufsLogLevelCombo}) {
+    if (levelCombo) levelCombo->setEnabled(diagnostic && !m_vmManager->isVmRunning());
+  }
+  if (m_pl011CaptureCheckBox)
+    m_pl011CaptureCheckBox->setEnabled(diagnostic && !m_vmManager->isVmRunning());
+  const bool editable = !m_vmManager || !m_vmManager->isVmRunning();
+  m_loggingModeCombo->setEnabled(editable);
+  m_pl011CapturePathEdit->setEnabled(diagnostic && m_pl011CaptureCheckBox->isChecked() && editable);
+  if (m_browsePl011CaptureBtn)
+    m_browsePl011CaptureBtn->setEnabled(diagnostic && m_pl011CaptureCheckBox->isChecked() && editable);
+}
+
+void MainWindow::onBrowsePl011CaptureClicked() {
+  if (!m_pl011CapturePathEdit) return;
+  const QString path = QFileDialog::getSaveFileName(
+      this, "Choose PL011 capture file", m_pl011CapturePathEdit->text().trimmed(),
+      "Log files (*.log *.txt);;All files (*.*)");
+  if (!path.isEmpty()) m_pl011CapturePathEdit->setText(QDir::cleanPath(path));
+}
+
 void MainWindow::onSnapshotChanged(int index) {
   auto *senderCombo = qobject_cast<QComboBox *>(sender());
   if (!senderCombo || index < 0)
@@ -1939,7 +2107,7 @@ void MainWindow::setupSnapshotsPage() {
 
   m_snapshotStatusLabel =
       new QLabel("Scanning QCOW2 overlays for saved VM snapshots...", this);
-  m_snapshotStatusLabel->setStyleSheet("color: #8b949e;");
+  m_snapshotStatusLabel->setStyleSheet("color: #8A919E;");
   layout->addWidget(m_snapshotStatusLabel);
 
   m_snapshotsTable = new QTableWidget(this);
@@ -1960,9 +2128,7 @@ void MainWindow::setupSnapshotsPage() {
   btnLayout->addWidget(m_refreshSnapshotsBtn);
 
   m_useSnapshotBtn = new QPushButton("Use Selected Snapshot", this);
-  m_useSnapshotBtn->setStyleSheet(
-      "QPushButton { background-color: #238636; color: white; font-weight: "
-      "bold; padding: 6px 16px; border-radius: 4px; }");
+  m_useSnapshotBtn->setObjectName("primaryActionButton");
   connect(m_useSnapshotBtn, &QPushButton::clicked, this,
           &MainWindow::onUseSelectedSnapshotClicked);
   btnLayout->addWidget(m_useSnapshotBtn);
@@ -2780,41 +2946,6 @@ void MainWindow::refreshLogPanel() {
         "[System Logging Output]\nLogs are printed to stdout "
         "console.\nInitialize simulator to view tracing details.");
   }
-}
-
-void MainWindow::setupAboutPage() {
-  auto *page = new QWidget(this);
-  auto *layout = new QVBoxLayout(page);
-  layout->setContentsMargins(20, 20, 20, 20);
-  layout->setSpacing(15);
-
-  auto *titleLabel = new QLabel("About CustomAndroidEmulator", this);
-  QFont titleFont = titleLabel->font();
-  titleFont.setPointSize(16);
-  titleFont.setBold(true);
-  titleLabel->setFont(titleFont);
-  layout->addWidget(titleLabel);
-
-  auto *aboutText = new QLabel(
-      "CustomAndroidEmulator Launcher\n"
-      "Version 0.5.0 (Phase 5: Android Boot Pipeline)\n\n"
-      "An ambitious systems-programming project aiming to run custom Android "
-      "ROM packages "
-      "inside a dynamic virtualization environment on Windows using a modular "
-      "QEMU backend.\n\n"
-      "Phase 5 Features:\n"
-      " - Decoupled IBootDetector structures (Kernel, Init, Panic)\n"
-      " - EventDispatcher broadcasts signal notifications across components\n"
-      " - Register/CPU cores/process PID tracing inside PanicDetector\n"
-      " - Dynamic checklist checklist mapping generic boot checkpoints\n"
-      " - Session timings logs saved under logs/boot_<ROM>_<timestamp>.log\n\n"
-      "Developed by abisin-raj <abisinr201@gmail.com>.",
-      this);
-  aboutText->setWordWrap(true);
-  layout->addWidget(aboutText);
-
-  layout->addStretch();
-  m_stackedWidget->addWidget(page);
 }
 
 void MainWindow::closeEvent(QCloseEvent *event) {

@@ -62,6 +62,8 @@ private slots:
     void onMttcgToggled(bool checked);
     void onMemoryChanged(int index);
     void onRebootVmClicked();
+    void onLoggingSettingsChanged();
+    void onBrowsePl011CaptureClicked();
     void onSnapshotChanged(int index);
     void refreshSnapshotsList();
     void onUseSelectedSnapshotClicked();
@@ -98,7 +100,6 @@ private:
     void refreshOverlayInventory();
     void setupSettingsPage();
     void setupLogsPage();
-    void setupAboutPage();
     
     void loadRomsList();
     void resetBootChecklist();
@@ -177,6 +178,14 @@ private:
     QComboBox* m_settingsCoresCombo = nullptr;
     QComboBox* m_settingsRamCombo = nullptr;
     QComboBox* m_settingsSnapshotCombo = nullptr;
+    QComboBox* m_loggingModeCombo = nullptr;
+    QComboBox* m_sdhciLogLevelCombo = nullptr;
+    QComboBox* m_dispccLogLevelCombo = nullptr;
+    QComboBox* m_gicLogLevelCombo = nullptr;
+    QComboBox* m_ufsLogLevelCombo = nullptr;
+    QCheckBox* m_pl011CaptureCheckBox = nullptr;
+    QLineEdit* m_pl011CapturePathEdit = nullptr;
+    QPushButton* m_browsePl011CaptureBtn = nullptr;
     QCheckBox* m_mttcgCheckBox = nullptr;
     QLabel* m_settingsBootStrategyLabel = nullptr;
     QPushButton* m_rebootVmBtn = nullptr;

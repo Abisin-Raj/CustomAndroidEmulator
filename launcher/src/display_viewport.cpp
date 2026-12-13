@@ -38,7 +38,7 @@ DisplayViewport::DisplayViewport(QWidget* parent)
     : QWidget(parent) {
     setMinimumSize(270, 480);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    setStyleSheet("background-color: #121212; border: 2px solid #2a2a2a; border-radius: 8px;");
+    setStyleSheet("background-color: #0B0E16; border: 1px solid #404752; border-radius: 4px;");
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
 }
