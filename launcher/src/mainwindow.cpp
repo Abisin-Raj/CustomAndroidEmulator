@@ -1908,6 +1908,24 @@ void MainWindow::setupSettingsPage() {
           &MainWindow::onMemoryChanged);
   formLayout->addRow("RAM Allocation:", m_settingsRamCombo);
 
+  m_settingsNetworkCombo = new QComboBox(this);
+  m_settingsNetworkCombo->addItem("User mode (current)", "user");
+  m_settingsNetworkCombo->addItem("TAP (experimental)", "tap");
+  m_settingsNetworkCombo->setToolTip(
+      "TAP can improve throughput but requires a configured Windows TAP adapter and network sharing or bridging. Applied on next VM launch.");
+  connect(m_settingsNetworkCombo,
+          QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+          &MainWindow::onNetworkBackendChanged);
+  formLayout->addRow("Network Backend:", m_settingsNetworkCombo);
+
+  m_tapAdapterNameEdit = new QLineEdit(this);
+  m_tapAdapterNameEdit->setPlaceholderText("OpenVPN TAP-Windows6");
+  m_tapAdapterNameEdit->setToolTip(
+      "Windows TAP adapter name, as shown by Get-NetAdapter. Configure Internet Connection Sharing or a network bridge before selecting TAP.");
+  connect(m_tapAdapterNameEdit, &QLineEdit::editingFinished, this,
+          &MainWindow::onTapAdapterNameChanged);
+  formLayout->addRow("TAP Adapter Name:", m_tapAdapterNameEdit);
+
   m_rebootVmBtn = new QPushButton("Reboot Android VM", this);
   m_rebootVmBtn->setEnabled(false);
   connect(m_rebootVmBtn, &QPushButton::clicked, this,
@@ -2045,6 +2063,24 @@ void MainWindow::onMttcgToggled(bool checked) {
   core::ConfigManager::setMttcgEnabled(checked);
   LOG_LAUNCHER_INFO("Multi-Threaded TCG set to: {}", checked);
   updateLaunchSummary();
+}
+
+void MainWindow::onNetworkBackendChanged(int index) {
+  if (!m_settingsNetworkCombo || index < 0) return;
+  const std::string backend =
+      m_settingsNetworkCombo->itemData(index).toString().toStdString();
+  core::ConfigManager::setNetworkBackend(backend);
+  LOG_LAUNCHER_INFO("VM network backend set to: {}", backend);
+  updateLaunchSummary();
+}
+
+void MainWindow::onTapAdapterNameChanged() {
+  if (!m_tapAdapterNameEdit) return;
+  const std::string name = m_tapAdapterNameEdit->text().trimmed().toStdString();
+  core::ConfigManager::setTapAdapterName(name);
+  m_tapAdapterNameEdit->setText(
+      QString::fromStdString(core::ConfigManager::getTapAdapterName()));
+  LOG_LAUNCHER_INFO("TAP adapter name set to: {}", name);
 }
 
 void MainWindow::onMemoryChanged(int index) {
@@ -2596,6 +2632,13 @@ void MainWindow::syncHardwareControlsFromConfig() {
 
   setComboByData(m_settingsRamCombo,
                  core::ConfigManager::getMemoryMb());
+  setComboByData(m_settingsNetworkCombo,
+                 QString::fromStdString(core::ConfigManager::getNetworkBackend()));
+  if (m_tapAdapterNameEdit) {
+    QSignalBlocker blocker(m_tapAdapterNameEdit);
+    m_tapAdapterNameEdit->setText(
+        QString::fromStdString(core::ConfigManager::getTapAdapterName()));
+  }
 
   const QString selOverlay =
       QString::fromStdString(core::ConfigManager::getSelectedSnapshotOverlay());
@@ -2645,6 +2688,10 @@ void MainWindow::setHardwareControlsEnabled(bool enabled) {
     m_settingsCoresCombo->setEnabled(enabled);
   if (m_settingsRamCombo)
     m_settingsRamCombo->setEnabled(enabled);
+  if (m_settingsNetworkCombo)
+    m_settingsNetworkCombo->setEnabled(enabled);
+  if (m_tapAdapterNameEdit)
+    m_tapAdapterNameEdit->setEnabled(enabled);
   const bool developmentStorageSelected =
       m_storageModeCombo &&
       m_storageModeCombo->currentData().toString() == "development";
@@ -2659,6 +2706,8 @@ void MainWindow::setHardwareControlsEnabled(bool enabled) {
 
 void MainWindow::updateLaunchSummary() {
   const std::string mode = core::ConfigManager::getGraphicsMode();
+  const QString networkBackend =
+      core::ConfigManager::getNetworkBackend() == "tap" ? "TAP" : "user mode";
   const int cores = core::ConfigManager::getCpuCores();
   const int memoryMb = core::ConfigManager::getMemoryMb();
   const bool mttcg = core::ConfigManager::getMttcgEnabled() && cores > 1;
@@ -2729,9 +2778,9 @@ void MainWindow::updateLaunchSummary() {
   }
 
   if (m_dashBootModeLabel)
-    m_dashBootModeLabel->setText(strategy);
+    m_dashBootModeLabel->setText(strategy + QString(" · Network %1").arg(networkBackend));
   if (m_settingsBootStrategyLabel)
-    m_settingsBootStrategyLabel->setText(strategy);
+    m_settingsBootStrategyLabel->setText(strategy + QString(" · Network %1").arg(networkBackend));
   if (m_dashLaunchBtn && !m_vmManager->isVmRunning()) {
     m_dashLaunchBtn->setText(QString("▶ Launch Android VM [%1 · %2 %3]")
                                  .arg(graphicsDisplayName(mode))

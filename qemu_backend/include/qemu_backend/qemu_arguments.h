@@ -49,6 +49,8 @@ struct QemuConfigParameters {
     bool enableQmp = false;
     int qmpPort = 4444;
     std::string graphicsMode = "angle_d3d11";
+    std::string networkBackend = "user";
+    std::string tapAdapterName = "OpenVPN TAP-Windows6";
     bool enableGlesRemoting = false;
     int glesRemotingPort = 7780;
     std::string baseDiskPath;

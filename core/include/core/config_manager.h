@@ -46,6 +46,10 @@ public:
 
     static bool getMttcgEnabled();
     static void setMttcgEnabled(bool enabled);
+    static std::string getNetworkBackend();
+    static void setNetworkBackend(const std::string& backend);
+    static std::string getTapAdapterName();
+    static void setTapAdapterName(const std::string& name);
 
     static std::string getSelectedSnapshotOverlay();
     static void setSelectedSnapshotOverlay(const std::string& overlayPath);

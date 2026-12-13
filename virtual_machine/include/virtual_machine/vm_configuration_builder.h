@@ -9,6 +9,8 @@ struct VmLaunchOptions {
     std::string graphicsMode = "angle_d3d11"; // "angle_d3d11", "swiftshader", "adreno", "ramfb"
     int cpuCores = 4;                         // 1, 2, 4, 8
     int memoryMb = 2048;                      // Guest RAM in MiB
+    std::string networkBackend = "user";
+    std::string tapAdapterName = "OpenVPN TAP-Windows6";
     bool enableMttcg = true;                  // -accel tcg,thread=multi when cpuCores > 1
     bool coldBoot = false;                    // Force cold boot instead of -loadvm
     bool persistentMode = true;               // Use the configured storage directory across runs

@@ -187,6 +187,36 @@ void ConfigManager::setMttcgEnabled(bool enabled) {
     writeJson(filepath, j);
 }
 
+std::string ConfigManager::getNetworkBackend() {
+    auto j = readJsonOrEmpty(getSettingsFilePath());
+    const auto backend = j.value("network_backend", std::string("user"));
+    return backend == "tap" ? "tap" : "user";
+}
+
+void ConfigManager::setNetworkBackend(const std::string& backend) {
+    auto filepath = getSettingsFilePath();
+    auto j = readJsonOrEmpty(filepath);
+    j["network_backend"] = backend == "tap" ? "tap" : "user";
+    writeJson(filepath, j);
+}
+
+std::string ConfigManager::getTapAdapterName() {
+    auto j = readJsonOrEmpty(getSettingsFilePath());
+    const auto name = j.value("tap_adapter_name", std::string("OpenVPN TAP-Windows6"));
+    return !name.empty() && name.find_first_of(",\r\n") == std::string::npos
+               ? name
+               : "OpenVPN TAP-Windows6";
+}
+
+void ConfigManager::setTapAdapterName(const std::string& name) {
+    auto filepath = getSettingsFilePath();
+    auto j = readJsonOrEmpty(filepath);
+    const bool valid = !name.empty() &&
+                       name.find_first_of(",\r\n") == std::string::npos;
+    j["tap_adapter_name"] = valid ? name : "OpenVPN TAP-Windows6";
+    writeJson(filepath, j);
+}
+
 std::string ConfigManager::getSelectedSnapshotOverlay() {
     auto j = readJsonOrEmpty(getSettingsFilePath());
     return j.value("selected_snapshot_overlay", "auto");

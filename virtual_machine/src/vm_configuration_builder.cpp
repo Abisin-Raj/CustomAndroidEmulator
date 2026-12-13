@@ -90,6 +90,8 @@ VmLaunchOptions VmLaunchOptions::fromSettings() {
     opts.graphicsMode = core::ConfigManager::getGraphicsMode();
     opts.cpuCores = core::ConfigManager::getCpuCores();
     opts.memoryMb = core::ConfigManager::getMemoryMb();
+    opts.networkBackend = core::ConfigManager::getNetworkBackend();
+    opts.tapAdapterName = core::ConfigManager::getTapAdapterName();
     opts.enableMttcg = core::ConfigManager::getMttcgEnabled();
     opts.snapshotOverlayPath = core::ConfigManager::getSelectedSnapshotOverlay();
     opts.snapshotName = core::ConfigManager::getSelectedSnapshotName();
@@ -149,6 +151,8 @@ QemuConfigParameters VmConfigurationBuilder::build(
                                            5900, 5999);
     params.vncAddress = "127.0.0.1:" + std::to_string(vncTcpPort - 5900);
     params.enableMmioTrace = false;
+    params.networkBackend = options.networkBackend;
+    params.tapAdapterName = options.tapAdapterName;
     params.enableQmp = true;
     params.qmpPort = environmentPort("CUSTOM_ANDROID_QMP_PORT", 4444);
     params.inputBridgeHostPort = environmentPort(

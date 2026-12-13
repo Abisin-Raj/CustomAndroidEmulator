@@ -60,6 +60,8 @@ private slots:
     void onGraphicsModeChanged(int index);
     void onCpuCoresChanged(int index);
     void onMttcgToggled(bool checked);
+    void onNetworkBackendChanged(int index);
+    void onTapAdapterNameChanged();
     void onMemoryChanged(int index);
     void onRebootVmClicked();
     void onLoggingSettingsChanged();
@@ -178,6 +180,8 @@ private:
     QComboBox* m_settingsGraphicsCombo = nullptr;
     QComboBox* m_settingsCoresCombo = nullptr;
     QComboBox* m_settingsRamCombo = nullptr;
+    QComboBox* m_settingsNetworkCombo = nullptr;
+    QLineEdit* m_tapAdapterNameEdit = nullptr;
     QComboBox* m_settingsSnapshotCombo = nullptr;
     QComboBox* m_loggingModeCombo = nullptr;
     QComboBox* m_sdhciLogLevelCombo = nullptr;

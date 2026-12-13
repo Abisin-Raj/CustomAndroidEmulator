@@ -140,10 +140,25 @@ QStringList QemuArguments::build(const QemuConfigParameters& params) {
     // input_bridge inside the guest listens on :7777. We forward host port
     // params.inputBridgeHostPort → guest :7777 so the Qt host can send key events.
     if (params.enableInputBridge) {
-        QString netdevArg = QString("user,id=net0,hostfwd=tcp::%1-:7777,hostfwd=tcp::%2-:7778,hostfwd=tcp::5555-:5555")
-                                .arg(params.inputBridgeHostPort)
-                                .arg(params.inputSyncHostPort);
-        args << "-netdev" << netdevArg << "-device" << "virtio-net-pci,netdev=net0";
+        const bool useTap = params.networkBackend == "tap" &&
+                            !params.tapAdapterName.empty() &&
+                            params.tapAdapterName.find_first_of(",\r\n") == std::string::npos;
+        if (useTap) {
+            const QString adapter = QString::fromStdString(params.tapAdapterName);
+            args << "-netdev" << QString("tap,id=net0,ifname=%1").arg(adapter)
+                 << "-device" << "virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56";
+            const QString controlNet = QString("user,id=netctl,restrict=on,hostfwd=tcp::%1-:7777,hostfwd=tcp::%2-:7778,hostfwd=tcp::5555-:5555")
+                                           .arg(params.inputBridgeHostPort)
+                                           .arg(params.inputSyncHostPort);
+            args << "-netdev" << controlNet
+                 << "-device" << "virtio-net-pci,netdev=netctl,mac=52:54:00:12:34:57";
+        } else {
+            const QString netdevArg = QString("user,id=net0,hostfwd=tcp::%1-:7777,hostfwd=tcp::%2-:7778,hostfwd=tcp::5555-:5555")
+                                          .arg(params.inputBridgeHostPort)
+                                          .arg(params.inputSyncHostPort);
+            args << "-netdev" << netdevArg
+                 << "-device" << "virtio-net-pci,netdev=net0";
+        }
     }
 
 #ifndef CUSTOM_ANDROID_NO_LOGGING

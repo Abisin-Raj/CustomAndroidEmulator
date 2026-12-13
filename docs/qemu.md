@@ -29,6 +29,10 @@ To boot generic Android kernels, QEMU is run with parameters mapped by `QemuArgu
 | `-append` | Kernel Commandline options | Extracted boot image cmdline augmented by logger flags |
 | `-nographic` | Disable display windows | Always enabled for CLI logs capture |
 
+The launcher defaults to QEMU's `user` network backend and the VirtIO NIC. The Settings page can select the experimental Windows TAP backend and set its adapter name (`network_backend` and `tap_adapter_name` in `settings.json`). TAP mode attaches the primary VirtIO NIC to the named TAP adapter. A second, restricted user backend retains the localhost forwards for the input bridge, input sync, and ADB; `restrict=on` prevents that control NIC from routing guest internet traffic.
+
+TAP requires a signed TAP-Windows6 adapter installed on the host and configured for internet access, for example with Windows Internet Connection Sharing from the active host connection to the TAP adapter. Install/configure this from an elevated Windows session. The setting is applied on the next VM launch. TAP throughput is workload and host dependent; compare it with user mode using the same guest and test endpoint before treating it as an improvement. The current packaged QEMU 9.1 build supports `tap` and `user`, but not `passt`.
+
 ---
 
 ## 3. Kernel Commandline Augmentations
