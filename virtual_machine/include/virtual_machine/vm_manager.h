@@ -6,6 +6,7 @@
 #include <QLockFile>
 #include <QElapsedTimer>
 #include <QByteArray>
+#include <QString>
 #include <QTimer>
 #include <atomic>
 #include <memory>
@@ -92,6 +93,9 @@ private:
     enum class DisplayBackendState { Vnc, Drm };
     void startDrmWorker(quint16 gdbPort, bool useStaticAdrenoScatter, bool useStaticSwiftShaderScatter);
     void stopDrmWorker();
+    void tryApplyGuestStayAwakeSettings();
+    void runGuestStayAwakeStep(int step);
+    void stopGuestStayAwakeController();
 
     QemuLauncher*       m_launcher       = nullptr;
     EventDispatcher*    m_dispatcher     = nullptr;
@@ -124,6 +128,11 @@ private:
     QString m_fullLogText;
     class QTcpSocket* m_inputSocket      = nullptr;
     class QTimer*     m_inputRetryTimer  = nullptr;
+    class QProcess*   m_guestAwakeProcess = nullptr;
+    QTimer*           m_guestAwakeRetryTimer = nullptr;
+    QString           m_guestAwakeAdbPath;
+    bool              m_guestAwakeSettingsApplied = false;
+    bool              m_guestAwakeAdbMissingLogged = false;
 
     QString m_sharedFolderPath;
     QString m_nativeSdImagePath;

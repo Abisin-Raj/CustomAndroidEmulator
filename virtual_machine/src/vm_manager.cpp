@@ -27,6 +27,7 @@
 #include <QFileInfo>
 #include <QFileSystemWatcher>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QTcpSocket>
 #include <QThread>
@@ -94,6 +95,10 @@ VmManager::VmManager(QObject *parent)
     }
   });
   m_displayFallbackTimer->start();
+  m_guestAwakeRetryTimer = new QTimer(this);
+  m_guestAwakeRetryTimer->setInterval(10000);
+  connect(m_guestAwakeRetryTimer, &QTimer::timeout, this,
+          &VmManager::tryApplyGuestStayAwakeSettings);
   m_vncReceiver->moveToThread(m_vncThread);
   connect(m_vncThread, &QThread::started, m_vncReceiver,
           &qemu_backend::VncFrameReceiver::initInThread);
@@ -704,7 +709,7 @@ bool VmManager::startVm(const std::string &romName,
     // userspace. QTimer::singleShot fires once, then the retry timer takes
     // over.
     QTimer::singleShot(90000, this, [this]() {
-      if (!m_isRunning)
+      if (!m_isRunning || !m_launcher || !m_launcher->isRunning())
         return;
       LOG_QEMU_INFO("VmManager: Boot delay elapsed — attempting input_bridge "
                     "connection on host port {}",
@@ -717,6 +722,15 @@ bool VmManager::startVm(const std::string &romName,
       }
       if (m_inputRetryTimer)
         m_inputRetryTimer->start();
+
+      m_guestAwakeSettingsApplied = false;
+      m_guestAwakeAdbMissingLogged = false;
+      m_guestAwakeAdbPath = QStandardPaths::findExecutable("adb.exe");
+      if (m_guestAwakeAdbPath.isEmpty())
+        m_guestAwakeAdbPath = QStandardPaths::findExecutable("adb");
+      if (m_guestAwakeRetryTimer)
+        m_guestAwakeRetryTimer->start();
+      tryApplyGuestStayAwakeSettings();
     });
 
     m_isRunning = true;
@@ -761,6 +775,7 @@ bool VmManager::startVm(const std::string &romName,
     m_angleServer->Stop();
     m_angleServer.reset();
   }
+
     m_pointerDown = false;
     if (m_inputRetryTimer) {
       m_inputRetryTimer->stop();
@@ -783,6 +798,117 @@ bool VmManager::startVm(const std::string &romName,
     m_launcher->stop();
     if (!m_launcher->isRunning())
       m_storageLock.reset();
+  }
+
+  void VmManager::tryApplyGuestStayAwakeSettings() {
+    if (m_guestAwakeSettingsApplied || m_guestAwakeProcess || !m_launcher ||
+        !m_launcher->isRunning()) {
+      return;
+    }
+
+    if (m_guestAwakeAdbPath.isEmpty()) {
+      m_guestAwakeAdbPath = QStandardPaths::findExecutable("adb.exe");
+      if (m_guestAwakeAdbPath.isEmpty())
+        m_guestAwakeAdbPath = QStandardPaths::findExecutable("adb");
+    }
+    if (m_guestAwakeAdbPath.isEmpty()) {
+      if (!m_guestAwakeAdbMissingLogged) {
+        LOG_QEMU_WARN("VmManager: adb was not found on PATH; cannot set Android stay-awake settings yet.");
+        m_guestAwakeAdbMissingLogged = true;
+      }
+      return;
+    }
+
+    runGuestStayAwakeStep(0);
+  }
+
+  void VmManager::runGuestStayAwakeStep(int step) {
+    if (m_guestAwakeProcess || !m_launcher || !m_launcher->isRunning())
+      return;
+
+    constexpr auto kAdbSerial = "127.0.0.1:5555";
+    QStringList arguments;
+    switch (step) {
+    case 0:
+      arguments << "connect" << kAdbSerial;
+      break;
+    case 1:
+      arguments << "-s" << kAdbSerial << "shell" << "settings" << "put"
+                << "system" << "screen_off_timeout" << "2147483647";
+      break;
+    case 2:
+      arguments << "-s" << kAdbSerial << "shell" << "settings" << "put"
+                << "global" << "stay_on_while_plugged_in" << "7";
+      break;
+    case 3:
+      arguments << "-s" << kAdbSerial << "shell" << "settings" << "get"
+                << "system" << "screen_off_timeout";
+      break;
+    case 4:
+      arguments << "-s" << kAdbSerial << "shell" << "settings" << "get"
+                << "global" << "stay_on_while_plugged_in";
+      break;
+    default:
+      m_guestAwakeSettingsApplied = true;
+      if (m_guestAwakeRetryTimer)
+        m_guestAwakeRetryTimer->stop();
+      LOG_QEMU_INFO("VmManager: Android stay-awake settings applied and verified.");
+      return;
+    }
+
+    auto* process = new QProcess(this);
+    m_guestAwakeProcess = process;
+    process->setProcessChannelMode(QProcess::MergedChannels);
+    connect(process,
+            qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+            [this, process, step](int exitCode, QProcess::ExitStatus status) {
+              const QString output = QString::fromLocal8Bit(process->readAll());
+              if (m_guestAwakeProcess == process)
+                m_guestAwakeProcess = nullptr;
+              process->deleteLater();
+
+              const QString expected = step == 3 ? QStringLiteral("2147483647")
+                                      : step == 4 ? QStringLiteral("7")
+                                                  : QString();
+              const bool verified = expected.isEmpty() ||
+                  output.split(QRegularExpression("\\r?\\n"), Qt::SkipEmptyParts)
+                          .contains(expected);
+              if (status != QProcess::NormalExit || exitCode != 0 || !verified) {
+                if (m_launcher && m_launcher->isRunning() &&
+                    m_guestAwakeRetryTimer &&
+                    !m_guestAwakeRetryTimer->isActive())
+                  m_guestAwakeRetryTimer->start();
+                return;
+              }
+              runGuestStayAwakeStep(step + 1);
+            });
+    connect(process, &QProcess::errorOccurred, this,
+            [this, process](QProcess::ProcessError error) {
+              if (error != QProcess::FailedToStart ||
+                  m_guestAwakeProcess != process)
+                return;
+              m_guestAwakeProcess = nullptr;
+              process->deleteLater();
+              if (m_launcher && m_launcher->isRunning() &&
+                  m_guestAwakeRetryTimer &&
+                  !m_guestAwakeRetryTimer->isActive())
+                m_guestAwakeRetryTimer->start();
+            });
+    QTimer::singleShot(10000, process, [process]() {
+      if (process->state() != QProcess::NotRunning)
+        process->kill();
+    });
+    process->start(m_guestAwakeAdbPath, arguments);
+  }
+
+  void VmManager::stopGuestStayAwakeController() {
+    if (m_guestAwakeRetryTimer)
+      m_guestAwakeRetryTimer->stop();
+    if (m_guestAwakeProcess &&
+        m_guestAwakeProcess->state() != QProcess::NotRunning)
+      m_guestAwakeProcess->kill();
+    m_guestAwakeProcess = nullptr;
+    m_guestAwakeSettingsApplied = false;
   }
 
   bool VmManager::isVmRunning() const {
@@ -1261,6 +1387,7 @@ bool VmManager::startVm(const std::string &romName,
 
   void VmManager::onLauncherStateChanged(bool running) {
     if (!running) {
+      stopGuestStayAwakeController();
       m_storageLock.reset();
       stopDrmWorker();
     m_sharedSyncStop = true;
