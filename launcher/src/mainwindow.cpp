@@ -393,13 +393,13 @@ void MainWindow::setupDisplayPage() {
   headerLayout->addWidget(m_aotBtn);
 
   auto *adbShellBtn = new QPushButton("ADB Shell", this);
-  adbShellBtn->setToolTip("Open an interactive ADB shell (127.0.0.1:5555)");
-  connect(adbShellBtn, &QPushButton::clicked, this, []() {
+  adbShellBtn->setToolTip("Open an interactive ADB shell for the active guest");
+  connect(adbShellBtn, &QPushButton::clicked, this, [this]() {
 #ifdef Q_OS_WIN
-    QProcess::startDetached(
-        "cmd.exe",
-        {"/c", "start", "cmd.exe", "/k",
-         "adb connect 127.0.0.1:5555 && adb -s 127.0.0.1:5555 shell"});
+    const QString serial = m_vmManager ? m_vmManager->guestAdbSerial()
+                                       : QStringLiteral("127.0.0.1:5555");
+    const QString cmd = QString("adb connect %1 && adb -s %1 shell").arg(serial);
+    QProcess::startDetached("cmd.exe", {"/c", "start", "cmd.exe", "/k", cmd});
 #endif
   });
   headerLayout->addWidget(adbShellBtn);

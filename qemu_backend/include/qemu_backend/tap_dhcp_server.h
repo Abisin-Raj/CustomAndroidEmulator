@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QElapsedTimer>
 #include <QHostAddress>
 #include <QObject>
 #include <QString>
@@ -47,6 +48,9 @@ private:
     QHostAddress m_gatewayIp{QStringLiteral("192.168.137.1")};
     QHostAddress m_netmask{QStringLiteral("255.255.255.0")};
     QHostAddress m_clientIp{QStringLiteral("192.168.137.10")};
+    quint32 m_lastXid = 0;
+    uint8_t m_lastReqType = 0;
+    QElapsedTimer m_lastReplyTimer;
     bool m_running = false;
 };
 

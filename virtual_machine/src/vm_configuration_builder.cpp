@@ -242,7 +242,25 @@ QemuConfigParameters VmConfigurationBuilder::build(
 
     // DTB selection matching graphics mode & CPU core count
     if (useVirtioGpu) {
-        params.dtbPath = virtioDtb;
+        if (cores >= 8) {
+            const std::string virtioDtb8Sibling =
+                QDir(QFileInfo(QString::fromStdString(virtioDtb)).dir())
+                    .filePath(QStringLiteral("virt_virtio_gpu_8core.dtb"))
+                    .toStdString();
+            const std::string selected8 = firstExistingPath({
+                virtioDtb8Sibling,
+                "Z:/Projects/qemu_work/virt_virtio_gpu_8core.dtb"
+            });
+            if (!selected8.empty()) {
+                params.dtbPath = selected8;
+            } else {
+                LOG_QEMU_WARN("VmConfigurationBuilder: Requested {} vCPUs but virt_virtio_gpu_8core.dtb was not found; falling back to {}",
+                              cores, virtioDtb);
+                params.dtbPath = virtioDtb;
+            }
+        } else {
+            params.dtbPath = virtioDtb;
+        }
         params.dtbPath = environmentPath("CUSTOM_ANDROID_VIRTIO_GPU_DTB",
                                          params.dtbPath);
     } else if (isDrmMode) {

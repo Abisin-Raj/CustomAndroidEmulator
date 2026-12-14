@@ -207,22 +207,25 @@ bool TapDhcpServer::start(const QString& tapAdapterName) {
     enableBroadcastOption(m_recvSocket);
 
     m_sendSocket = new QUdpSocket(this);
-    if (!m_sendSocket->bind(m_gatewayIp, 0,
+    if (!m_sendSocket->bind(m_gatewayIp, 67,
                             QAbstractSocket::ShareAddress |
                                 QAbstractSocket::ReuseAddressHint)) {
-        LOG_QEMU_WARN("TapDhcpServer: Failed to bind send socket on {}: {}; falling back to receive socket.",
+        LOG_QEMU_WARN("TapDhcpServer: Failed to bind transmit socket on {}: {}; using the UDP/67 receive socket.",
                       m_gatewayIp.toString().toStdString(),
                       m_sendSocket->errorString().toStdString());
         delete m_sendSocket;
         m_sendSocket = nullptr;
     } else {
         enableBroadcastOption(m_sendSocket);
+        connect(m_sendSocket, &QUdpSocket::readyRead, this, &TapDhcpServer::onReadyRead);
     }
 
+    m_lastXid = 0;
+    m_lastReqType = 0;
+    m_lastReplyTimer.invalidate();
     connect(m_recvSocket, &QUdpSocket::readyRead, this, &TapDhcpServer::onReadyRead);
     m_running = true;
-    LOG_QEMU_INFO("TapDhcpServer: Serving DHCP on {} (gateway={}, lease={}, mask={}) for adapter '{}'.",
-                  m_gatewayIp.toString().toStdString(),
+    LOG_QEMU_INFO("TapDhcpServer: Serving DHCP (gateway={}, lease={}, mask={}) for adapter '{}'.",
                   m_gatewayIp.toString().toStdString(),
                   m_clientIp.toString().toStdString(),
                   m_netmask.toString().toStdString(),
@@ -239,6 +242,7 @@ void TapDhcpServer::stop() {
         m_recvSocket = nullptr;
     }
     if (m_sendSocket) {
+        m_sendSocket->disconnect(this);
         m_sendSocket->close();
         delete m_sendSocket;
         m_sendSocket = nullptr;
@@ -246,38 +250,51 @@ void TapDhcpServer::stop() {
 }
 
 void TapDhcpServer::onReadyRead() {
-    while (m_recvSocket && m_recvSocket->hasPendingDatagrams()) {
-        const qint64 sz = m_recvSocket->pendingDatagramSize();
-        if (sz <= 0 || sz > 4096) {
-            m_recvSocket->readDatagram(nullptr, 0);
-            continue;
-        }
-        QByteArray datagram(static_cast<qsizetype>(sz), '\0');
-        QHostAddress senderIp;
-        quint16 senderPort = 0;
-        const qint64 readBytes = m_recvSocket->readDatagram(
-            datagram.data(), datagram.size(), &senderIp, &senderPort);
-        if (readBytes <= 0) {
-            continue;
-        }
-        datagram.resize(static_cast<qsizetype>(readBytes));
+    QUdpSocket* const sockets[2] = {m_recvSocket, m_sendSocket};
+    for (QUdpSocket* rx : sockets) {
+        while (rx && rx->hasPendingDatagrams()) {
+            const qint64 sz = rx->pendingDatagramSize();
+            if (sz <= 0 || sz > 4096) {
+                rx->readDatagram(nullptr, 0);
+                continue;
+            }
+            QByteArray datagram(static_cast<qsizetype>(sz), '\0');
+            QHostAddress senderIp;
+            quint16 senderPort = 0;
+            const qint64 readBytes = rx->readDatagram(
+                datagram.data(), datagram.size(), &senderIp, &senderPort);
+            if (readBytes <= 0) {
+                continue;
+            }
+            datagram.resize(static_cast<qsizetype>(readBytes));
 
-        uint8_t reqType = 0;
-        uint8_t replyType = 0;
-        const QByteArray reply = buildReplyPacket(
-            datagram, m_gatewayIp, m_netmask, m_clientIp, &reqType, &replyType);
-        if (reply.isEmpty()) {
-            continue;
-        }
+            uint8_t reqType = 0;
+            uint8_t replyType = 0;
+            const QByteArray reply = buildReplyPacket(
+                datagram, m_gatewayIp, m_netmask, m_clientIp, &reqType, &replyType);
+            if (reply.isEmpty()) {
+                continue;
+            }
 
-        QUdpSocket* tx = m_sendSocket ? m_sendSocket : m_recvSocket;
-        const qint64 sent = tx->writeDatagram(reply, QHostAddress::Broadcast, 68);
-        LOG_QEMU_INFO("TapDhcpServer: DHCP msg={} -> sent {} ({} bytes) for {} (gateway {}).",
-                      reqType,
-                      replyType == kDhcpOffer ? "DHCPOFFER" : "DHCPACK",
-                      sent,
-                      m_clientIp.toString().toStdString(),
-                      m_gatewayIp.toString().toStdString());
+            const quint32 xid = qFromBigEndian<quint32>(
+                reinterpret_cast<const uint8_t*>(datagram.constData()) + 4);
+            if (m_lastReplyTimer.isValid() && m_lastReplyTimer.elapsed() < 250 &&
+                xid == m_lastXid && reqType == m_lastReqType) {
+                continue;
+            }
+            m_lastXid = xid;
+            m_lastReqType = reqType;
+            m_lastReplyTimer.restart();
+
+            QUdpSocket* tx = m_sendSocket ? m_sendSocket : m_recvSocket;
+            const qint64 sent = tx->writeDatagram(reply, QHostAddress::Broadcast, 68);
+            LOG_QEMU_INFO("TapDhcpServer: DHCP msg={} -> sent {} ({} bytes) for {} (gateway {}).",
+                          reqType,
+                          replyType == kDhcpOffer ? "DHCPOFFER" : "DHCPACK",
+                          sent,
+                          m_clientIp.toString().toStdString(),
+                          m_gatewayIp.toString().toStdString());
+        }
     }
 }
 

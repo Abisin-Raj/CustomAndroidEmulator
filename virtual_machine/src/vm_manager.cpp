@@ -23,6 +23,7 @@
 #include "virtual_machine/android_storage_manager.h"
 #include "virtual_machine/vm_profile.h"
 #include <QDir>
+#include <QDateTime>
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
@@ -107,7 +108,7 @@ VmManager::VmManager(QObject *parent)
   m_guestAwakeRetryTimer = new QTimer(this);
   m_guestAwakeRetryTimer->setInterval(10000);
   connect(m_guestAwakeRetryTimer, &QTimer::timeout, this, [this]() {
-    if (m_guestAwakeSettingsApplied) {
+    if (m_guestAwakeSettingsApplied && m_guestClockSynced) {
       m_guestAwakeSettingsApplied = false;
       m_guestAwakeRetryTimer->setInterval(10000);
     }
@@ -649,19 +650,40 @@ bool VmManager::startVm(const std::string &romName,
     m_activeQmpEnabled = params.enableQmp;
     m_activeQmpPort = static_cast<quint16>(params.qmpPort);
 
-    if (params.enableInputBridge && params.networkBackend == "tap") {
+    const bool useTapDhcp = params.enableInputBridge &&
+                            params.networkBackend == "tap" &&
+                            !params.tapAdapterName.empty() &&
+                            params.tapAdapterName.find_first_of(",\r\n") == std::string::npos;
+    const QString tapAdapter = QString::fromStdString(params.tapAdapterName);
+    if (useTapDhcp) {
       if (!m_tapDhcpServer) {
         m_tapDhcpServer = new qemu_backend::TapDhcpServer(this);
       }
-      m_tapDhcpServer->start(QString::fromStdString(params.tapAdapterName));
-    } else if (m_tapDhcpServer) {
-      m_tapDhcpServer->stop();
+      m_tapDhcpServer->start(tapAdapter);
+      const QHostAddress leaseIp = m_tapDhcpServer->clientIp();
+      m_guestControlHost = leaseIp.isNull()
+                               ? QStringLiteral("192.168.137.10")
+                               : leaseIp.toString();
+      m_guestInputPort = 7777;
+      m_guestSyncPort = 7778;
+      LOG_QEMU_INFO("VmManager: TAP control endpoints routed directly to {} (input={}, sync={}, adb=5555).",
+                    m_guestControlHost.toStdString(), m_guestInputPort, m_guestSyncPort);
+    } else {
+      if (m_tapDhcpServer) {
+        m_tapDhcpServer->stop();
+      }
+      m_guestControlHost = QStringLiteral("127.0.0.1");
+      m_guestInputPort = configuredPort("CUSTOM_ANDROID_INPUT_BRIDGE_HOST_PORT", 7777);
+      m_guestSyncPort = configuredPort("CUSTOM_ANDROID_INPUT_SYNC_HOST_PORT", 7778);
     }
 
     m_timer.start();
     LOG_QEMU_INFO("VmManager: Launching QEMU with display backend='{}', VNC={}, QMP={}",
                   params.displayDevice, params.enableVnc, params.enableQmp);
     if (!m_launcher->start(qemuPath, args)) {
+      if (m_tapDhcpServer) {
+        m_tapDhcpServer->stop();
+      }
       if (m_angleServer) {
         m_angleServer->Stop();
         m_angleServer.reset();
@@ -670,6 +692,15 @@ bool VmManager::startVm(const std::string &romName,
           "VmManager: Process launch failed. Cleaning up temporary folders...");
       BootAssetLoader::cleanTempAssets(tempDir);
       return false;
+    }
+    if (useTapDhcp) {
+      const uint64_t launchGen = m_vmGeneration;
+      QTimer::singleShot(3000, this, [this, launchGen, tapAdapter]() {
+        if (launchGen == m_vmGeneration && m_launcher && m_launcher->isRunning() &&
+            m_tapDhcpServer) {
+          m_tapDhcpServer->start(tapAdapter);
+        }
+      });
     }
     LOG_QEMU_INFO("VmManager: QEMU process started {} ms after launch sequence began.",
                   m_timer.elapsed());
@@ -712,8 +743,8 @@ bool VmManager::startVm(const std::string &romName,
       m_inputSocket = new QTcpSocket(this);
       connect(m_inputSocket, &QTcpSocket::connected, this, [this]() {
         LOG_QEMU_INFO(
-            "VmManager: input_bridge TCP connection established on host port {}",
-            configuredPort("CUSTOM_ANDROID_INPUT_BRIDGE_HOST_PORT", 7777));
+            "VmManager: input_bridge TCP connection established on {}:{}",
+            m_guestControlHost.toStdString(), m_guestInputPort);
         if (m_inputRetryTimer)
           m_inputRetryTimer->stop();
         triggerSharedFolderSync();
@@ -721,8 +752,8 @@ bool VmManager::startVm(const std::string &romName,
       connect(m_inputSocket, &QTcpSocket::errorOccurred, this,
               [this](QAbstractSocket::SocketError) {
                 if (m_inputSocket)
-                  LOG_QEMU_DEBUG("VmManager: input_bridge not ready yet (host port {}), retrying in 10 s...",
-                                 configuredPort("CUSTOM_ANDROID_INPUT_BRIDGE_HOST_PORT", 7777));
+                  LOG_QEMU_DEBUG("VmManager: input_bridge not ready yet ({}:{}), retrying in 10 s...",
+                                 m_guestControlHost.toStdString(), m_guestInputPort);
               });
       connect(m_inputSocket, &QTcpSocket::disconnected, this, [this]() {
         // If the connection drops (e.g. QEMU restarted), resume retrying
@@ -737,8 +768,7 @@ bool VmManager::startVm(const std::string &romName,
         if (m_inputSocket &&
             m_inputSocket->state() != QAbstractSocket::ConnectedState &&
             m_inputSocket->state() != QAbstractSocket::ConnectingState) {
-          m_inputSocket->connectToHost(
-              "127.0.0.1", configuredPort("CUSTOM_ANDROID_INPUT_BRIDGE_HOST_PORT", 7777));
+          m_inputSocket->connectToHost(m_guestControlHost, m_guestInputPort);
         }
       });
     }
@@ -751,19 +781,21 @@ bool VmManager::startVm(const std::string &romName,
           !m_launcher->isRunning())
         return;
       LOG_QEMU_INFO("VmManager: Boot delay elapsed — attempting input_bridge "
-                    "connection on host port {}",
-                    configuredPort("CUSTOM_ANDROID_INPUT_BRIDGE_HOST_PORT", 7777));
+                    "connection on {}:{}",
+                    m_guestControlHost.toStdString(), m_guestInputPort);
       if (m_inputSocket &&
           m_inputSocket->state() != QAbstractSocket::ConnectedState &&
           m_inputSocket->state() != QAbstractSocket::ConnectingState) {
-        m_inputSocket->connectToHost(
-            "127.0.0.1", configuredPort("CUSTOM_ANDROID_INPUT_BRIDGE_HOST_PORT", 7777));
+        m_inputSocket->connectToHost(m_guestControlHost, m_guestInputPort);
       }
       if (m_inputRetryTimer)
         m_inputRetryTimer->start();
 
       m_guestAwakeSettingsApplied = false;
       m_guestAwakeAdbMissingLogged = false;
+      m_guestAdbRootDone = false;
+      m_guestClockSynced = false;
+      m_guestClockSyncRetries = 0;
       m_guestAwakeAdbPath = QStandardPaths::findExecutable("adb.exe");
       if (m_guestAwakeAdbPath.isEmpty())
         m_guestAwakeAdbPath = QStandardPaths::findExecutable("adb");
@@ -827,6 +859,9 @@ bool VmManager::startVm(const std::string &romName,
     if (m_tapDhcpServer) {
       m_tapDhcpServer->stop();
     }
+    m_guestControlHost = QStringLiteral("127.0.0.1");
+    m_guestInputPort = 7777;
+    m_guestSyncPort = 7778;
   }
 
   bool VmManager::tryQmpQuit(int waitMs) {
@@ -929,8 +964,8 @@ bool VmManager::startVm(const std::string &romName,
   }
 
   void VmManager::tryApplyGuestStayAwakeSettings() {
-    if (m_guestAwakeSettingsApplied || m_guestAwakeProcess || !m_launcher ||
-        !m_launcher->isRunning()) {
+    if ((m_guestAwakeSettingsApplied && m_guestClockSynced) ||
+        m_guestAwakeProcess || !m_launcher || !m_launcher->isRunning()) {
       return;
     }
 
@@ -947,49 +982,101 @@ bool VmManager::startVm(const std::string &romName,
       return;
     }
 
-    runGuestStayAwakeStep(0);
+    if (!m_guestAwakeSettingsApplied) {
+      runGuestStayAwakeStep(0);
+    } else if (!m_guestAdbRootDone) {
+      runGuestStayAwakeStep(5);
+    } else if (!m_guestClockSynced) {
+      runGuestStayAwakeStep(7);
+    }
   }
 
   void VmManager::runGuestStayAwakeStep(int step) {
     if (m_guestAwakeProcess || !m_launcher || !m_launcher->isRunning())
       return;
 
-    constexpr auto kAdbSerial = "127.0.0.1:5555";
+    const QString adbSerial = guestAdbSerial();
     QStringList arguments;
     switch (step) {
     case 0:
-      arguments << "connect" << kAdbSerial;
+      arguments << "connect" << adbSerial;
       break;
     case 1:
-      arguments << "-s" << kAdbSerial << "shell" << "settings" << "put"
+      arguments << "-s" << adbSerial << "shell" << "settings" << "put"
                 << "system" << "screen_off_timeout" << "2147483647";
       break;
     case 2:
-      arguments << "-s" << kAdbSerial << "shell" << "settings" << "put"
+      arguments << "-s" << adbSerial << "shell" << "settings" << "put"
                 << "global" << "stay_on_while_plugged_in" << "7";
       break;
     case 3:
-      arguments << "-s" << kAdbSerial << "shell" << "settings" << "get"
+      arguments << "-s" << adbSerial << "shell" << "settings" << "get"
                 << "system" << "screen_off_timeout";
       break;
     case 4:
-      arguments << "-s" << kAdbSerial << "shell" << "settings" << "get"
+      arguments << "-s" << adbSerial << "shell" << "settings" << "get"
                 << "global" << "stay_on_while_plugged_in";
       break;
-    default:
-      m_guestAwakeSettingsApplied = true;
+    case 5:
+      if (!m_guestAwakeSettingsApplied) {
+        m_guestAwakeSettingsApplied = true;
+        LOG_QEMU_INFO("VmManager: Android stay-awake settings applied and verified.");
+      }
+      if (m_guestClockSynced) {
+        if (m_guestAwakeRetryTimer) {
+          m_guestAwakeRetryTimer->setInterval(24 * 60 * 60 * 1000);
+          if (!m_guestAwakeRetryTimer->isActive())
+            m_guestAwakeRetryTimer->start();
+        }
+        return;
+      }
       if (m_guestAwakeRetryTimer)
+        m_guestAwakeRetryTimer->stop();
+      arguments << "-s" << adbSerial << "root";
+      break;
+    case 6:
+      arguments << "disconnect" << adbSerial;
+      break;
+    case 7:
+      arguments << "connect" << adbSerial;
+      break;
+    case 8: {
+      const QDateTime nowUtc = QDateTime::currentDateTimeUtc();
+      const QString utcFmt = nowUtc.toString("MMddHHmmyyyy.ss");
+      const int curYear = nowUtc.date().year();
+      const QString syncCmd = QStringLiteral(
+          "if [ \"$(date -u +%Y)\" -lt %1 ]; then "
+          "date -u %2 && "
+          "for d in /sys/class/net/eth*; do "
+          "if [ \"$(cat \"$d/address\" 2>/dev/null | tr A-Z a-z)\" = \"52:54:00:12:34:56\" ]; then "
+          "ifname=$(basename \"$d\"); "
+          "(sleep 1 && ip link set \"$ifname\" down && sleep 1 && ip link set \"$ifname\" up) >/dev/null 2>&1 & "
+          "fi; "
+          "done; "
+          "fi")
+          .arg(curYear)
+          .arg(utcFmt);
+      arguments << "-s" << adbSerial << "shell" << syncCmd;
+      break;
+    }
+    default:
+      m_guestClockSynced = true;
+      if (m_guestAwakeRetryTimer) {
         m_guestAwakeRetryTimer->setInterval(24 * 60 * 60 * 1000);
-      LOG_QEMU_INFO("VmManager: Android stay-awake settings applied and verified.");
+        if (!m_guestAwakeRetryTimer->isActive())
+          m_guestAwakeRetryTimer->start();
+      }
+      LOG_QEMU_INFO("VmManager: Synced Android guest UTC clock for HTTPS/network validation.");
       return;
     }
 
     auto* process = new QProcess(this);
     m_guestAwakeProcess = process;
     process->setProcessChannelMode(QProcess::MergedChannels);
+    const uint64_t stepGen = m_vmGeneration;
     connect(process,
             qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
-            [this, process, step](int exitCode, QProcess::ExitStatus status) {
+            [this, process, step, stepGen](int exitCode, QProcess::ExitStatus status) {
               const QString output = QString::fromLocal8Bit(process->readAll());
               if (m_guestAwakeProcess == process)
                 m_guestAwakeProcess = nullptr;
@@ -1002,11 +1089,37 @@ bool VmManager::startVm(const std::string &romName,
                   output.split(QRegularExpression("\\r?\\n"), Qt::SkipEmptyParts)
                           .contains(expected);
               if (status != QProcess::NormalExit || exitCode != 0 || !verified) {
+                if (step >= 5) {
+                  constexpr int kMaxClockSyncRetries = 5;
+                  ++m_guestClockSyncRetries;
+                  if (m_guestClockSyncRetries >= kMaxClockSyncRetries) {
+                    LOG_QEMU_INFO("VmManager: Guest clock sync step {} failed (rc={}) after {} attempts; stopping retries.",
+                                  step, exitCode, m_guestClockSyncRetries);
+                    if (m_guestAwakeRetryTimer)
+                      m_guestAwakeRetryTimer->stop();
+                    return;
+                  }
+                  // Stay-awake already succeeded; do not endlessly restart adbd on optional root clock sync
+                  LOG_QEMU_DEBUG("VmManager: Guest clock sync step {} failed (rc={}); retry {}/{}.",
+                                 step, exitCode, m_guestClockSyncRetries, kMaxClockSyncRetries);
+                }
                 if (m_launcher && m_launcher->isRunning() &&
                     m_guestAwakeRetryTimer &&
                     !m_guestAwakeRetryTimer->isActive())
                   m_guestAwakeRetryTimer->start();
                 return;
+              }
+              if (step == 5) {
+                m_guestAdbRootDone = true;
+                QTimer::singleShot(2500, this, [this, stepGen]() {
+                  if (stepGen == m_vmGeneration && m_launcher && m_launcher->isRunning()) {
+                    runGuestStayAwakeStep(6);
+                  }
+                });
+                return;
+              }
+              if (step >= 6) {
+                m_guestClockSyncRetries = 0;
               }
               runGuestStayAwakeStep(step + 1);
             });
@@ -1037,6 +1150,9 @@ bool VmManager::startVm(const std::string &romName,
       m_guestAwakeProcess->kill();
     m_guestAwakeProcess = nullptr;
     m_guestAwakeSettingsApplied = false;
+    m_guestAdbRootDone = false;
+    m_guestClockSynced = false;
+    m_guestClockSyncRetries = 0;
   }
 
   bool VmManager::isVmRunning() const {
@@ -1084,7 +1200,9 @@ bool VmManager::startVm(const std::string &romName,
       m_sharedSyncThread.join();
     }
     const QString rootDir = m_sharedFolderPath;
-    m_sharedSyncThread = std::thread([this, rootDir]() {
+    const QString syncHost = m_guestControlHost;
+    const quint16 syncPort = m_guestSyncPort;
+    m_sharedSyncThread = std::thread([this, rootDir, syncHost, syncPort]() {
       bool transferFailed = false;
       QDir baseDir(rootDir);
       struct PendingFile {
@@ -1139,8 +1257,7 @@ bool VmManager::startVm(const std::string &romName,
         QTcpSocket sock;
         sock.setSocketOption(QAbstractSocket::SendBufferSizeSocketOption, 256 * 1024);
         sock.setSocketOption(QAbstractSocket::ReceiveBufferSizeSocketOption, 64 * 1024);
-        sock.connectToHost(
-            "127.0.0.1", configuredPort("CUSTOM_ANDROID_INPUT_SYNC_HOST_PORT", 7778));
+        sock.connectToHost(syncHost, syncPort);
         if (!sock.waitForConnected(1500)) {
           transferFailed = true;
           break;
@@ -1252,17 +1369,24 @@ bool VmManager::startVm(const std::string &romName,
     if (!isVmRunning()) {
       return false;
     }
-    LOG_QEMU_INFO("VmManager: Triggering guest AOT_COMPILE via 127.0.0.1:7777...");
-    std::thread([this]() {
+    const QString controlHost = m_guestControlHost;
+    const quint16 inputPort = m_guestInputPort;
+    LOG_QEMU_INFO("VmManager: Triggering guest AOT_COMPILE via {}:{}...",
+                  controlHost.toStdString(), inputPort);
+    std::thread([this, controlHost, inputPort]() {
       QTcpSocket sock;
-      sock.connectToHost(
-          "127.0.0.1", configuredPort("CUSTOM_ANDROID_INPUT_BRIDGE_HOST_PORT", 7777));
+      sock.connectToHost(controlHost, inputPort);
       if (!sock.waitForConnected(5000)) {
-        LOG_QEMU_ERROR("VmManager: AOT_COMPILE failed to connect to input_bridge on :7777");
+        LOG_QEMU_ERROR("VmManager: AOT_COMPILE failed to connect to input_bridge on {}:{}",
+                       controlHost.toStdString(), inputPort);
         QMetaObject::invokeMethod(
             this,
-            [this]() {
-              emit aotFinished(false, "Could not connect to guest input_bridge on port 7777.");
+            [this, controlHost, inputPort]() {
+              emit aotFinished(
+                  false,
+                  QString("Could not connect to guest input_bridge on %1:%2.")
+                      .arg(controlHost)
+                      .arg(inputPort));
             },
             Qt::QueuedConnection);
         return;

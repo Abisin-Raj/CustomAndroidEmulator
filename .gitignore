@@ -326,4 +326,3 @@ tests/test_sd_card_image_preparer.cpp
 audit/109_sd_persistence_validation.md
 docs/qemu.md
 scripts/deploy_launcher.ps1
-scripts/deploy_launcher.ps1

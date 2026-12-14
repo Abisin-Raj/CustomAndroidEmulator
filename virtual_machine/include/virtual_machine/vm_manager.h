@@ -138,6 +138,9 @@ private:
     QString m_fullLogText;
     class QTcpSocket* m_inputSocket      = nullptr;
     class QTimer*     m_inputRetryTimer  = nullptr;
+    QString           m_guestControlHost = QStringLiteral("127.0.0.1");
+    quint16           m_guestInputPort   = 7777;
+    quint16           m_guestSyncPort    = 7778;
     QTimer*           m_stopTimeoutTimer = nullptr;
     bool              m_stopRequested    = false;
     bool              m_activeQmpEnabled = false;
@@ -148,11 +151,15 @@ private:
     QString           m_guestAwakeAdbPath;
     bool              m_guestAwakeSettingsApplied = false;
     bool              m_guestAwakeAdbMissingLogged = false;
+    bool              m_guestAdbRootDone = false;
+    bool              m_guestClockSynced = false;
+    int               m_guestClockSyncRetries = 0;
 
     QString m_sharedFolderPath;
     QString m_nativeSdImagePath;
 public:
     QString nativeSdImagePath() const { return m_nativeSdImagePath; }
+    QString guestAdbSerial() const { return m_guestControlHost + QStringLiteral(":5555"); }
 private:
     bool m_nativeSdSharingEnabled = false;
     bool m_disposableDevelopmentStorage = false;

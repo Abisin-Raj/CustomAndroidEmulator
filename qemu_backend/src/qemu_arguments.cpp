@@ -145,16 +145,13 @@ QStringList QemuArguments::build(const QemuConfigParameters& params) {
                             params.tapAdapterName.find_first_of(",\r\n") == std::string::npos;
         if (useTap) {
             const QString adapter = QString::fromStdString(params.tapAdapterName);
+            // Use a single TAP NIC in TAP mode. Adding a second restricted SLIRP
+            // control NIC causes Android netd to install `lookup eth0` for fwmark 0
+            // (sending replies to 10.0.2.2 out TAP instead of SLIRP) and makes
+            // EthernetTracker flap on eth1. The host connects directly to the
+            // guest TAP lease IP (e.g. 192.168.137.10) for :7777/:7778/:5555.
             args << "-netdev" << QString("tap,id=net0,ifname=%1").arg(adapter)
                  << "-device" << "virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56";
-            // Keep the user-mode NIC only for localhost forwards. Restricting
-            // it prevents Android from validating/selecting it for Internet,
-            // so the TAP NIC remains the guest's only Internet path.
-            const QString controlNet = QString("user,id=netctl,restrict=on,hostfwd=tcp::%1-:7777,hostfwd=tcp::%2-:7778,hostfwd=tcp::5555-:5555")
-                                           .arg(params.inputBridgeHostPort)
-                                           .arg(params.inputSyncHostPort);
-            args << "-netdev" << controlNet
-                 << "-device" << "virtio-net-pci,netdev=netctl,mac=52:54:00:12:34:57";
         } else {
             const QString netdevArg = QString("user,id=net0,hostfwd=tcp::%1-:7777,hostfwd=tcp::%2-:7778,hostfwd=tcp::5555-:5555")
                                           .arg(params.inputBridgeHostPort)
