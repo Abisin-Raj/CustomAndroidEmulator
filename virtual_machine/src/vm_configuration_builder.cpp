@@ -89,6 +89,10 @@ VmLaunchOptions VmLaunchOptions::fromSettings() {
     VmLaunchOptions opts;
     opts.graphicsMode = core::ConfigManager::getGraphicsMode();
     opts.cpuCores = core::ConfigManager::getCpuCores();
+    core::ConfigManager::parseDisplayResolution(
+        core::ConfigManager::getDisplayResolution(),
+        opts.displayWidth, opts.displayHeight, opts.displayDensity);
+    opts.disableAnimations = core::ConfigManager::getDisableAnimations();
     opts.memoryMb = core::ConfigManager::getMemoryMb();
     opts.networkBackend = core::ConfigManager::getNetworkBackend();
     opts.tapAdapterName = core::ConfigManager::getTapAdapterName();
@@ -147,6 +151,8 @@ QemuConfigParameters VmConfigurationBuilder::build(
     params.nographic = false;
     params.enableVnc = true;
     params.displayDevice = "ramfb";
+    params.displayWidth = options.displayWidth > 0 ? options.displayWidth : 720;
+    params.displayHeight = options.displayHeight > 0 ? options.displayHeight : 1560;
     const int vncTcpPort = environmentPort("CUSTOM_ANDROID_VNC_TCP_PORT", 5900,
                                            5900, 5999);
     params.vncAddress = "127.0.0.1:" + std::to_string(vncTcpPort - 5900);
@@ -255,6 +261,22 @@ QemuConfigParameters VmConfigurationBuilder::build(
                 params.dtbPath = selected8;
             } else {
                 LOG_QEMU_WARN("VmConfigurationBuilder: Requested {} vCPUs but virt_virtio_gpu_8core.dtb was not found; falling back to {}",
+                              cores, virtioDtb);
+                params.dtbPath = virtioDtb;
+            }
+        } else if (cores >= 6) {
+            const std::string virtioDtb6Sibling =
+                QDir(QFileInfo(QString::fromStdString(virtioDtb)).dir())
+                    .filePath(QStringLiteral("virt_virtio_gpu_6core.dtb"))
+                    .toStdString();
+            const std::string selected6 = firstExistingPath({
+                virtioDtb6Sibling,
+                "Z:/Projects/qemu_work/virt_virtio_gpu_6core.dtb"
+            });
+            if (!selected6.empty()) {
+                params.dtbPath = selected6;
+            } else {
+                LOG_QEMU_WARN("VmConfigurationBuilder: Requested {} vCPUs but virt_virtio_gpu_6core.dtb was not found; falling back to {}",
                               cores, virtioDtb);
                 params.dtbPath = virtioDtb;
             }

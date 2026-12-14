@@ -41,6 +41,16 @@ public:
     static int getCpuCores();
     static void setCpuCores(int cores);
 
+    static std::string getDisplayResolution();
+    static void setDisplayResolution(const std::string& resolution);
+    static std::string normalizeDisplayResolution(const std::string& resolution);
+    static void parseDisplayResolution(const std::string& resolution,
+                                       int& widthOut, int& heightOut,
+                                       int& densityOut);
+
+    static bool getDisableAnimations();
+    static void setDisableAnimations(bool disabled);
+
     static int getMemoryMb();
     static void setMemoryMb(int memoryMb);
 

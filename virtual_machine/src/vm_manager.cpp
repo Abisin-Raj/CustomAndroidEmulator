@@ -649,6 +649,11 @@ bool VmManager::startVm(const std::string &romName,
     ++m_vmGeneration;
     m_activeQmpEnabled = params.enableQmp;
     m_activeQmpPort = static_cast<quint16>(params.qmpPort);
+    m_guestDisplayWidth = params.displayWidth > 0 ? params.displayWidth : 720;
+    m_guestDisplayHeight = params.displayHeight > 0 ? params.displayHeight : 1560;
+    m_guestDisplayDensity = launchOptions.displayDensity > 0 ? launchOptions.displayDensity : 293;
+    m_guestDisableAnimations = launchOptions.disableAnimations;
+    m_guestDisplayPrefsApplied = false;
 
     const bool useTapDhcp = params.enableInputBridge &&
                             params.networkBackend == "tap" &&
@@ -1059,6 +1064,20 @@ bool VmManager::startVm(const std::string &romName,
       arguments << "-s" << adbSerial << "shell" << syncCmd;
       break;
     }
+    case 9: {
+      const QString densityCmd = m_guestDisplayWidth == 720
+                                     ? QStringLiteral("wm density reset")
+                                     : QStringLiteral("wm density %1").arg(m_guestDisplayDensity);
+      const QString animScale = m_guestDisableAnimations ? QStringLiteral("0") : QStringLiteral("1");
+      const QString displayCmd = QStringLiteral(
+          "wm size reset && %1 && "
+          "settings put global window_animation_scale %2 && "
+          "settings put global transition_animation_scale %2 && "
+          "settings put global animator_duration_scale %2")
+          .arg(densityCmd, animScale);
+      arguments << "-s" << adbSerial << "shell" << displayCmd;
+      break;
+    }
     default:
       m_guestClockSynced = true;
       if (m_guestAwakeRetryTimer) {
@@ -1089,7 +1108,7 @@ bool VmManager::startVm(const std::string &romName,
                   output.split(QRegularExpression("\\r?\\n"), Qt::SkipEmptyParts)
                           .contains(expected);
               if (status != QProcess::NormalExit || exitCode != 0 || !verified) {
-                if (step >= 5) {
+                if (step >= 5 && step != 9) {
                   constexpr int kMaxClockSyncRetries = 5;
                   ++m_guestClockSyncRetries;
                   if (m_guestClockSyncRetries >= kMaxClockSyncRetries) {
@@ -1107,6 +1126,18 @@ bool VmManager::startVm(const std::string &romName,
                     m_guestAwakeRetryTimer &&
                     !m_guestAwakeRetryTimer->isActive())
                   m_guestAwakeRetryTimer->start();
+                return;
+              }
+              if (step == 4 && !m_guestDisplayPrefsApplied) {
+                runGuestStayAwakeStep(9);
+                return;
+              }
+              if (step == 9) {
+                m_guestDisplayPrefsApplied = true;
+                LOG_QEMU_INFO("VmManager: Applied guest display prefs ({}x{}, {} dpi, animations={}).",
+                              m_guestDisplayWidth, m_guestDisplayHeight,
+                              m_guestDisplayDensity, m_guestDisableAnimations ? "off" : "on");
+                runGuestStayAwakeStep(5);
                 return;
               }
               if (step == 5) {
@@ -1150,6 +1181,7 @@ bool VmManager::startVm(const std::string &romName,
       m_guestAwakeProcess->kill();
     m_guestAwakeProcess = nullptr;
     m_guestAwakeSettingsApplied = false;
+    m_guestDisplayPrefsApplied = false;
     m_guestAdbRootDone = false;
     m_guestClockSynced = false;
     m_guestClockSyncRetries = 0;
@@ -1435,8 +1467,16 @@ bool VmManager::startVm(const std::string &romName,
     bool sentViaTcp = false;
     if (m_inputSocket &&
         m_inputSocket->state() == QAbstractSocket::ConnectedState) {
+      // input_bridge creates /dev/uinput with fixed absmax 720x1560; scale from
+      // the active framebuffer resolution so lower-res upscaled modes stay accurate.
+      const int touchX = (m_guestDisplayWidth > 0 && m_guestDisplayWidth != 720)
+                             ? qBound(0, (x * 720) / m_guestDisplayWidth, 719)
+                             : x;
+      const int touchY = (m_guestDisplayHeight > 0 && m_guestDisplayHeight != 1560)
+                             ? qBound(0, (y * 1560) / m_guestDisplayHeight, 1559)
+                             : y;
       auto pktBytes =
-          emulator::runtime::GuestInputTranslator::EncodeTouchPacket(x, y,
+          emulator::runtime::GuestInputTranslator::EncodeTouchPacket(touchX, touchY,
                                                                      pressed);
       QByteArray pkt(reinterpret_cast<const char *>(pktBytes.data()),
                      static_cast<int>(pktBytes.size()));

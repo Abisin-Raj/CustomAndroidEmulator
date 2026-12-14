@@ -27,6 +27,8 @@ struct QemuConfigParameters {
     bool enableVnc      = true;
     std::string vncAddress = "127.0.0.1:0";
     std::string displayDevice = "ramfb";
+    int displayWidth = 720;
+    int displayHeight = 1560;
     // When true, appends -d unimp,guest_errors -D qemu_trace.log to observe
     // guest accesses to unmapped/unimplemented MMIO regions.
     bool enableMmioTrace = false;

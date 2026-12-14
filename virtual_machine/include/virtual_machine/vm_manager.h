@@ -151,9 +151,14 @@ private:
     QString           m_guestAwakeAdbPath;
     bool              m_guestAwakeSettingsApplied = false;
     bool              m_guestAwakeAdbMissingLogged = false;
+    bool              m_guestDisplayPrefsApplied = false;
     bool              m_guestAdbRootDone = false;
     bool              m_guestClockSynced = false;
     int               m_guestClockSyncRetries = 0;
+    int               m_guestDisplayWidth = 720;
+    int               m_guestDisplayHeight = 1560;
+    int               m_guestDisplayDensity = 293;
+    bool              m_guestDisableAnimations = true;
 
     QString m_sharedFolderPath;
     QString m_nativeSdImagePath;

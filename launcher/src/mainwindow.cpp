@@ -66,7 +66,15 @@ void populateCoresCombo(QComboBox *combo) {
   combo->addItem("1 Core (Legacy Snapshot)", 1);
   combo->addItem("2 Cores (PSCI SMP)", 2);
   combo->addItem("4 Cores (Recommended)", 4);
+  combo->addItem("6 Cores (Balanced)", 6);
   combo->addItem("8 Cores (SM6150 Octa)", 8);
+}
+
+void populateResolutionCombo(QComboBox *combo) {
+  combo->addItem("720x1560 (HD+ Native, 293 dpi)", "720x1560");
+  combo->addItem("540x1170 (qHD+ ~44% fewer px, 220 dpi)", "540x1170");
+  combo->addItem("480x1040 (~56% fewer px, 195 dpi)", "480x1040");
+  combo->addItem("360x780 (~75% fewer px, 147 dpi)", "360x780");
 }
 
 QString resolvedQemuImgPath() {
@@ -1948,6 +1956,21 @@ void MainWindow::setupSettingsPage() {
           &MainWindow::onCpuCoresChanged);
   formLayout->addRow("Virtual CPU Cores:", m_settingsCoresCombo);
 
+  m_settingsResolutionCombo = new QComboBox(this);
+  populateResolutionCombo(m_settingsResolutionCombo);
+  m_settingsResolutionCombo->setToolTip(
+      "Guest VirtIO-GPU resolution; DisplayViewport smoothly upscales smaller modes to fill the window.");
+  connect(m_settingsResolutionCombo,
+          QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+          &MainWindow::onDisplayResolutionChanged);
+  formLayout->addRow("Resolution (Upscaled):", m_settingsResolutionCombo);
+
+  m_disableAnimationsCheckBox = new QCheckBox(
+      "Disable Android animations (faster UI transitions)", this);
+  connect(m_disableAnimationsCheckBox, &QCheckBox::toggled, this,
+          &MainWindow::onDisableAnimationsToggled);
+  formLayout->addRow("UI Animations:", m_disableAnimationsCheckBox);
+
   m_settingsSnapshotCombo = new QComboBox(this);
   connect(m_settingsSnapshotCombo,
           QOverload<int>::of(&QComboBox::currentIndexChanged), this,
@@ -2057,6 +2080,21 @@ void MainWindow::onCpuCoresChanged(int index) {
   core::ConfigManager::setCpuCores(cores);
   LOG_LAUNCHER_INFO("Virtual CPU core count switched to: {}", cores);
   syncHardwareControlsFromConfig();
+}
+
+void MainWindow::onDisplayResolutionChanged(int index) {
+  if (!m_settingsResolutionCombo || index < 0)
+    return;
+  const std::string res =
+      m_settingsResolutionCombo->itemData(index).toString().toStdString();
+  core::ConfigManager::setDisplayResolution(res);
+  LOG_LAUNCHER_INFO("Display resolution switched to: {}", res);
+  updateLaunchSummary();
+}
+
+void MainWindow::onDisableAnimationsToggled(bool checked) {
+  core::ConfigManager::setDisableAnimations(checked);
+  LOG_LAUNCHER_INFO("Disable Android animations set to: {}", checked);
 }
 
 void MainWindow::onMttcgToggled(bool checked) {
@@ -2629,6 +2667,13 @@ void MainWindow::syncHardwareControlsFromConfig() {
   setComboByData(m_dashCoresCombo, cores);
   setComboByData(m_displayCoresCombo, cores);
   setComboByData(m_settingsCoresCombo, cores);
+  setComboByData(m_settingsResolutionCombo,
+                 QString::fromStdString(core::ConfigManager::getDisplayResolution()));
+  if (m_disableAnimationsCheckBox) {
+    QSignalBlocker blocker(m_disableAnimationsCheckBox);
+    m_disableAnimationsCheckBox->setChecked(
+        core::ConfigManager::getDisableAnimations());
+  }
 
   setComboByData(m_settingsRamCombo,
                  core::ConfigManager::getMemoryMb());
@@ -2686,6 +2731,10 @@ void MainWindow::setHardwareControlsEnabled(bool enabled) {
     m_displayCoresCombo->setEnabled(enabled);
   if (m_settingsCoresCombo)
     m_settingsCoresCombo->setEnabled(enabled);
+  if (m_settingsResolutionCombo)
+    m_settingsResolutionCombo->setEnabled(enabled);
+  if (m_disableAnimationsCheckBox)
+    m_disableAnimationsCheckBox->setEnabled(enabled);
   if (m_settingsRamCombo)
     m_settingsRamCombo->setEnabled(enabled);
   if (m_settingsNetworkCombo)
@@ -2725,10 +2774,11 @@ void MainWindow::updateLaunchSummary() {
     const QString activeMainStorage = selectedMainStorage.empty()
         ? AndroidStorageManager::configuredMainOverlayPath()
         : QString::fromStdString(selectedMainStorage);
-    strategy = QString("Normal persistent storage: %1 · %2 MB RAM · %3 Cores")
+    strategy = QString("Normal persistent storage: %1 · %2 MB RAM · %3 Cores · %4")
                    .arg(QFileInfo(activeMainStorage).fileName())
                    .arg(memoryMb)
-                   .arg(cores);
+                   .arg(cores)
+                   .arg(QString::fromStdString(core::ConfigManager::getDisplayResolution()));
   } else if (selOverlay == "__cold_boot__") {
     strategy = QString("Forced Cold Boot (%1 · %2 Cores%3)")
                    .arg(graphicsDisplayName(mode))

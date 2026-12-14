@@ -59,7 +59,9 @@ QStringList QemuArguments::build(const QemuConfigParameters& params) {
     } else if (params.enableVnc) {
         if (!params.displayDevice.empty()) {
             if (params.displayDevice == "virtio-gpu-gl-pci") {
-                args << "-device" << "virtio-gpu-gl-pci,xres=720,yres=1560";
+                const int w = params.displayWidth > 0 ? params.displayWidth : 720;
+                const int h = params.displayHeight > 0 ? params.displayHeight : 1560;
+                args << "-device" << QString("virtio-gpu-gl-pci,xres=%1,yres=%2").arg(w).arg(h);
                 args << "-display" << "egl-headless";
             } else {
                 args << "-device" << QString::fromStdString(params.displayDevice);

@@ -59,6 +59,8 @@ private slots:
     // Switchable Graphics & Multi-Core Hardware Controls
     void onGraphicsModeChanged(int index);
     void onCpuCoresChanged(int index);
+    void onDisplayResolutionChanged(int index);
+    void onDisableAnimationsToggled(bool checked);
     void onMttcgToggled(bool checked);
     void onNetworkBackendChanged(int index);
     void onTapAdapterNameChanged();
@@ -179,6 +181,8 @@ private:
     QString m_pendingRomDir;
     QComboBox* m_settingsGraphicsCombo = nullptr;
     QComboBox* m_settingsCoresCombo = nullptr;
+    QComboBox* m_settingsResolutionCombo = nullptr;
+    QCheckBox* m_disableAnimationsCheckBox = nullptr;
     QComboBox* m_settingsRamCombo = nullptr;
     QComboBox* m_settingsNetworkCombo = nullptr;
     QLineEdit* m_tapAdapterNameEdit = nullptr;

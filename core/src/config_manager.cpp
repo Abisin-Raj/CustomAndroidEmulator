@@ -53,7 +53,38 @@ int ConfigManager::normalizeCpuCores(int cores) {
     if (cores <= 1) return 1;
     if (cores == 2) return 2;
     if (cores <= 4) return 4;
+    if (cores <= 6) return 6;
     return 8;
+}
+
+std::string ConfigManager::normalizeDisplayResolution(const std::string& resolution) {
+    if (resolution == "540x1170") return "540x1170";
+    if (resolution == "480x1040") return "480x1040";
+    if (resolution == "360x780") return "360x780";
+    return "720x1560";
+}
+
+void ConfigManager::parseDisplayResolution(const std::string& resolution,
+                                           int& widthOut, int& heightOut,
+                                           int& densityOut) {
+    const std::string norm = normalizeDisplayResolution(resolution);
+    if (norm == "540x1170") {
+        widthOut = 540;
+        heightOut = 1170;
+        densityOut = 220;
+    } else if (norm == "480x1040") {
+        widthOut = 480;
+        heightOut = 1040;
+        densityOut = 195;
+    } else if (norm == "360x780") {
+        widthOut = 360;
+        heightOut = 780;
+        densityOut = 147;
+    } else {
+        widthOut = 720;
+        heightOut = 1560;
+        densityOut = 293;
+    }
 }
 
 std::string ConfigManager::normalizeLoggingMode(const std::string& mode) {
@@ -141,6 +172,30 @@ void ConfigManager::setCpuCores(int cores) {
     auto filepath = getSettingsFilePath();
     auto j = readJsonOrEmpty(filepath);
     j["cpu_cores"] = normalizeCpuCores(cores);
+    writeJson(filepath, j);
+}
+
+std::string ConfigManager::getDisplayResolution() {
+    auto j = readJsonOrEmpty(getSettingsFilePath());
+    return normalizeDisplayResolution(j.value("display_resolution", std::string("720x1560")));
+}
+
+void ConfigManager::setDisplayResolution(const std::string& resolution) {
+    auto filepath = getSettingsFilePath();
+    auto j = readJsonOrEmpty(filepath);
+    j["display_resolution"] = normalizeDisplayResolution(resolution);
+    writeJson(filepath, j);
+}
+
+bool ConfigManager::getDisableAnimations() {
+    auto j = readJsonOrEmpty(getSettingsFilePath());
+    return j.value("disable_animations", true);
+}
+
+void ConfigManager::setDisableAnimations(bool disabled) {
+    auto filepath = getSettingsFilePath();
+    auto j = readJsonOrEmpty(filepath);
+    j["disable_animations"] = disabled;
     writeJson(filepath, j);
 }
 
@@ -313,6 +368,14 @@ void ConfigManager::initializeDefaultConfigs() {
     }
     if (!settingsJson.contains("cpu_cores")) {
         settingsJson["cpu_cores"] = 4;
+        settingsDirty = true;
+    }
+    if (!settingsJson.contains("display_resolution")) {
+        settingsJson["display_resolution"] = "720x1560";
+        settingsDirty = true;
+    }
+    if (!settingsJson.contains("disable_animations")) {
+        settingsJson["disable_animations"] = true;
         settingsDirty = true;
     }
     if (!settingsJson.contains("mttcg_enabled")) {

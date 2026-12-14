@@ -7,7 +7,11 @@
 
 struct VmLaunchOptions {
     std::string graphicsMode = "angle_d3d11"; // "angle_d3d11", "swiftshader", "adreno", "ramfb"
-    int cpuCores = 4;                         // 1, 2, 4, 8
+    int cpuCores = 4;                         // 1, 2, 4, 6, 8
+    int displayWidth = 720;                   // 720, 540, 480, 360
+    int displayHeight = 1560;                 // 1560, 1170, 1040, 780
+    int displayDensity = 293;                 // 293, 220, 195, 147
+    bool disableAnimations = true;            // Set Android animation scales to 0
     int memoryMb = 2048;                      // Guest RAM in MiB
     std::string networkBackend = "user";
     std::string tapAdapterName = "OpenVPN TAP-Windows6";
