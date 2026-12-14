@@ -14,11 +14,11 @@ $noLoggingBuild = Join-Path $repo 'build_no_logging'
 $storageRoot = 'Z:/AndroidEmulator/data'
 $qemuRoot = 'Z:/Projects/CustomAndroidQEMU/build'
 $qemuSource = Join-Path $qemuRoot 'qemu-system-aarch64.exe'
-$qemuExpected = '4E984E0A215F78A29DB63525ACEE04DE3B1FC6CC5B26BFF4078EAEDC3E86D2C2'
+$qemuExpected = 'E203AEC63846E85900C5775074297371895AD4A059CDB868C2290CFEB82A7633'
 $romSource = Join-Path $repo 'build/launcher/roms/PixelExperience_violet-13.0-20240127-0711-OFFICIAL'
 $bootAssets = 'Z:/Projects/qemu_work/boot_assets/phase813_optimized'
 $bootAssetHashes = @{
-    'kernel_virtio_gpu.img' = 'EA484F0EEFE60F754510965D0ADAAC19B2A8119ED954CA98FD03D2A039FDFB9D'
+    'kernel_virtio_gpu.img' = '10C387ACE98FC7AE734A6C1A1FFBB8D991C2E4263EA98A8698818F4776477052'
     'boot_ramdisk_phase813_optimized.gz' = 'A862D8BCEF2835F43768A4665C74D7450A2F8B7A778E30C313C754BBD23E49F3'
     'virt_virtio_gpu_4core.dtb' = '9B3D08A415D82B793E9CF459143EE245A559D9DDF2F1F0134E970FB243604987'
 }

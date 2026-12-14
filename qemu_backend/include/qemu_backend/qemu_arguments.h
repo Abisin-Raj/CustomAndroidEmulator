@@ -48,6 +48,7 @@ struct QemuConfigParameters {
     std::string biosPath = "Z:/Projects/CustomAndroidQEMU/pc-bios";
     std::string smp = "1";
     bool enableMttcg = false;
+    bool enableBalloon = false;
     bool enableQmp = false;
     int qmpPort = 4444;
     std::string graphicsMode = "angle_d3d11";

@@ -117,12 +117,90 @@ QString posixSingleQuote(const QString& value) {
   return QLatin1Char('\'') + escaped + QLatin1Char('\'');
 }
 
+#ifdef Q_OS_WIN
+HANDLE g_qemuCpuJob = nullptr;
+DWORD g_qemuCpuJobPid = 0;
+
+void releaseHostQemuCpuCap() {
+  if (g_qemuCpuJob) {
+    JOBOBJECT_CPU_RATE_CONTROL_INFORMATION info{};
+    SetInformationJobObject(g_qemuCpuJob, JobObjectCpuRateControlInformation,
+                            &info, sizeof(info));
+    CloseHandle(g_qemuCpuJob);
+    g_qemuCpuJob = nullptr;
+    g_qemuCpuJobPid = 0;
+  }
+}
+#endif
+
+void updateHostQemuCpuCap(void *procHandle, qint64 pid, bool capActive) {
+#ifdef Q_OS_WIN
+  HANDLE proc = static_cast<HANDLE>(procHandle);
+  const DWORD dwPid = static_cast<DWORD>(pid);
+  if (!capActive) {
+    releaseHostQemuCpuCap();
+    return;
+  }
+
+  if (g_qemuCpuJob && g_qemuCpuJobPid != dwPid) {
+    CloseHandle(g_qemuCpuJob);
+    g_qemuCpuJob = nullptr;
+    g_qemuCpuJobPid = 0;
+  }
+  if (!g_qemuCpuJob) {
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    if (!job) {
+      LOG_QEMU_WARN("VmManager: CreateJobObjectW failed (err={}).",
+                    static_cast<unsigned long>(GetLastError()));
+      return;
+    }
+    if (!AssignProcessToJobObject(job, proc)) {
+      LOG_QEMU_WARN("VmManager: AssignProcessToJobObject failed for PID {} (err={}).",
+                    pid, static_cast<unsigned long>(GetLastError()));
+      CloseHandle(job);
+      return;
+    }
+    g_qemuCpuJob = job;
+    g_qemuCpuJobPid = dwPid;
+  }
+
+  SYSTEM_INFO sysInfo{};
+  GetSystemInfo(&sysInfo);
+  const unsigned long logicalCpus =
+      std::max<unsigned long>(1UL, sysInfo.dwNumberOfProcessors);
+  // Target ~1 host logical core while minimized to tray (6.25% on 16 threads).
+  const DWORD rate = static_cast<DWORD>(
+      std::clamp<unsigned long>((10000UL + logicalCpus / 2) / logicalCpus,
+                                100UL, 10000UL));
+  JOBOBJECT_CPU_RATE_CONTROL_INFORMATION info{};
+  info.ControlFlags = JOB_OBJECT_CPU_RATE_CONTROL_ENABLE |
+                      JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP;
+  info.CpuRate = rate;
+  if (!SetInformationJobObject(g_qemuCpuJob, JobObjectCpuRateControlInformation,
+                               &info, sizeof(info))) {
+    LOG_QEMU_WARN("VmManager: SetInformationJobObject CPU cap failed for PID {} (err={}).",
+                  pid, static_cast<unsigned long>(GetLastError()));
+    CloseHandle(g_qemuCpuJob);
+    g_qemuCpuJob = nullptr;
+    g_qemuCpuJobPid = 0;
+    return;
+  }
+  LOG_QEMU_INFO("VmManager: QEMU PID {} hard CPU cap set to {}.{:02}% (~1 of {} logical cores).",
+                pid, rate / 100, rate % 100, logicalCpus);
+#else
+  Q_UNUSED(procHandle);
+  Q_UNUSED(pid);
+  Q_UNUSED(capActive);
+#endif
+}
+
 void applyHostQemuLowResourceMode(qint64 pid, bool lowResource) {
 #ifdef Q_OS_WIN
   if (pid <= 0) {
     return;
   }
-  HANDLE proc = OpenProcess(PROCESS_SET_INFORMATION | PROCESS_SET_QUOTA,
+  HANDLE proc = OpenProcess(PROCESS_SET_INFORMATION | PROCESS_SET_QUOTA |
+                                PROCESS_TERMINATE,
                             FALSE, static_cast<DWORD>(pid));
   if (!proc) {
     LOG_QEMU_WARN("VmManager: OpenProcess failed for QEMU PID {} (err={}).",
@@ -136,6 +214,7 @@ void applyHostQemuLowResourceMode(qint64 pid, bool lowResource) {
   pts.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
   pts.StateMask = lowResource ? PROCESS_POWER_THROTTLING_EXECUTION_SPEED : 0;
   SetProcessInformation(proc, ProcessPowerThrottling, &pts, sizeof(pts));
+  updateHostQemuCpuCap(proc, pid, lowResource);
   if (lowResource) {
     SetProcessWorkingSetSize(proc, static_cast<SIZE_T>(-1),
                              static_cast<SIZE_T>(-1));
@@ -144,7 +223,7 @@ void applyHostQemuLowResourceMode(qint64 pid, bool lowResource) {
   LOG_QEMU_INFO("VmManager: QEMU PID {} set to {} priority (EcoQoS={}{}).",
                 pid, lowResource ? "BelowNormal" : "Normal",
                 lowResource ? "on" : "off",
-                lowResource ? ", working-set trimmed" : "");
+                lowResource ? ", working-set trimmed, CPU capped" : ", CPU uncapped");
 #else
   Q_UNUSED(pid);
   Q_UNUSED(lowResource);
@@ -742,6 +821,9 @@ bool VmManager::startVm(const std::string &romName,
     ++m_vmGeneration;
     m_activeQmpEnabled = params.enableQmp;
     m_activeQmpPort = static_cast<quint16>(params.qmpPort);
+    m_activeMemoryMb = launchOptions.memoryMb > 0 ? launchOptions.memoryMb : 2048;
+    m_activeBalloonEnabled = params.enableBalloon;
+    ++m_trayModeGeneration;
     m_guestDisplayWidth = params.displayWidth > 0 ? params.displayWidth : 720;
     m_guestDisplayHeight = params.displayHeight > 0 ? params.displayHeight : 1560;
     m_guestDisplayDensity = launchOptions.displayDensity > 0 ? launchOptions.displayDensity : 293;
@@ -1012,10 +1094,15 @@ bool VmManager::startVm(const std::string &romName,
   }
 
   void VmManager::finishStopSequence(int qmpWaitMs) {
+    ++m_trayModeGeneration;
     if (m_lowResourceTrayMode) {
       m_lowResourceTrayMode = false;
       if (m_launcher && m_launcher->isRunning()) {
         applyHostQemuLowResourceMode(m_launcher->processId(), false);
+      } else {
+#ifdef Q_OS_WIN
+        releaseHostQemuCpuCap();
+#endif
       }
     }
     if (m_trayPowerProcess) {
@@ -1978,14 +2065,113 @@ bool VmManager::startVm(const std::string &romName,
       return;
     }
     m_lowResourceTrayMode = active;
+    ++m_trayModeGeneration;
     if (m_vncReceiver) {
       QMetaObject::invokeMethod(m_vncReceiver, "setPaused",
                                 Qt::QueuedConnection, Q_ARG(bool, active));
     }
     if (m_launcher && m_launcher->isRunning()) {
       applyHostQemuLowResourceMode(m_launcher->processId(), active);
-      applyGuestScreenPowerState(active);
     }
+  }
+
+  void VmManager::scheduleDynamicBalloonUpdate(bool shrink, uint64_t trayGen, uint64_t vmGen) {
+    if (!m_activeBalloonEnabled || !m_activeQmpEnabled || m_activeQmpPort == 0 ||
+        m_activeMemoryMb < 1536) {
+      return;
+    }
+    const quint16 qmpPort = m_activeQmpPort;
+    const int configuredMb = m_activeMemoryMb;
+    const QString adb = shrink ? findAdbExecutable() : QString();
+    const QString serial = guestAdbSerial();
+    const qint64 qemuPid = m_launcher ? m_launcher->processId() : 0;
+
+    std::thread([this, shrink, trayGen, vmGen, qmpPort, configuredMb, adb, serial, qemuPid]() {
+      auto isStale = [this, trayGen, vmGen]() {
+        return !m_isRunning ||
+               m_trayModeGeneration.load() != trayGen ||
+               m_vmGeneration != vmGen;
+      };
+
+      int targetMb = configuredMb;
+      if (shrink) {
+        if (adb.isEmpty() || isStale()) {
+          return;
+        }
+        QProcess memProc;
+        memProc.start(adb, QStringList() << QStringLiteral("-s") << serial
+                                         << QStringLiteral("shell")
+                                         << QStringLiteral("cat /proc/meminfo"));
+        if (!memProc.waitForStarted(3000) || !memProc.waitForFinished(5000)) {
+          memProc.kill();
+          memProc.waitForFinished(1000);
+          LOG_QEMU_DEBUG("VmManager: Dynamic balloon skipped (could not read /proc/meminfo).");
+          return;
+        }
+        const QString memOut = QString::fromUtf8(memProc.readAllStandardOutput());
+        qint64 memTotalKb = -1;
+        qint64 memAvailKb = -1;
+        const QStringList lines = memOut.split(QRegularExpression(QStringLiteral("\\r?\\n")), Qt::SkipEmptyParts);
+        for (const QString& line : lines) {
+          const QStringList parts = line.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+          if (parts.size() >= 2) {
+            if (parts[0] == QLatin1String("MemTotal:")) memTotalKb = parts[1].toLongLong();
+            else if (parts[0] == QLatin1String("MemAvailable:")) memAvailKb = parts[1].toLongLong();
+          }
+        }
+        if (memTotalKb <= 0 || memAvailKb < 0 || memAvailKb > memTotalKb) {
+          LOG_QEMU_DEBUG("VmManager: Dynamic balloon skipped (invalid /proc/meminfo values).");
+          return;
+        }
+        const int usedMb = static_cast<int>((memTotalKb - memAvailKb) / 1024);
+        constexpr int kHeadroomMb = 384;
+        constexpr int kSafeFloorMb = 1280;
+        targetMb = qBound(kSafeFloorMb, usedMb + kHeadroomMb, configuredMb);
+        if (configuredMb - targetMb < 128) {
+          LOG_QEMU_INFO("VmManager: Dynamic balloon skipped (used={} MB, target={} MB, max={} MB).",
+                        usedMb, targetMb, configuredMb);
+          return;
+        }
+        LOG_QEMU_INFO("VmManager: Dynamic balloon shrinking guest RAM (used={} MB -> target={} MB / {} MB).",
+                      usedMb, targetMb, configuredMb);
+      } else {
+        LOG_QEMU_INFO("VmManager: Dynamic balloon restoring guest RAM to {} MB.", configuredMb);
+      }
+
+      if (isStale()) {
+        return;
+      }
+
+      const uint64_t targetBytes = static_cast<uint64_t>(targetMb) * 1024ULL * 1024ULL;
+      emulator::runtime::QmpSession qmp;
+      if (!qmp.Connect("127.0.0.1", qmpPort, 2000)) {
+        LOG_QEMU_WARN("VmManager: Dynamic balloon could not connect to QMP on port {}.", qmpPort);
+        return;
+      }
+      const std::string args = "{\"value\": " + std::to_string(targetBytes) + "}";
+      const std::string resp = qmp.ExecuteCommand("balloon", args, 3000);
+      qmp.Disconnect();
+      if (resp.find("\"error\"") != std::string::npos) {
+        LOG_QEMU_WARN("VmManager: QMP balloon ({} MB) returned error: {}", targetMb, resp);
+        return;
+      }
+      LOG_QEMU_INFO("VmManager: QMP balloon set to {} MB.", targetMb);
+
+      if (shrink && qemuPid > 0) {
+        // Give the guest balloon driver a moment to inflate and discard pages before trimming.
+        for (int i = 0; i < 6; ++i) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(500));
+          if (isStale()) return;
+        }
+#ifdef Q_OS_WIN
+        HANDLE proc = OpenProcess(PROCESS_SET_QUOTA, FALSE, static_cast<DWORD>(qemuPid));
+        if (proc) {
+          SetProcessWorkingSetSize(proc, static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+          CloseHandle(proc);
+        }
+#endif
+      }
+    }).detach();
   }
 
   void VmManager::applyGuestScreenPowerState(bool sleep) {
@@ -2006,13 +2192,13 @@ bool VmManager::startVm(const std::string &romName,
     m_trayPowerProcess = proc;
     const QByteArray script = sleep
         ? QByteArrayLiteral(
-              "if dumpsys power 2>/dev/null | grep -q 'mWakefulness=Awake'; then\n"
-              "  input keyevent 223 >/dev/null 2>&1 || true\n"
-              "  echo 'SLEEP_SENT'\n"
-              "else\n"
-              "  echo 'ALREADY_ASLEEP'\n"
-              "fi\n")
+              "svc power stayon false >/dev/null 2>&1 || true\n"
+              "settings put system screen_off_timeout 1000 >/dev/null 2>&1 || true\n"
+              "input keyevent 223 >/dev/null 2>&1 || true\n"
+              "echo 'SLEEP_SENT'\n")
         : QByteArrayLiteral(
+              "settings put system screen_off_timeout 2147483647 >/dev/null 2>&1 || true\n"
+              "svc power stayon true >/dev/null 2>&1 || true\n"
               "input keyevent 224 >/dev/null 2>&1 || true\n"
               "echo 'WAKE_SENT'\n");
     connect(proc, &QProcess::started, this, [proc, script]() {
@@ -2031,7 +2217,7 @@ bool VmManager::startVm(const std::string &romName,
                               sleep ? "sleep" : "wake", out.toStdString());
               }
             });
-    QTimer::singleShot(10000, proc, [proc]() {
+    QTimer::singleShot(15000, proc, [proc]() {
       if (proc->state() != QProcess::NotRunning) proc->kill();
     });
     proc->start(adb, QStringList() << QStringLiteral("-s") << guestAdbSerial()

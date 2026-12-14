@@ -125,6 +125,7 @@ private:
     void runTargetedMediaScan(bool announceIfClean);
     void maybeAutoLaunchPhotos(uint64_t bootGen, int delayMs = 0);
     void applyGuestScreenPowerState(bool sleep);
+    void scheduleDynamicBalloonUpdate(bool shrink, uint64_t trayGen, uint64_t vmGen);
     void teardownRuntimeConnections();
     bool tryQmpQuit(int waitMs = 5000);
     void finishStopSequence(int qmpWaitMs = 5000);
@@ -168,6 +169,9 @@ private:
     bool              m_stopRequested    = false;
     bool              m_activeQmpEnabled = false;
     quint16           m_activeQmpPort    = 4444;
+    int               m_activeMemoryMb   = 4096;
+    bool              m_activeBalloonEnabled = false;
+    std::atomic<uint64_t> m_trayModeGeneration{0};
     uint64_t          m_vmGeneration     = 0;
     class QProcess*   m_guestAwakeProcess = nullptr;
     QTimer*           m_guestAwakeRetryTimer = nullptr;

@@ -148,6 +148,7 @@ QemuConfigParameters VmConfigurationBuilder::build(
     params.smp = std::to_string(cores);
     params.enableMttcg = options.enableMttcg && (cores > 1);
     params.memory = std::to_string(options.memoryMb);
+    params.enableBalloon = (options.memoryMb >= 2048);
     params.nographic = false;
     params.enableVnc = true;
     params.displayDevice = "ramfb";

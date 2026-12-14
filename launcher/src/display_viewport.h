@@ -4,6 +4,7 @@
 #include <QImage>
 #include <QPainter>
 #include <QMutex>
+#include <QTimer>
 #include <cstdint>
 
 #include "hardware_keys.h"
@@ -34,12 +35,15 @@ protected:
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
     void keyReleaseEvent(QKeyEvent* event) override;
     void focusOutEvent(QFocusEvent* event) override;
 
 private:
     QPoint mapToFramebuffer(const QPoint& pos) const;
+    void onWheelScrollTick();
+    void cancelWheelScroll();
 
     QImage m_currentFrame;
     mutable QMutex m_frameMutex;
@@ -47,4 +51,11 @@ private:
     bool m_lastUpdateOnWidgetThread = false;
     int m_fbWidth = 1080;
     int m_fbHeight = 1920;
+    QTimer* m_scrollTimer = nullptr;
+    bool m_scrollActive = false;
+    int m_scrollAnchorX = 0;
+    int m_scrollCurY = 0;
+    int m_scrollPendingY = 0;
+    int m_scrollIdleTicks = 0;
+    bool m_leftMouseDown = false;
 };

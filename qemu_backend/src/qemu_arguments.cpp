@@ -53,6 +53,9 @@ QStringList QemuArguments::build(const QemuConfigParameters& params) {
         args << "-smp" << QString::fromStdString(params.smp);
     }
     args << "-m" << QString::fromStdString(params.memory);
+    if (params.enableBalloon) {
+        args << "-device" << "virtio-balloon-pci,id=balloon0,deflate-on-oom=on";
+    }
 
     if (params.nographic) {
         args << "-nographic";

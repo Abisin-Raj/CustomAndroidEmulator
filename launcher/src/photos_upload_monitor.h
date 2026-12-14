@@ -71,5 +71,5 @@ private:
     int m_lastRemaining = 0;
     int m_lastTotal = 0;
     uint64_t m_generation = 0;
-    int m_timeoutMs = 8000;
+    int m_timeoutMs = 15000;
 };

@@ -2,6 +2,7 @@
 #include "core/logger.h"
 #include <QPaintEvent>
 #include <QMouseEvent>
+#include <QWheelEvent>
 #include <QKeyEvent>
 #include <QThread>
 #include <algorithm>
@@ -41,6 +42,9 @@ DisplayViewport::DisplayViewport(QWidget* parent)
     setStyleSheet("background-color: #181818; border: 1px solid #3A3A3A; border-radius: 4px;");
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
+    m_scrollTimer = new QTimer(this);
+    m_scrollTimer->setInterval(16);
+    connect(m_scrollTimer, &QTimer::timeout, this, &DisplayViewport::onWheelScrollTick);
 }
 
 void DisplayViewport::updateFramebuffer(int width, int height, int stride, const uint8_t* pixels) {
@@ -120,6 +124,8 @@ QPoint DisplayViewport::mapToFramebuffer(const QPoint& pos) const {
 void DisplayViewport::mousePressEvent(QMouseEvent* event) {
     setFocus();
     if (event->button() == Qt::LeftButton) {
+        cancelWheelScroll();
+        m_leftMouseDown = true;
         QPoint p = mapToFramebuffer(event->pos());
         emit pointerEvent(p.x(), p.y(), 1);
     }
@@ -134,8 +140,122 @@ void DisplayViewport::mouseMoveEvent(QMouseEvent* event) {
 
 void DisplayViewport::mouseReleaseEvent(QMouseEvent* event) {
     if (event->button() == Qt::LeftButton) {
+        m_leftMouseDown = false;
         QPoint p = mapToFramebuffer(event->pos());
         emit pointerEvent(p.x(), p.y(), 0);
+    }
+}
+
+void DisplayViewport::wheelEvent(QWheelEvent* event) {
+    if (m_leftMouseDown || m_fbWidth <= 0 || m_fbHeight <= 0) {
+        event->ignore();
+        return;
+    }
+    int fbDeltaY = 0;
+    const QPoint pixelDelta = event->pixelDelta();
+    const QPoint angleDelta = event->angleDelta();
+    if (!pixelDelta.isNull() && pixelDelta.y() != 0) {
+        // High-precision touchpad scroll: scale gently into framebuffer pixels.
+        fbDeltaY = pixelDelta.y() * 2;
+    } else if (!angleDelta.isNull() && angleDelta.y() != 0) {
+        // Standard mouse wheel: 120 units per notch -> ~16% of screen height.
+        const int pixelsPerNotch = std::max(40, (m_fbHeight * 16) / 100);
+        fbDeltaY = (angleDelta.y() * pixelsPerNotch) / 120;
+    }
+    if (fbDeltaY == 0) {
+        event->ignore();
+        return;
+    }
+
+    const int minX = std::max(0, (m_fbWidth * 10) / 100);
+    const int maxX = std::max(minX, (m_fbWidth * 90) / 100);
+    const int minY = std::max(0, (m_fbHeight * 12) / 100);
+    const int maxY = std::max(minY, (m_fbHeight * 88) / 100);
+
+    if (!m_scrollActive && m_scrollPendingY == 0) {
+        const QPoint p = mapToFramebuffer(event->position().toPoint());
+        m_scrollAnchorX = std::clamp(p.x(), minX, maxX);
+        // Leave enough drag runway in the requested scroll direction.
+        int startY = std::clamp(p.y(), minY, maxY);
+        const int minRunway = std::max(24, m_fbHeight / 4);
+        if ((fbDeltaY < 0 && startY - minY < minRunway) ||
+            (fbDeltaY > 0 && maxY - startY < minRunway)) {
+            startY = m_fbHeight / 2;
+        }
+        m_scrollCurY = startY;
+    }
+
+    const int maxPending = m_fbHeight * 2;
+    m_scrollPendingY = std::clamp(m_scrollPendingY + fbDeltaY, -maxPending, maxPending);
+    m_scrollIdleTicks = 0;
+    if (m_scrollTimer && !m_scrollTimer->isActive()) {
+        m_scrollTimer->start();
+    }
+    event->accept();
+}
+
+void DisplayViewport::onWheelScrollTick() {
+    if (m_fbWidth <= 0 || m_fbHeight <= 0) {
+        cancelWheelScroll();
+        return;
+    }
+    const int minY = std::max(0, (m_fbHeight * 12) / 100);
+    const int maxY = std::max(minY, (m_fbHeight * 88) / 100);
+    const int maxStep = std::max(8, m_fbHeight / 28);
+
+    if (m_scrollPendingY == 0) {
+        if (!m_scrollActive) {
+            if (m_scrollTimer) m_scrollTimer->stop();
+            return;
+        }
+        // Keep the finger briefly down so rapid wheel clicks merge into one drag.
+        if (++m_scrollIdleTicks >= 8) {
+            m_scrollActive = false;
+            m_scrollIdleTicks = 0;
+            if (m_scrollTimer) m_scrollTimer->stop();
+            emit pointerEvent(m_scrollAnchorX, m_scrollCurY, 0);
+        }
+        return;
+    }
+
+    m_scrollIdleTicks = 0;
+    if (!m_scrollActive) {
+        m_scrollActive = true;
+        emit pointerEvent(m_scrollAnchorX, m_scrollCurY, 1);
+        return;
+    }
+
+    const int step = std::clamp(m_scrollPendingY, -maxStep, maxStep);
+    const int nextY = m_scrollCurY + step;
+    if (nextY < minY || nextY > maxY) {
+        const int clampedY = std::clamp(nextY, minY, maxY);
+        const int consumed = clampedY - m_scrollCurY;
+        if (consumed != 0) {
+            m_scrollCurY = clampedY;
+            m_scrollPendingY -= consumed;
+            emit pointerEvent(m_scrollAnchorX, m_scrollCurY, 1);
+        }
+        // Lift finger and continue remaining scroll on a fresh stroke from center.
+        m_scrollActive = false;
+        emit pointerEvent(m_scrollAnchorX, m_scrollCurY, 0);
+        m_scrollCurY = m_fbHeight / 2;
+        return;
+    }
+
+    m_scrollCurY = nextY;
+    m_scrollPendingY -= step;
+    emit pointerEvent(m_scrollAnchorX, m_scrollCurY, 1);
+}
+
+void DisplayViewport::cancelWheelScroll() {
+    if (m_scrollTimer) {
+        m_scrollTimer->stop();
+    }
+    m_scrollPendingY = 0;
+    m_scrollIdleTicks = 0;
+    if (m_scrollActive) {
+        m_scrollActive = false;
+        emit pointerEvent(m_scrollAnchorX, m_scrollCurY, 0);
     }
 }
 
@@ -194,7 +314,9 @@ void DisplayViewport::keyReleaseEvent(QKeyEvent* event) {
 }
 
 void DisplayViewport::focusOutEvent(QFocusEvent* event) {
-    // Release Shift if window focus is lost (e.g. Alt+Tab) so modifiers never get stuck in guest
+    // Release active wheel drag and Shift if focus is lost so guest input never gets stuck
+    cancelWheelScroll();
+    m_leftMouseDown = false;
     emit keyEvent(0xffe1, false);
     QWidget::focusOutEvent(event);
 }

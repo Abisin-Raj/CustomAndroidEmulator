@@ -1856,7 +1856,7 @@ void MainWindow::setupSettingsPage() {
   m_lowResourceTrayCheckBox = new QCheckBox(
       "Low-resource mode when minimized to tray (keep uploads running)", this);
   m_lowResourceTrayCheckBox->setToolTip(
-      "When minimized to tray: pauses VNC frame polling, puts Android's screen to sleep, lowers QEMU priority to Below Normal with Efficiency Mode, and trims cold memory pages. Automatically restored when reopened.");
+      "When minimized to tray: pauses VNC frame polling, lowers QEMU priority to Below Normal with Efficiency Mode, and trims cold memory pages. Automatically restored when reopened.");
   const bool lowResTray =
       settings.value("lowResourceTrayEnabled", true).toBool();
   m_lowResourceTrayCheckBox->setChecked(lowResTray);
