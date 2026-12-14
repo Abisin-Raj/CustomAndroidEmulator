@@ -6,6 +6,7 @@
 #include <QLockFile>
 #include <QElapsedTimer>
 #include <QByteArray>
+#include <QHash>
 #include <QString>
 #include <QTimer>
 #include <atomic>
@@ -49,6 +50,10 @@ public:
     void setNativeSdImagePath(const QString& path) { m_nativeSdImagePath = path; }
     void setLiveFuseSharingEnabled(bool enabled) { m_liveFuseSharingEnabled = enabled; }
     bool isLiveFuseSharingEnabled() const { return m_liveFuseSharingEnabled; }
+    void setAutoLaunchPhotosEnabled(bool enabled) { m_autoLaunchPhotosEnabled = enabled; }
+    bool isAutoLaunchPhotosEnabled() const { return m_autoLaunchPhotosEnabled; }
+    void setLowResourceTrayMode(bool active);
+    bool isLowResourceTrayMode() const { return m_lowResourceTrayMode; }
     void setDisposableDevelopmentStorage(bool enabled) { m_disposableDevelopmentStorage = enabled; }
     void triggerSharedFolderSync();
     void triggerLiveFuseMount();
@@ -112,6 +117,14 @@ private:
     bool startSharedFolderServer(bool useTapDhcp);
     void stopSharedFolderServer();
     void runLiveFuseMountStep(int step);
+    void attemptAdbRootForLiveFuse();
+    void startLiveFuseHostWatcher();
+    void stopLiveFuseHostWatcher();
+    void refreshLiveFuseWatcherPaths();
+    void scheduleTargetedMediaScan(bool announceIfClean = false);
+    void runTargetedMediaScan(bool announceIfClean);
+    void maybeAutoLaunchPhotos(uint64_t bootGen, int delayMs = 0);
+    void applyGuestScreenPowerState(bool sleep);
     void teardownRuntimeConnections();
     bool tryQmpQuit(int waitMs = 5000);
     void finishStopSequence(int qmpWaitMs = 5000);
@@ -180,6 +193,23 @@ private:
     bool m_liveFuseSharingEnabled = false;
     bool m_liveFuseMounted = false;
     bool m_liveFuseBinaryPushed = false;
+    bool m_liveFuseRootInProgress = false;
+    int m_liveFuseRootAttempts = 0;
+    qint64 m_lastLiveFuseRootAttemptMs = 0;
+    bool m_autoLaunchPhotosEnabled = false;
+    bool m_autoLaunchPhotosDone = false;
+    bool m_lowResourceTrayMode = false;
+    class QProcess* m_trayPowerProcess = nullptr;
+    struct HostMediaEntry {
+        qint64 size = 0;
+        qint64 mtimeMs = 0;
+    };
+    QHash<QString, HostMediaEntry> m_scannedHostMediaSnapshot;
+    bool m_hasHostMediaSnapshot = false;
+    bool m_liveFuseScanAnnounceClean = false;
+    class QFileSystemWatcher* m_liveFuseWatcher = nullptr;
+    QTimer* m_liveFuseScanTimer = nullptr;
+    class QProcess* m_liveFuseScanProcess = nullptr;
     QString m_liveFuseGuestHostIp;
     quint16 m_liveFusePort = 0;
     QString m_liveFuseToken;

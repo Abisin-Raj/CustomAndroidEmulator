@@ -99,19 +99,22 @@ QHostAddress normalizeIpv4(const QHostAddress& addr) {
     return ok ? QHostAddress(v4) : addr;
 }
 
-bool isReparsePointOrSymlink(const QString& path) {
-    QFileInfo fi(path);
-    if (fi.isSymLink()) {
-        return true;
-    }
+bool isReparsePointOrSymlink(const QString& path, bool* outExists = nullptr) {
 #ifdef Q_OS_WIN
     const QString nativePath = QDir::toNativeSeparators(path);
     const DWORD attrs = GetFileAttributesW(reinterpret_cast<LPCWSTR>(nativePath.utf16()));
-    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
-        return true;
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        if (outExists) *outExists = false;
+        return false;
     }
+    if (outExists) *outExists = true;
+    return (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+#else
+    QFileInfo fi(path);
+    const bool exists = fi.exists();
+    if (outExists) *outExists = exists;
+    return exists && fi.isSymLink();
 #endif
-    return false;
 }
 
 bool hasReservedWindowsName(const QString& segment) {
@@ -119,6 +122,49 @@ bool hasReservedWindowsName(const QString& segment) {
         QStringLiteral("^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\\..*)?$"),
         QRegularExpression::CaseInsensitiveOption);
     return kReserved.match(segment).hasMatch();
+}
+
+bool normalizeLexicalRel(const QString& relPosix, QString* outNormalizedRel, bool allowRoot) {
+    if (relPosix.contains(QChar('\0')) ||
+        relPosix.contains(QLatin1Char('\\')) || relPosix.contains(QLatin1Char(':'))) {
+        return false;
+    }
+    QString trimmed = relPosix;
+    while (trimmed.startsWith(QLatin1Char('/'))) {
+        trimmed.remove(0, 1);
+    }
+    if (trimmed.isEmpty()) {
+        if (!allowRoot) return false;
+        if (outNormalizedRel) outNormalizedRel->clear();
+        return true;
+    }
+    const QStringList rawParts = trimmed.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    QStringList parts;
+    parts.reserve(rawParts.size());
+    for (const QString& part : rawParts) {
+        if (part == QLatin1String(".")) {
+            continue;
+        }
+        if (part == QLatin1String("..")) {
+            return false;
+        }
+        if (part.endsWith(QLatin1Char(' ')) || part.endsWith(QLatin1Char('.'))) {
+            return false;
+        }
+#ifdef Q_OS_WIN
+        if (hasReservedWindowsName(part)) {
+            return false;
+        }
+#endif
+        parts.append(part);
+    }
+    if (parts.isEmpty()) {
+        if (!allowRoot) return false;
+        if (outNormalizedRel) outNormalizedRel->clear();
+        return true;
+    }
+    if (outNormalizedRel) *outNormalizedRel = parts.join(QLatin1Char('/'));
+    return true;
 }
 
 bool isInsideRoot(const QString& canonicalRoot, const QString& candidate) {
@@ -224,6 +270,7 @@ void SharedFolderServer::closeCachedReadFile() {
         m_cachedReadFile = nullptr;
     }
     m_cachedReadPath.clear();
+    m_cachedReadRel.clear();
 }
 
 void SharedFolderServer::closeCachedWriteFile() {
@@ -234,6 +281,7 @@ void SharedFolderServer::closeCachedWriteFile() {
         m_cachedWriteFile = nullptr;
     }
     m_cachedWritePath.clear();
+    m_cachedWriteRel.clear();
 }
 
 void SharedFolderServer::closeCachedFiles() {
@@ -263,6 +311,7 @@ void SharedFolderServer::stop() {
     }
     m_canonicalRoot.clear();
     m_authToken.clear();
+    m_inodeCache.clear();
 }
 
 bool SharedFolderServer::isRunning() const {
@@ -281,6 +330,22 @@ quint64 SharedFolderServer::stableInode(const QString& normalizedRel) {
         normalizedRel.toUtf8(), QCryptographicHash::Sha256);
     const quint64 value = readBe64(hash.constData()) & 0x7FFFFFFFFFFFFFFFULL;
     return value > 1 ? value : 2;
+}
+
+quint64 SharedFolderServer::cachedStableInode(const QString& normalizedRel) {
+    if (normalizedRel.isEmpty()) {
+        return 1;
+    }
+    auto it = m_inodeCache.constFind(normalizedRel);
+    if (it != m_inodeCache.constEnd()) {
+        return it.value();
+    }
+    if (m_inodeCache.size() >= 16384) {
+        m_inodeCache.clear();
+    }
+    const quint64 ino = stableInode(normalizedRel);
+    m_inodeCache.insert(normalizedRel, ino);
+    return ino;
 }
 
 bool SharedFolderServer::resolveSafePath(const QString& canonicalRoot,
@@ -345,7 +410,8 @@ bool SharedFolderServer::resolveSafePath(const QString& canonicalRoot,
         cur = cur.endsWith(QLatin1Char('/'))
                   ? (cur + parts.at(i))
                   : (cur + QLatin1Char('/') + parts.at(i));
-        if (QFileInfo::exists(cur) && isReparsePointOrSymlink(cur)) {
+        bool segExists = false;
+        if (isReparsePointOrSymlink(cur, &segExists) && segExists) {
             return false;
         }
     }
@@ -527,7 +593,21 @@ void SharedFolderServer::dispatchRequest(ClientState* state, quint8 op,
     const bool allowRoot = (op == OpList || op == OpStat);
     QString fullPath;
     QString normRel;
-    if (!resolveSafePath(m_canonicalRoot, relRaw, &fullPath, &normRel, allowRoot)) {
+    bool fastCachedHit = false;
+    if ((op == OpRead || op == OpWrite) &&
+        normalizeLexicalRel(relRaw, &normRel, false)) {
+        if (op == OpRead && m_cachedReadFile && m_cachedReadFile->isOpen() &&
+            !m_cachedReadRel.isEmpty() && normRel == m_cachedReadRel) {
+            fullPath = m_cachedReadPath;
+            fastCachedHit = true;
+        } else if (op == OpWrite && m_writable && m_cachedWriteFile && m_cachedWriteFile->isOpen() &&
+                   !m_cachedWriteRel.isEmpty() && normRel == m_cachedWriteRel) {
+            fullPath = m_cachedWritePath;
+            fastCachedHit = true;
+        }
+    }
+    if (!fastCachedHit &&
+        !resolveSafePath(m_canonicalRoot, relRaw, &fullPath, &normRel, allowRoot)) {
         sendStatus(sock, kLinuxEacces);
         return;
     }
@@ -545,7 +625,7 @@ void SharedFolderServer::dispatchRequest(ClientState* state, quint8 op,
         const quint8 isDir = fi.isDir() ? 1 : 0;
         const quint64 size = isDir ? 0 : static_cast<quint64>(qMax<qint64>(0, fi.size()));
         const quint64 mtime = fileMtimeSecs(fi);
-        const quint64 ino = stableInode(normRel);
+        const quint64 ino = cachedStableInode(normRel);
         QByteArray out;
         out.reserve(29);
         appendBeI32(out, 0);
@@ -572,6 +652,7 @@ void SharedFolderServer::dispatchRequest(ClientState* state, quint8 op,
             QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System,
             QDir::Name);
         QByteArray payload;
+        payload.reserve(entries.size() * 64);
         quint32 count = 0;
         for (const QFileInfo& entry : entries) {
             if (isReparsePointOrSymlink(entry.absoluteFilePath())) {
@@ -584,7 +665,7 @@ void SharedFolderServer::dispatchRequest(ClientState* state, quint8 op,
             const quint8 isDir = entry.isDir() ? 1 : 0;
             const quint64 size = isDir ? 0 : static_cast<quint64>(qMax<qint64>(0, entry.size()));
             const quint64 mtime = fileMtimeSecs(entry);
-            const quint64 ino = stableInode(childNorm);
+            const quint64 ino = cachedStableInode(childNorm);
             const QByteArray nameBytes = name.toUtf8();
             appendU8(payload, isDir);
             appendBe64(payload, size);
@@ -626,6 +707,7 @@ void SharedFolderServer::dispatchRequest(ClientState* state, quint8 op,
             }
             m_cachedReadFile = file;
             m_cachedReadPath = fullPath;
+            m_cachedReadRel = normRel;
         }
         const qint64 readOff = static_cast<qint64>(offset);
         if (readOff < 0 || !m_cachedReadFile->seek(readOff)) {
@@ -672,6 +754,7 @@ void SharedFolderServer::dispatchRequest(ClientState* state, quint8 op,
             }
             m_cachedWriteFile = file;
             m_cachedWritePath = fullPath;
+            m_cachedWriteRel = normRel;
         }
         const qint64 writeOff = static_cast<qint64>(offset);
         if (writeOff < 0 || !m_cachedWriteFile->seek(writeOff)) {

@@ -176,6 +176,8 @@ private:
     QCheckBox* m_nativeSdSharingCheckBox = nullptr;
     QCheckBox* m_syncToInternalStorageCheckBox = nullptr;
     QCheckBox* m_liveFuseSharingCheckBox = nullptr;
+    QCheckBox* m_autoLaunchPhotosCheckBox = nullptr;
+    QCheckBox* m_lowResourceTrayCheckBox = nullptr;
     QLabel* m_liveFuseStatusLabel = nullptr;
     QPushButton* m_refreshLiveFuseBtn = nullptr;
     QComboBox* m_storageModeCombo = nullptr;

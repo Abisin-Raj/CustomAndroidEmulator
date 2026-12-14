@@ -44,6 +44,13 @@
 #include <fstream>
 #include <nlohmann/json.hpp>
 
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace {
 
 quint16 configuredPort(const char* name, quint16 fallback) {
@@ -104,6 +111,46 @@ QString resolveSharedFolderFuseBinary() {
   return {};
 }
 
+QString posixSingleQuote(const QString& value) {
+  QString escaped = value;
+  escaped.replace(QLatin1Char('\''), QStringLiteral("'\\''"));
+  return QLatin1Char('\'') + escaped + QLatin1Char('\'');
+}
+
+void applyHostQemuLowResourceMode(qint64 pid, bool lowResource) {
+#ifdef Q_OS_WIN
+  if (pid <= 0) {
+    return;
+  }
+  HANDLE proc = OpenProcess(PROCESS_SET_INFORMATION | PROCESS_SET_QUOTA,
+                            FALSE, static_cast<DWORD>(pid));
+  if (!proc) {
+    LOG_QEMU_WARN("VmManager: OpenProcess failed for QEMU PID {} (err={}).",
+                  pid, static_cast<unsigned long>(GetLastError()));
+    return;
+  }
+  SetPriorityClass(proc, lowResource ? BELOW_NORMAL_PRIORITY_CLASS
+                                     : NORMAL_PRIORITY_CLASS);
+  PROCESS_POWER_THROTTLING_STATE pts{};
+  pts.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+  pts.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+  pts.StateMask = lowResource ? PROCESS_POWER_THROTTLING_EXECUTION_SPEED : 0;
+  SetProcessInformation(proc, ProcessPowerThrottling, &pts, sizeof(pts));
+  if (lowResource) {
+    SetProcessWorkingSetSize(proc, static_cast<SIZE_T>(-1),
+                             static_cast<SIZE_T>(-1));
+  }
+  CloseHandle(proc);
+  LOG_QEMU_INFO("VmManager: QEMU PID {} set to {} priority (EcoQoS={}{}).",
+                pid, lowResource ? "BelowNormal" : "Normal",
+                lowResource ? "on" : "off",
+                lowResource ? ", working-set trimmed" : "");
+#else
+  Q_UNUSED(pid);
+  Q_UNUSED(lowResource);
+#endif
+}
+
 } // namespace
 
 VmManager::VmManager(QObject *parent)
@@ -147,10 +194,18 @@ VmManager::VmManager(QObject *parent)
   m_liveFuseRetryTimer = new QTimer(this);
   m_liveFuseRetryTimer->setInterval(15000);
   connect(m_liveFuseRetryTimer, &QTimer::timeout, this, [this]() {
-    if (m_liveFuseSharingEnabled && !m_liveFuseMounted && m_guestAdbRootDone &&
+    if (m_liveFuseSharingEnabled && !m_liveFuseMounted &&
+        (m_guestAdbRootDone || m_guestAwakeSettingsApplied || m_liveFuseRootAttempts > 0) &&
         m_launcher && m_launcher->isRunning()) {
       triggerLiveFuseMount();
     }
+  });
+  m_liveFuseScanTimer = new QTimer(this);
+  m_liveFuseScanTimer->setSingleShot(true);
+  m_liveFuseScanTimer->setInterval(1500);
+  connect(m_liveFuseScanTimer, &QTimer::timeout, this, [this]() {
+    runTargetedMediaScan(m_liveFuseScanAnnounceClean);
+    m_liveFuseScanAnnounceClean = false;
   });
   m_vncReceiver->moveToThread(m_vncThread);
   connect(m_vncThread, &QThread::started, m_vncReceiver,
@@ -750,6 +805,18 @@ bool VmManager::startVm(const std::string &romName,
     m_storageLock = std::move(selectedStorageLock);
     m_liveFuseMounted = false;
     m_liveFuseBinaryPushed = false;
+    m_liveFuseRootInProgress = false;
+    m_liveFuseRootAttempts = 0;
+    m_lastLiveFuseRootAttemptMs = 0;
+    m_autoLaunchPhotosDone = false;
+    m_lowResourceTrayMode = false;
+    if (m_vncReceiver) {
+      QMetaObject::invokeMethod(m_vncReceiver, "setPaused",
+                                Qt::QueuedConnection, Q_ARG(bool, false));
+    }
+    m_scannedHostMediaSnapshot.clear();
+    m_hasHostMediaSnapshot = false;
+    stopLiveFuseHostWatcher();
     if (m_liveFuseSharingEnabled) {
       if (!startSharedFolderServer(useTapDhcp)) {
         emit liveFuseStatusChanged(QStringLiteral("Live share server failed to start"));
@@ -945,6 +1012,20 @@ bool VmManager::startVm(const std::string &romName,
   }
 
   void VmManager::finishStopSequence(int qmpWaitMs) {
+    if (m_lowResourceTrayMode) {
+      m_lowResourceTrayMode = false;
+      if (m_launcher && m_launcher->isRunning()) {
+        applyHostQemuLowResourceMode(m_launcher->processId(), false);
+      }
+    }
+    if (m_trayPowerProcess) {
+      m_trayPowerProcess->kill();
+      m_trayPowerProcess = nullptr;
+    }
+    if (m_vncReceiver) {
+      QMetaObject::invokeMethod(m_vncReceiver, "setPaused",
+                                Qt::QueuedConnection, Q_ARG(bool, false));
+    }
     teardownRuntimeConnections();
     if (m_launcher && m_launcher->isRunning()) {
       if (!tryQmpQuit(qmpWaitMs) && m_launcher->isRunning()) {
@@ -1025,13 +1106,11 @@ bool VmManager::startVm(const std::string &romName,
     }
 
     if (m_guestAwakeAdbPath.isEmpty()) {
-      m_guestAwakeAdbPath = QStandardPaths::findExecutable("adb.exe");
-      if (m_guestAwakeAdbPath.isEmpty())
-        m_guestAwakeAdbPath = QStandardPaths::findExecutable("adb");
+      m_guestAwakeAdbPath = findAdbExecutable();
     }
     if (m_guestAwakeAdbPath.isEmpty()) {
       if (!m_guestAwakeAdbMissingLogged) {
-        LOG_QEMU_WARN("VmManager: adb was not found on PATH; cannot set Android stay-awake settings yet.");
+        LOG_QEMU_WARN("VmManager: adb was not found; cannot set Android stay-awake settings yet.");
         m_guestAwakeAdbMissingLogged = true;
       }
       return;
@@ -1100,6 +1179,7 @@ bool VmManager::startVm(const std::string &romName,
       const QString utcFmt = nowUtc.toString("MMddHHmmyyyy.ss");
       const int curYear = nowUtc.date().year();
       const QString syncCmd = QStringLiteral(
+          "if [ \"$(id -u)\" -eq 0 ]; then echo 'ROOT_OK'; else echo 'ROOT_NO'; fi; "
           "if [ \"$(date -u +%Y)\" -lt %1 ]; then "
           "date -u %2 && "
           "for d in /sys/class/net/eth*; do "
@@ -1135,12 +1215,16 @@ bool VmManager::startVm(const std::string &romName,
         if (!m_guestAwakeRetryTimer->isActive())
           m_guestAwakeRetryTimer->start();
       }
-      LOG_QEMU_INFO("VmManager: Synced Android guest UTC clock for HTTPS/network validation.");
+      LOG_QEMU_INFO("VmManager: Synced Android guest UTC clock for HTTPS/network validation (root={}).",
+                    m_guestAdbRootDone ? "yes" : "no");
       if (m_liveFuseSharingEnabled && m_liveFusePort != 0) {
         triggerLiveFuseMount();
         if (m_liveFuseRetryTimer && !m_liveFuseMounted && !m_liveFuseRetryTimer->isActive()) {
           m_liveFuseRetryTimer->start();
         }
+      }
+      if (m_autoLaunchPhotosEnabled && !m_autoLaunchPhotosDone) {
+        maybeAutoLaunchPhotos(m_vmGeneration, m_liveFuseSharingEnabled ? 3500 : 1500);
       }
       return;
     }
@@ -1165,13 +1249,19 @@ bool VmManager::startVm(const std::string &romName,
                           .contains(expected);
               if (status != QProcess::NormalExit || exitCode != 0 || !verified) {
                 if (step >= 5 && step != 9) {
-                  constexpr int kMaxClockSyncRetries = 5;
+                  constexpr int kMaxClockSyncRetries = 8;
                   ++m_guestClockSyncRetries;
                   if (m_guestClockSyncRetries >= kMaxClockSyncRetries) {
-                    LOG_QEMU_INFO("VmManager: Guest clock sync step {} failed (rc={}) after {} attempts; stopping retries.",
+                    LOG_QEMU_WARN("VmManager: Guest clock/root step {} failed (rc={}) after {} attempts; continuing to live mount/auto-launch.",
                                   step, exitCode, m_guestClockSyncRetries);
                     if (m_guestAwakeRetryTimer)
                       m_guestAwakeRetryTimer->stop();
+                    if (m_liveFuseSharingEnabled && m_liveFusePort != 0 && !m_liveFuseMounted) {
+                      triggerLiveFuseMount();
+                    }
+                    if (m_autoLaunchPhotosEnabled && !m_autoLaunchPhotosDone) {
+                      maybeAutoLaunchPhotos(stepGen, m_liveFuseSharingEnabled ? 3500 : 1500);
+                    }
                     return;
                   }
                   // Stay-awake already succeeded; do not endlessly restart adbd on optional root clock sync
@@ -1197,7 +1287,22 @@ bool VmManager::startVm(const std::string &romName,
                 return;
               }
               if (step == 5) {
-                m_guestAdbRootDone = true;
+                const QString lower = output.toLower();
+                if (lower.contains(QStringLiteral("cannot run as root"))) {
+                  m_guestAdbRootDone = false;
+                  LOG_QEMU_WARN("VmManager: adbd refused root: {}", output.trimmed().toStdString());
+                  if (m_liveFuseSharingEnabled) {
+                    emit liveFuseStatusChanged(QStringLiteral("Live share needs root ADB (adbd refused root)"));
+                  }
+                  runGuestStayAwakeStep(8);
+                  return;
+                }
+                if (lower.contains(QStringLiteral("already running as root"))) {
+                  m_guestAdbRootDone = true;
+                  runGuestStayAwakeStep(8);
+                  return;
+                }
+                m_guestAdbRootDone = false;
                 QTimer::singleShot(2500, this, [this, stepGen]() {
                   if (stepGen == m_vmGeneration && m_launcher && m_launcher->isRunning()) {
                     runGuestStayAwakeStep(6);
@@ -1209,6 +1314,12 @@ bool VmManager::startVm(const std::string &romName,
                 m_guestClockSyncRetries = 0;
               }
               if (step == 8) {
+                if (output.contains(QStringLiteral("ROOT_OK"))) {
+                  m_guestAdbRootDone = true;
+                } else if (output.contains(QStringLiteral("ROOT_NO"))) {
+                  m_guestAdbRootDone = false;
+                  LOG_QEMU_WARN("VmManager: Guest ADB is still non-root after step 5.");
+                }
                 runGuestStayAwakeStep(10);
                 return;
               }
@@ -1245,6 +1356,7 @@ bool VmManager::startVm(const std::string &romName,
     m_guestAdbRootDone = false;
     m_guestClockSynced = false;
     m_guestClockSyncRetries = 0;
+    m_autoLaunchPhotosDone = false;
   }
 
   bool VmManager::startSharedFolderServer(bool useTapDhcp) {
@@ -1307,15 +1419,29 @@ bool VmManager::startVm(const std::string &romName,
   }
 
   void VmManager::stopSharedFolderServer() {
+    stopLiveFuseHostWatcher();
     if (m_liveFuseRetryTimer) {
       m_liveFuseRetryTimer->stop();
     }
+    if (m_liveFuseScanTimer) {
+      m_liveFuseScanTimer->stop();
+    }
+    if (m_liveFuseScanProcess && m_liveFuseScanProcess->state() != QProcess::NotRunning) {
+      m_liveFuseScanProcess->kill();
+    }
+    m_liveFuseScanProcess = nullptr;
     if (m_liveFuseProcess && m_liveFuseProcess->state() != QProcess::NotRunning) {
       m_liveFuseProcess->kill();
     }
     m_liveFuseProcess = nullptr;
     m_liveFuseMounted = false;
     m_liveFuseBinaryPushed = false;
+    m_liveFuseRootInProgress = false;
+    m_liveFuseRootAttempts = 0;
+    m_lastLiveFuseRootAttemptMs = 0;
+    m_scannedHostMediaSnapshot.clear();
+    m_hasHostMediaSnapshot = false;
+    m_liveFuseScanAnnounceClean = false;
     m_liveFusePort = 0;
     m_liveFuseToken.clear();
     m_liveFuseGuestHostIp.clear();
@@ -1405,7 +1531,6 @@ bool VmManager::startVm(const std::string &romName,
           "  if ! grep -q ' /mnt/pass_through/0/emulated/0/DCIM/Shared fuse ' /proc/mounts; then\n"
           "    mount --bind /mnt/hostshared /mnt/pass_through/0/emulated/0/DCIM/Shared || { echo 'ERR:BIND_PASS_FAILED'; exit 0; }\n"
           "  fi\n"
-          "  content call --uri content://media --method scan_file --arg /storage/emulated/0/DCIM/Shared >/dev/null 2>&1 || true\n"
           "  echo 'OK:REFRESHED'\n"
           "  exit 0\n"
           "fi\n"
@@ -1432,7 +1557,6 @@ bool VmManager::startVm(const std::string &romName,
           "mount --make-private /mnt/hostshared 2>/dev/null || true\n"
           "mount --bind /mnt/hostshared /mnt/user/0/emulated/0/DCIM/Shared || { echo 'ERR:BIND_USER_FAILED'; exit 0; }\n"
           "mount --bind /mnt/hostshared /mnt/pass_through/0/emulated/0/DCIM/Shared || { echo 'ERR:BIND_PASS_FAILED'; exit 0; }\n"
-          "content call --uri content://media --method scan_file --arg /storage/emulated/0/DCIM/Shared >/dev/null 2>&1 || true\n"
           "echo 'OK:MOUNTED'\n")
           .arg(m_liveFuseToken, m_liveFuseGuestHostIp)
           .arg(m_liveFusePort);
@@ -1473,13 +1597,17 @@ bool VmManager::startVm(const std::string &romName,
               if (out.contains(QStringLiteral("OK:MOUNTED")) ||
                   out.contains(QStringLiteral("OK:REFRESHED"))) {
                 m_liveFuseMounted = true;
+                m_guestAdbRootDone = true;
+                m_liveFuseRootAttempts = 0;
                 if (m_liveFuseRetryTimer) m_liveFuseRetryTimer->stop();
                 const bool refreshed = out.contains(QStringLiteral("OK:REFRESHED"));
                 LOG_QEMU_INFO("VmManager: Live Windows folder {} at DCIM/Shared.",
                               refreshed ? "refreshed" : "mounted");
                 emit liveFuseStatusChanged(
-                    refreshed ? QStringLiteral("Mounted at DCIM/Shared (refreshed)")
+                    refreshed ? QStringLiteral("Mounted at DCIM/Shared (checking changes...)")
                               : QStringLiteral("Mounted live (read/write) at DCIM/Shared"));
+                startLiveFuseHostWatcher();
+                scheduleTargetedMediaScan(refreshed);
                 return;
               }
               LOG_QEMU_WARN("VmManager: Live FUSE mount returned: {}",
@@ -1487,7 +1615,9 @@ bool VmManager::startVm(const std::string &romName,
               if (out.contains(QStringLiteral("ERR:STORAGE_NOT_READY"))) {
                 emit liveFuseStatusChanged(QStringLiteral("Waiting for Android storage to mount..."));
               } else if (out.contains(QStringLiteral("ERR:NOT_ROOT"))) {
-                emit liveFuseStatusChanged(QStringLiteral("Waiting for root ADB..."));
+                m_guestAdbRootDone = false;
+                attemptAdbRootForLiveFuse();
+                return;
               } else {
                 emit liveFuseStatusChanged(QStringLiteral("Mount failed (will retry): %1")
                                                .arg(out.trimmed().left(80)));
@@ -1509,6 +1639,403 @@ bool VmManager::startVm(const std::string &romName,
       if (process->state() != QProcess::NotRunning) process->kill();
     });
     process->start(adb, args);
+  }
+
+  void VmManager::attemptAdbRootForLiveFuse() {
+    if (!m_launcher || !m_launcher->isRunning() || m_liveFuseRootInProgress) {
+      return;
+    }
+    constexpr int kMaxRootAttempts = 6;
+    if (m_liveFuseRootAttempts >= kMaxRootAttempts) {
+      emit liveFuseStatusChanged(QStringLiteral("Live share waiting: root ADB required (run 'adb root' and click Mount / Refresh)"));
+      return;
+    }
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    if (m_lastLiveFuseRootAttemptMs > 0 && (nowMs - m_lastLiveFuseRootAttemptMs) < 12000) {
+      emit liveFuseStatusChanged(QStringLiteral("Waiting for root ADB..."));
+      if (m_liveFuseRetryTimer && !m_liveFuseMounted && !m_liveFuseRetryTimer->isActive()) {
+        m_liveFuseRetryTimer->start();
+      }
+      return;
+    }
+    const QString adb = findAdbExecutable();
+    if (adb.isEmpty()) {
+      emit liveFuseStatusChanged(QStringLiteral("Live share waiting: adb.exe not found"));
+      return;
+    }
+    m_liveFuseRootInProgress = true;
+    ++m_liveFuseRootAttempts;
+    m_lastLiveFuseRootAttemptMs = nowMs;
+    const QString serial = guestAdbSerial();
+    const uint64_t stepGen = m_vmGeneration;
+    emit liveFuseStatusChanged(
+        QStringLiteral("Enabling root ADB for DCIM/Shared (attempt %1/%2)...")
+            .arg(m_liveFuseRootAttempts)
+            .arg(kMaxRootAttempts));
+
+    auto* rootProc = new QProcess(this);
+    rootProc->setProcessChannelMode(QProcess::MergedChannels);
+    connect(rootProc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+            this, [this, rootProc, adb, serial, stepGen](int exitCode, QProcess::ExitStatus status) {
+              const QString out = QString::fromLocal8Bit(rootProc->readAll());
+              rootProc->deleteLater();
+              if (stepGen != m_vmGeneration || !m_launcher || !m_launcher->isRunning()) {
+                m_liveFuseRootInProgress = false;
+                return;
+              }
+              const QString lower = out.toLower();
+              if (status != QProcess::NormalExit || exitCode != 0) {
+                LOG_QEMU_WARN("VmManager: adb root for live FUSE failed (rc={}): {}",
+                              exitCode, out.trimmed().toStdString());
+                m_liveFuseRootInProgress = false;
+                emit liveFuseStatusChanged(QStringLiteral("Waiting for root ADB..."));
+                if (m_liveFuseRetryTimer && !m_liveFuseMounted && !m_liveFuseRetryTimer->isActive()) {
+                  m_liveFuseRetryTimer->start();
+                }
+                return;
+              }
+              if (lower.contains(QStringLiteral("cannot run as root"))) {
+                LOG_QEMU_WARN("VmManager: adbd refused root during live FUSE mount: {}",
+                              out.trimmed().toStdString());
+                m_liveFuseRootInProgress = false;
+                if (m_liveFuseRetryTimer) m_liveFuseRetryTimer->stop();
+                emit liveFuseStatusChanged(QStringLiteral("Live share blocked: adbd cannot run as root"));
+                return;
+              }
+              if (lower.contains(QStringLiteral("already running as root"))) {
+                m_guestAdbRootDone = true;
+                m_liveFuseRootInProgress = false;
+                runLiveFuseMountStep(m_liveFuseBinaryPushed ? 1 : 0);
+                return;
+              }
+              // Wait for adbd to restart as root, then disconnect/connect and retry mount.
+              QTimer::singleShot(2500, this, [this, adb, serial, stepGen]() {
+                if (stepGen != m_vmGeneration || !m_launcher || !m_launcher->isRunning()) {
+                  m_liveFuseRootInProgress = false;
+                  return;
+                }
+                auto* discProc = new QProcess(this);
+                connect(discProc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+                        this, [this, discProc, adb, serial, stepGen](int, QProcess::ExitStatus) {
+                          discProc->deleteLater();
+                          if (stepGen != m_vmGeneration || !m_launcher || !m_launcher->isRunning()) {
+                            m_liveFuseRootInProgress = false;
+                            return;
+                          }
+                          auto* connProc = new QProcess(this);
+                          connect(connProc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+                                  this, [this, connProc, stepGen](int, QProcess::ExitStatus) {
+                                    connProc->deleteLater();
+                                    m_liveFuseRootInProgress = false;
+                                    if (stepGen == m_vmGeneration && m_launcher && m_launcher->isRunning()) {
+                                      runLiveFuseMountStep(m_liveFuseBinaryPushed ? 1 : 0);
+                                    }
+                                  });
+                          connProc->start(adb, QStringList() << QStringLiteral("connect") << serial);
+                        });
+                discProc->start(adb, QStringList() << QStringLiteral("disconnect") << serial);
+              });
+            });
+    QTimer::singleShot(10000, rootProc, [rootProc]() {
+      if (rootProc->state() != QProcess::NotRunning) rootProc->kill();
+    });
+    rootProc->start(adb, QStringList() << QStringLiteral("-s") << serial << QStringLiteral("root"));
+  }
+
+  void VmManager::startLiveFuseHostWatcher() {
+    if (m_sharedFolderPath.trimmed().isEmpty() || !QFileInfo(m_sharedFolderPath).isDir()) {
+      return;
+    }
+    if (!m_liveFuseWatcher) {
+      m_liveFuseWatcher = new QFileSystemWatcher(this);
+      connect(m_liveFuseWatcher, &QFileSystemWatcher::directoryChanged,
+              this, [this](const QString&) {
+                if (m_liveFuseMounted && m_liveFuseSharingEnabled) {
+                  refreshLiveFuseWatcherPaths();
+                  scheduleTargetedMediaScan(false);
+                }
+              });
+      connect(m_liveFuseWatcher, &QFileSystemWatcher::fileChanged,
+              this, [this](const QString&) {
+                if (m_liveFuseMounted && m_liveFuseSharingEnabled) {
+                  scheduleTargetedMediaScan(false);
+                }
+              });
+    }
+    refreshLiveFuseWatcherPaths();
+  }
+
+  void VmManager::refreshLiveFuseWatcherPaths() {
+    if (!m_liveFuseWatcher) return;
+    const QString root = QDir::cleanPath(m_sharedFolderPath.trimmed());
+    if (root.isEmpty() || !QFileInfo(root).isDir()) return;
+    const QStringList existing = m_liveFuseWatcher->directories();
+    QSet<QString> desired;
+    desired.insert(root);
+    constexpr int kMaxWatchedDirs = 128;
+    QDirIterator it(root, QDir::Dirs | QDir::NoDotAndDotDot,
+                    QDirIterator::Subdirectories);
+    while (it.hasNext() && desired.size() < kMaxWatchedDirs) {
+      const QString sub = QDir::cleanPath(it.next());
+      if (!QFileInfo(sub).isSymLink()) {
+        desired.insert(sub);
+      }
+    }
+    QStringList toRemove;
+    for (const QString& d : existing) {
+      if (!desired.contains(d)) toRemove.append(d);
+    }
+    if (!toRemove.isEmpty()) m_liveFuseWatcher->removePaths(toRemove);
+    QStringList toAdd;
+    for (const QString& d : desired) {
+      if (!existing.contains(d)) toAdd.append(d);
+    }
+    if (!toAdd.isEmpty()) m_liveFuseWatcher->addPaths(toAdd);
+  }
+
+  void VmManager::stopLiveFuseHostWatcher() {
+    if (m_liveFuseWatcher) {
+      const QStringList dirs = m_liveFuseWatcher->directories();
+      if (!dirs.isEmpty()) m_liveFuseWatcher->removePaths(dirs);
+      const QStringList files = m_liveFuseWatcher->files();
+      if (!files.isEmpty()) m_liveFuseWatcher->removePaths(files);
+    }
+  }
+
+  void VmManager::scheduleTargetedMediaScan(bool announceIfClean) {
+    if (!m_liveFuseMounted || !m_liveFuseSharingEnabled) return;
+    m_liveFuseScanAnnounceClean = m_liveFuseScanAnnounceClean || announceIfClean;
+    if (m_liveFuseScanTimer) {
+      m_liveFuseScanTimer->start();
+    }
+  }
+
+  void VmManager::runTargetedMediaScan(bool announceIfClean) {
+    if (!m_liveFuseMounted || !m_liveFuseSharingEnabled ||
+        !m_launcher || !m_launcher->isRunning() || m_liveFuseScanProcess) {
+      if (m_liveFuseScanProcess && m_liveFuseScanTimer) {
+        m_liveFuseScanAnnounceClean = m_liveFuseScanAnnounceClean || announceIfClean;
+        m_liveFuseScanTimer->start();
+      }
+      return;
+    }
+    const QString root = QDir::cleanPath(m_sharedFolderPath.trimmed());
+    if (root.isEmpty() || !QFileInfo(root).isDir()) return;
+    const QString adb = findAdbExecutable();
+    if (adb.isEmpty()) return;
+
+    QHash<QString, HostMediaEntry> current;
+    QDir rootDir(root);
+    QDirIterator it(root, QDir::Files | QDir::NoDotAndDotDot,
+                    QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+      const QString filePath = it.next();
+      const QFileInfo fi(filePath);
+      if (fi.isSymLink()) continue;
+      const QString rel = QDir::fromNativeSeparators(rootDir.relativeFilePath(filePath));
+      if (rel.isEmpty() || rel.contains(QLatin1Char('\n')) || rel.contains(QLatin1Char('\r'))) {
+        continue;
+      }
+      HostMediaEntry entry;
+      entry.size = fi.size();
+      entry.mtimeMs = fi.lastModified().toMSecsSinceEpoch();
+      current.insert(rel, entry);
+    }
+
+    QStringList toScan;
+    bool fullScan = !m_hasHostMediaSnapshot;
+    if (!fullScan) {
+      for (auto cit = current.constBegin(); cit != current.constEnd(); ++cit) {
+        auto oldIt = m_scannedHostMediaSnapshot.constFind(cit.key());
+        if (oldIt == m_scannedHostMediaSnapshot.constEnd() ||
+            oldIt.value().size != cit.value().size ||
+            oldIt.value().mtimeMs != cit.value().mtimeMs) {
+          toScan.append(cit.key());
+        }
+      }
+      for (auto oit = m_scannedHostMediaSnapshot.constBegin();
+           oit != m_scannedHostMediaSnapshot.constEnd(); ++oit) {
+        if (!current.contains(oit.key())) {
+          toScan.append(oit.key());
+        }
+      }
+      if (toScan.size() > 100) {
+        fullScan = true;
+      }
+    }
+
+    if (!fullScan && toScan.isEmpty()) {
+      if (announceIfClean) {
+        emit liveFuseStatusChanged(QStringLiteral("Mounted at DCIM/Shared (up to date)"));
+      }
+      return;
+    }
+
+    QString script;
+    if (fullScan) {
+      script = QStringLiteral(
+          "content call --uri content://media --method scan_file --arg /storage/emulated/0/DCIM/Shared >/dev/null 2>&1 || true\n"
+          "echo 'OK:FULL_SCAN'\n");
+    } else {
+      for (const QString& rel : toScan) {
+        const QString guestPath = QStringLiteral("/storage/emulated/0/DCIM/Shared/") + rel;
+        script += QStringLiteral("content call --uri content://media --method scan_file --arg ") +
+                  posixSingleQuote(guestPath) + QStringLiteral(" >/dev/null 2>&1 || true\n");
+      }
+      script += QStringLiteral("echo 'OK:DELTA_SCAN'\n");
+    }
+
+    auto* scanProc = new QProcess(this);
+    m_liveFuseScanProcess = scanProc;
+    const uint64_t stepGen = m_vmGeneration;
+    const int deltaCount = fullScan ? -1 : toScan.size();
+    const QByteArray payload = script.toUtf8();
+    connect(scanProc, &QProcess::started, this, [scanProc, payload]() {
+      scanProc->write(payload);
+      scanProc->closeWriteChannel();
+    });
+    connect(scanProc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+            this, [this, scanProc, current, deltaCount, stepGen](int exitCode, QProcess::ExitStatus status) {
+              if (m_liveFuseScanProcess == scanProc) m_liveFuseScanProcess = nullptr;
+              scanProc->deleteLater();
+              if (stepGen != m_vmGeneration || !m_launcher || !m_launcher->isRunning()) {
+                return;
+              }
+              if (status == QProcess::NormalExit && exitCode == 0) {
+                m_scannedHostMediaSnapshot = current;
+                m_hasHostMediaSnapshot = true;
+                if (deltaCount < 0) {
+                  LOG_QEMU_INFO("VmManager: Triggered initial/bulk MediaStore scan ({} files tracked).",
+                                current.size());
+                  emit liveFuseStatusChanged(
+                      QStringLiteral("Mounted live (read/write) at DCIM/Shared (%1 files)")
+                          .arg(current.size()));
+                } else {
+                  LOG_QEMU_INFO("VmManager: Targeted MediaStore scan completed for {} changed file(s).",
+                                deltaCount);
+                  emit liveFuseStatusChanged(
+                      QStringLiteral("Mounted at DCIM/Shared (scanned %1 changed file%2)")
+                          .arg(deltaCount)
+                          .arg(deltaCount == 1 ? "" : "s"));
+                }
+              }
+            });
+    QTimer::singleShot(30000, scanProc, [scanProc]() {
+      if (scanProc->state() != QProcess::NotRunning) scanProc->kill();
+    });
+    scanProc->start(adb, QStringList() << QStringLiteral("-s") << guestAdbSerial()
+                                       << QStringLiteral("shell") << QStringLiteral("sh"));
+  }
+
+  void VmManager::maybeAutoLaunchPhotos(uint64_t bootGen, int delayMs) {
+    if (!m_autoLaunchPhotosEnabled || m_autoLaunchPhotosDone) {
+      return;
+    }
+    m_autoLaunchPhotosDone = true;
+    QTimer::singleShot(qMax(0, delayMs), this, [this, bootGen]() {
+      if (bootGen != m_vmGeneration || !m_autoLaunchPhotosEnabled ||
+          !m_launcher || !m_launcher->isRunning()) {
+        return;
+      }
+      const QString adb = findAdbExecutable();
+      if (adb.isEmpty()) return;
+      auto* proc = new QProcess(this);
+      const QByteArray script = QByteArrayLiteral(
+          "comp=\"$(cmd package resolve-activity --brief com.google.android.apps.photos 2>/dev/null | tail -n 1 | tr -d '\\r')\"\n"
+          "case \"$comp\" in\n"
+          "  com.google.android.apps.photos/*)\n"
+          "    am start -n \"$comp\" >/dev/null 2>&1 && echo \"OK:$comp\" || echo 'ERR:START'\n"
+          "    ;;\n"
+          "  *)\n"
+          "    monkey -p com.google.android.apps.photos -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 && echo 'OK:monkey' || echo 'ERR:NOT_FOUND'\n"
+          "    ;;\n"
+          "esac\n");
+      connect(proc, &QProcess::started, this, [proc, script]() {
+        proc->write(script);
+        proc->closeWriteChannel();
+      });
+      connect(proc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+              this, [proc](int exitCode, QProcess::ExitStatus status) {
+                const QString out = QString::fromUtf8(proc->readAllStandardOutput()).trimmed();
+                proc->deleteLater();
+                if (status == QProcess::NormalExit && exitCode == 0 && out.startsWith(QStringLiteral("OK:"))) {
+                  LOG_QEMU_INFO("VmManager: Auto-launched Google Photos ({}).", out.toStdString());
+                } else {
+                  LOG_QEMU_WARN("VmManager: Auto-launch Google Photos failed (rc={}): {}",
+                                exitCode, out.toStdString());
+                }
+              });
+      QTimer::singleShot(15000, proc, [proc]() {
+        if (proc->state() != QProcess::NotRunning) proc->kill();
+      });
+      proc->start(adb, QStringList() << QStringLiteral("-s") << guestAdbSerial()
+                                     << QStringLiteral("shell") << QStringLiteral("sh"));
+    });
+  }
+
+  void VmManager::setLowResourceTrayMode(bool active) {
+    if (m_lowResourceTrayMode == active) {
+      return;
+    }
+    m_lowResourceTrayMode = active;
+    if (m_vncReceiver) {
+      QMetaObject::invokeMethod(m_vncReceiver, "setPaused",
+                                Qt::QueuedConnection, Q_ARG(bool, active));
+    }
+    if (m_launcher && m_launcher->isRunning()) {
+      applyHostQemuLowResourceMode(m_launcher->processId(), active);
+      applyGuestScreenPowerState(active);
+    }
+  }
+
+  void VmManager::applyGuestScreenPowerState(bool sleep) {
+    if (m_trayPowerProcess) {
+      if (m_trayPowerProcess->state() != QProcess::NotRunning) {
+        m_trayPowerProcess->kill();
+      }
+      m_trayPowerProcess = nullptr;
+    }
+    if (!m_launcher || !m_launcher->isRunning()) {
+      return;
+    }
+    const QString adb = findAdbExecutable();
+    if (adb.isEmpty()) {
+      return;
+    }
+    auto* proc = new QProcess(this);
+    m_trayPowerProcess = proc;
+    const QByteArray script = sleep
+        ? QByteArrayLiteral(
+              "if dumpsys power 2>/dev/null | grep -q 'mWakefulness=Awake'; then\n"
+              "  input keyevent 223 >/dev/null 2>&1 || true\n"
+              "  echo 'SLEEP_SENT'\n"
+              "else\n"
+              "  echo 'ALREADY_ASLEEP'\n"
+              "fi\n")
+        : QByteArrayLiteral(
+              "input keyevent 224 >/dev/null 2>&1 || true\n"
+              "echo 'WAKE_SENT'\n");
+    connect(proc, &QProcess::started, this, [proc, script]() {
+      proc->write(script);
+      proc->closeWriteChannel();
+    });
+    connect(proc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+            this, [this, proc, sleep](int exitCode, QProcess::ExitStatus status) {
+              const QString out = QString::fromUtf8(proc->readAllStandardOutput()).trimmed();
+              if (m_trayPowerProcess == proc) {
+                m_trayPowerProcess = nullptr;
+              }
+              proc->deleteLater();
+              if (status == QProcess::NormalExit && exitCode == 0) {
+                LOG_QEMU_INFO("VmManager: Guest screen tray power state ({}) -> {}.",
+                              sleep ? "sleep" : "wake", out.toStdString());
+              }
+            });
+    QTimer::singleShot(10000, proc, [proc]() {
+      if (proc->state() != QProcess::NotRunning) proc->kill();
+    });
+    proc->start(adb, QStringList() << QStringLiteral("-s") << guestAdbSerial()
+                                   << QStringLiteral("shell") << QStringLiteral("sh"));
   }
 
   bool VmManager::isVmRunning() const {

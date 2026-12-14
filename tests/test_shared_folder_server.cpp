@@ -233,6 +233,38 @@ int main(int argc, char* argv[]) {
         const QByteArray rdata = recvExact(c, 8);
         expect(rdata == QByteArray("EFGH1234"), "read bytes match");
 
+        // Second sequential read hits the cached open read handle fast path
+        sendReq(c, SharedFolderServer::OpRead, "new.jpg", 0, 4);
+        expect(readStatus(c) == 0, "cached read ok");
+        const QByteArray rlen2 = recvExact(c, 4);
+        expect(rlen2.size() == 4 && readBe32(rlen2.constData()) == 4, "cached read len matches");
+        const QByteArray rdata2 = recvExact(c, 4);
+        expect(rdata2 == QByteArray("ABCD"), "cached read bytes match");
+
+        // Traversal attempt must still be rejected even with a cached handle open
+        sendReq(c, SharedFolderServer::OpRead, "../new.jpg", 0, 4);
+        expect(readStatus(c) == -13, "traversal read rejected with cached handle open");
+
+        // OpList inode matches OpStat inode (via cachedStableInode)
+        sendReq(c, SharedFolderServer::OpStat, "new.jpg");
+        expect(readStatus(c) == 0, "stat before list ok");
+        const QByteArray stBeforeList = recvExact(c, 25);
+        const quint64 statIno = readBe64(stBeforeList.constData() + 17);
+        sendReq(c, SharedFolderServer::OpList, "");
+        expect(readStatus(c) == 0, "list ok");
+        const QByteArray cntBuf = recvExact(c, 4);
+        const quint32 listCount = cntBuf.size() == 4 ? readBe32(cntBuf.constData()) : 0;
+        bool matchedIno = false;
+        for (quint32 i = 0; i < listCount; ++i) {
+            const QByteArray meta = recvExact(c, 29);
+            const quint32 nlen = readBe32(meta.constData() + 25);
+            const QByteArray name = recvExact(c, static_cast<int>(nlen));
+            if (name == QByteArray("new.jpg")) {
+                matchedIno = (readBe64(meta.constData() + 17) == statIno);
+            }
+        }
+        expect(matchedIno, "list inode matches stat inode");
+
         sendReq(c, SharedFolderServer::OpTruncate, "new.jpg", 4, 0);
         expect(readStatus(c) == 0, "truncate ok");
         sendReq(c, SharedFolderServer::OpStat, "new.jpg");

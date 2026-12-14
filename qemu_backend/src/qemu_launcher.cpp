@@ -102,6 +102,12 @@ bool QemuLauncher::isRunning() const {
     return m_process && m_process->state() == QProcess::Running;
 }
 
+qint64 QemuLauncher::processId() const {
+    return (m_process && m_process->state() == QProcess::Running)
+               ? m_process->processId()
+               : 0;
+}
+
 void QemuLauncher::writeData(const QByteArray& data) {
     if (m_process && m_process->state() == QProcess::Running) {
         m_process->write(data);

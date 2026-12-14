@@ -1061,6 +1061,9 @@ void MainWindow::launchRomNow(const QString &romName, const QString &romDir,
   if (m_liveFuseSharingCheckBox) {
     m_vmManager->setLiveFuseSharingEnabled(m_liveFuseSharingCheckBox->isChecked());
   }
+  if (m_autoLaunchPhotosCheckBox) {
+    m_vmManager->setAutoLaunchPhotosEnabled(m_autoLaunchPhotosCheckBox->isChecked());
+  }
   m_statusLabel->setText("Status: Starting Android");
   if (m_vmManager->startVm(romName.toStdString(), romDir.toStdString())) {
     m_activeRomName = romName;
@@ -1833,6 +1836,39 @@ void MainWindow::setupSettingsPage() {
   liveFuseStatusLayout->addWidget(m_liveFuseStatusLabel, 1);
   liveFuseStatusLayout->addWidget(m_refreshLiveFuseBtn);
   formLayout->addRow("Live mount status:", liveFuseStatusLayout);
+
+  m_autoLaunchPhotosCheckBox = new QCheckBox(
+      "Auto-launch Google Photos after boot", this);
+  m_autoLaunchPhotosCheckBox->setToolTip(
+      "Automatically opens Google Photos once Android finishes booting and ADB is ready (after DCIM/Shared mounts if enabled).");
+  const bool autoLaunchPhotos =
+      settings.value("autoLaunchPhotosEnabled", false).toBool();
+  m_autoLaunchPhotosCheckBox->setChecked(autoLaunchPhotos);
+  m_vmManager->setAutoLaunchPhotosEnabled(autoLaunchPhotos);
+  connect(m_autoLaunchPhotosCheckBox, &QCheckBox::toggled, this,
+          [this](bool enabled) {
+            QSettings s(launcherSettingsOrganization(), "Launcher");
+            s.setValue("autoLaunchPhotosEnabled", enabled);
+            if (m_vmManager) m_vmManager->setAutoLaunchPhotosEnabled(enabled);
+          });
+  formLayout->addRow("Google Photos:", m_autoLaunchPhotosCheckBox);
+
+  m_lowResourceTrayCheckBox = new QCheckBox(
+      "Low-resource mode when minimized to tray (keep uploads running)", this);
+  m_lowResourceTrayCheckBox->setToolTip(
+      "When minimized to tray: pauses VNC frame polling, puts Android's screen to sleep, lowers QEMU priority to Below Normal with Efficiency Mode, and trims cold memory pages. Automatically restored when reopened.");
+  const bool lowResTray =
+      settings.value("lowResourceTrayEnabled", true).toBool();
+  m_lowResourceTrayCheckBox->setChecked(lowResTray);
+  connect(m_lowResourceTrayCheckBox, &QCheckBox::toggled, this,
+          [this](bool enabled) {
+            QSettings s(launcherSettingsOrganization(), "Launcher");
+            s.setValue("lowResourceTrayEnabled", enabled);
+            if (!enabled && m_vmManager && m_vmManager->isLowResourceTrayMode()) {
+              m_vmManager->setLowResourceTrayMode(false);
+            }
+          });
+  formLayout->addRow("Tray Power Saving:", m_lowResourceTrayCheckBox);
 
   m_nativeSdSharingCheckBox = new QCheckBox(
       "Share folder on an offline, read-only 32 GiB FAT32 SD card", this);
@@ -3276,6 +3312,10 @@ void MainWindow::hideToTray() {
     return;
   }
   hide();
+  if (m_vmManager && m_vmManager->isVmRunning() &&
+      (!m_lowResourceTrayCheckBox || m_lowResourceTrayCheckBox->isChecked())) {
+    m_vmManager->setLowResourceTrayMode(true);
+  }
   if (m_photosMonitor && m_vmManager && m_vmManager->isVmRunning()) {
     m_photosMonitor->pollNow();
   }
@@ -3292,6 +3332,9 @@ void MainWindow::hideToTray() {
 }
 
 void MainWindow::restoreFromTray() {
+  if (m_vmManager && m_vmManager->isLowResourceTrayMode()) {
+    m_vmManager->setLowResourceTrayMode(false);
+  }
   setWindowState((windowState() & ~Qt::WindowMinimized) | Qt::WindowActive);
   show();
   raise();
@@ -3312,6 +3355,9 @@ void MainWindow::changeEvent(QEvent *event) {
 }
 
 void MainWindow::closeEvent(QCloseEvent *event) {
+  if (m_vmManager && m_vmManager->isLowResourceTrayMode()) {
+    m_vmManager->setLowResourceTrayMode(false);
+  }
   if (m_photosMonitor) {
     m_photosMonitor->stop();
   }

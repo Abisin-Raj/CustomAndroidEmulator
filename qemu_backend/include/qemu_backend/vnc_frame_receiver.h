@@ -47,6 +47,12 @@ public:
      */
     bool isConnected() const;
 
+    /**
+     * @brief Pauses or resumes framebuffer polling (keeps TCP stream connected).
+     */
+    Q_INVOKABLE void setPaused(bool paused);
+    bool isPaused() const { return m_paused; }
+
     // Returns the newest completed framebuffer and clears the one-shot
     // notification state. Intermediate frames are intentionally coalesced.
     bool takeLatestFrame(int& width, int& height, int& stride,
@@ -99,6 +105,7 @@ private:
     QString m_host = "127.0.0.1";
     quint16 m_port = 5900;
     bool m_reconnectEnabled = false;
+    bool m_paused = false;
     QElapsedTimer m_connectionClock;
     quint64 m_frameCount = 0;
     QMutex m_latestFrameMutex;

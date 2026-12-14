@@ -32,7 +32,7 @@ void VncFrameReceiver::initInThread() {
 
     m_pollTimer->setInterval(100); // Watchdog fallback if no update is in-flight
     connect(m_pollTimer, &QTimer::timeout, this, [this]() {
-        if (m_state == VncState::Connected && !m_updatePending && m_pendingRects == 0) {
+        if (!m_paused && m_state == VncState::Connected && !m_updatePending && m_pendingRects == 0) {
             requestFramebufferUpdate(true);
         }
     });
@@ -71,6 +71,28 @@ void VncFrameReceiver::disconnectFromServer() {
 
 bool VncFrameReceiver::isConnected() const {
     return m_state == VncState::Connected;
+}
+
+void VncFrameReceiver::setPaused(bool paused) {
+    if (m_paused == paused) {
+        return;
+    }
+    m_paused = paused;
+    if (m_paused) {
+        if (m_pollTimer) m_pollTimer->stop();
+        QMutexLocker locker(&m_latestFrameMutex);
+        m_latestFrame.clear();
+        m_frameNotificationPending = false;
+        LOG_QEMU_INFO("VncFrameReceiver: Paused framebuffer polling (tray low-resource mode).");
+    } else {
+        LOG_QEMU_INFO("VncFrameReceiver: Resumed framebuffer polling.");
+        if (m_pollTimer && m_state == VncState::Connected && !m_pollTimer->isActive()) {
+            m_pollTimer->start();
+        }
+        if (m_state == VncState::Connected && !m_updatePending && m_pendingRects == 0) {
+            requestFramebufferUpdate(false);
+        }
+    }
 }
 
 bool VncFrameReceiver::takeLatestFrame(int& width, int& height, int& stride,
@@ -299,7 +321,7 @@ void VncFrameReceiver::sendEncodings() {
 }
 
 void VncFrameReceiver::requestFramebufferUpdate(bool incremental) {
-    if (m_state != VncState::Connected) return;
+    if (m_paused || m_state != VncState::Connected) return;
 
     uint8_t msg[10] = {0};
     msg[0] = 3; // FramebufferUpdateRequest message type
@@ -342,7 +364,7 @@ void VncFrameReceiver::processServerMessages() {
                 m_pendingRects--;
                 if (m_pendingRects == 0) {
                     m_updatePending = false;
-                    requestFramebufferUpdate(true);
+                    if (!m_paused) requestFramebufferUpdate(true);
                 }
                 continue;
             } else if (encoding == 0) { // Raw
@@ -368,25 +390,27 @@ void VncFrameReceiver::processServerMessages() {
                                       m_frameCount, m_fbWidth, m_fbHeight,
                                       m_connectionClock.elapsed());
                     }
-                    bool notify = false;
-                    {
-                        QMutexLocker locker(&m_latestFrameMutex);
-                        m_latestFrameWidth = m_fbWidth;
-                        m_latestFrameHeight = m_fbHeight;
-                        m_latestFrameStride = m_stride;
-                        m_latestFrame = QByteArray(
-                            reinterpret_cast<const char*>(m_framebuffer.data()),
-                            static_cast<qsizetype>(m_framebuffer.size()));
-                        if (!m_frameNotificationPending) {
-                            m_frameNotificationPending = true;
-                            notify = true;
+                    if (!m_paused) {
+                        bool notify = false;
+                        {
+                            QMutexLocker locker(&m_latestFrameMutex);
+                            m_latestFrameWidth = m_fbWidth;
+                            m_latestFrameHeight = m_fbHeight;
+                            m_latestFrameStride = m_stride;
+                            m_latestFrame = QByteArray(
+                                reinterpret_cast<const char*>(m_framebuffer.data()),
+                                static_cast<qsizetype>(m_framebuffer.size()));
+                            if (!m_frameNotificationPending) {
+                                m_frameNotificationPending = true;
+                                notify = true;
+                            }
+                        }
+                        if (notify) {
+                            emit frameAvailable();
                         }
                     }
-                    if (notify) {
-                        emit frameAvailable();
-                    }
                     m_updatePending = false;
-                    requestFramebufferUpdate(true);
+                    if (!m_paused) requestFramebufferUpdate(true);
                 }
                 continue;
             } else {
@@ -407,7 +431,7 @@ void VncFrameReceiver::processServerMessages() {
             m_pendingRects = numRects;
             if (numRects == 0) {
                 m_updatePending = false;
-                requestFramebufferUpdate(true);
+                if (!m_paused) requestFramebufferUpdate(true);
             }
         } else if (msgType == 1) { // SetColourMapEntries
             if (avail < 6) break;

@@ -21,6 +21,7 @@ public:
     void stop();
     bool waitForFinished(int timeoutMs);
     bool isRunning() const;
+    qint64 processId() const;
     void writeData(const QByteArray& data);
 
 signals:

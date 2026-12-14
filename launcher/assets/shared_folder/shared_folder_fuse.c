@@ -6,6 +6,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,10 +35,12 @@
 #define CREATE_FLAG_EXCL  1U
 #define CREATE_FLAG_TRUNC 2U
 
-#define MEDIA_RW_UID 1023
-#define MEDIA_RW_GID 1023
-#define MAX_BUF      (1024 * 1024)
-#define MAX_PATH_LEN 4096
+#define MEDIA_RW_UID     1023
+#define MEDIA_RW_GID     1023
+#define MAX_BUF          (1024 * 1024)
+#define MAX_PATH_LEN     4096
+#define ENTRY_VALID_SECS 5
+#define ATTR_VALID_SECS  3
 
 static volatile sig_atomic_t g_stop = 0;
 static const char *g_host_ip = NULL;
@@ -56,6 +59,9 @@ struct inode_entry {
 static struct inode_entry *g_inodes = NULL;
 static size_t g_inode_count = 0;
 static size_t g_inode_cap = 0;
+/* Open-addressed hash index: 0 = empty, value = (index into g_inodes) + 1 */
+static size_t *g_inode_ht = NULL;
+static size_t g_inode_ht_cap = 0;
 
 struct dir_item {
     uint64_t ino;
@@ -64,6 +70,19 @@ struct dir_item {
     uint8_t is_dir;
     char *name;
 };
+
+struct dir_handle {
+    uint64_t fh;
+    uint64_t nodeid;
+    struct dir_item *items;
+    size_t count;
+    int loaded;
+};
+
+static struct dir_handle *g_dir_handles = NULL;
+static size_t g_dir_handle_count = 0;
+static size_t g_dir_handle_cap = 0;
+static uint64_t g_next_dir_fh = 1;
 
 static void on_signal(int sig) {
     (void)sig;
@@ -124,19 +143,65 @@ static int recv_all(int fd, void *buf, size_t len) {
     return 0;
 }
 
+static uint64_t hash_u64(uint64_t x) {
+    x += 0x9e3779b97f4a7c15ULL;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    return x ^ (x >> 31);
+}
+
+static void ht_insert_index(size_t *ht, size_t ht_cap, uint64_t ino, size_t idx) {
+    size_t mask = ht_cap - 1;
+    size_t pos = (size_t)hash_u64(ino) & mask;
+    while (ht[pos] != 0) {
+        pos = (pos + 1) & mask;
+    }
+    ht[pos] = idx + 1;
+}
+
+static void rebuild_inode_ht(size_t min_cap) {
+    size_t new_cap = g_inode_ht_cap ? g_inode_ht_cap : 256;
+    while (new_cap < min_cap || new_cap < g_inode_count * 2 + 16) {
+        new_cap *= 2;
+    }
+    size_t *new_ht = calloc(new_cap, sizeof(*new_ht));
+    if (!new_ht) return;
+    for (size_t i = 0; i < g_inode_count; ++i) {
+        ht_insert_index(new_ht, new_cap, g_inodes[i].ino, i);
+    }
+    free(g_inode_ht);
+    g_inode_ht = new_ht;
+    g_inode_ht_cap = new_cap;
+}
+
+static size_t find_inode_index(uint64_t ino) {
+    if (!g_inode_ht || g_inode_ht_cap == 0) {
+        return SIZE_MAX;
+    }
+    size_t mask = g_inode_ht_cap - 1;
+    size_t pos = (size_t)hash_u64(ino) & mask;
+    while (g_inode_ht[pos] != 0) {
+        size_t idx = g_inode_ht[pos] - 1;
+        if (g_inodes[idx].ino == ino) {
+            return idx;
+        }
+        pos = (pos + 1) & mask;
+    }
+    return SIZE_MAX;
+}
+
 static void register_inode(uint64_t ino, const char *rel_path) {
     if (ino == FUSE_ROOT_ID) return;
-    for (size_t i = 0; i < g_inode_count; ++i) {
-        if (g_inodes[i].ino == ino) {
-            if (strcmp(g_inodes[i].rel_path, rel_path) != 0) {
-                char *dup = strdup(rel_path);
-                if (dup) {
-                    free(g_inodes[i].rel_path);
-                    g_inodes[i].rel_path = dup;
-                }
+    size_t existing = find_inode_index(ino);
+    if (existing != SIZE_MAX) {
+        if (strcmp(g_inodes[existing].rel_path, rel_path) != 0) {
+            char *dup = strdup(rel_path);
+            if (dup) {
+                free(g_inodes[existing].rel_path);
+                g_inodes[existing].rel_path = dup;
             }
-            return;
         }
+        return;
     }
     if (g_inode_count == g_inode_cap) {
         size_t new_cap = g_inode_cap ? g_inode_cap * 2 : 128;
@@ -147,26 +212,38 @@ static void register_inode(uint64_t ino, const char *rel_path) {
     }
     char *dup = strdup(rel_path);
     if (!dup) return;
-    g_inodes[g_inode_count].ino = ino;
-    g_inodes[g_inode_count].rel_path = dup;
-    g_inode_count++;
+    size_t idx = g_inode_count++;
+    g_inodes[idx].ino = ino;
+    g_inodes[idx].rel_path = dup;
+    if (!g_inode_ht || (g_inode_count * 2) >= g_inode_ht_cap) {
+        rebuild_inode_ht(g_inode_count * 2 + 16);
+    } else {
+        ht_insert_index(g_inode_ht, g_inode_ht_cap, ino, idx);
+    }
 }
 
 static const char *lookup_inode_path(uint64_t ino) {
     if (ino == FUSE_ROOT_ID) return "";
-    for (size_t i = 0; i < g_inode_count; ++i) {
-        if (g_inodes[i].ino == ino) return g_inodes[i].rel_path;
-    }
+    size_t idx = find_inode_index(ino);
+    if (idx != SIZE_MAX) return g_inodes[idx].rel_path;
     return NULL;
 }
 
 static void remove_inode_by_path(const char *rel_path) {
+    int removed = 0;
     for (size_t i = 0; i < g_inode_count; ) {
         if (strcmp(g_inodes[i].rel_path, rel_path) == 0) {
             free(g_inodes[i].rel_path);
             g_inodes[i] = g_inodes[--g_inode_count];
+            removed = 1;
         } else {
             ++i;
+        }
+    }
+    if (removed && g_inode_ht) {
+        memset(g_inode_ht, 0, g_inode_ht_cap * sizeof(*g_inode_ht));
+        for (size_t i = 0; i < g_inode_count; ++i) {
+            ht_insert_index(g_inode_ht, g_inode_ht_cap, g_inodes[i].ino, i);
         }
     }
 }
@@ -382,6 +459,70 @@ static void free_dir_items(struct dir_item *items, size_t count) {
     free(items);
 }
 
+static uint64_t alloc_dir_handle(uint64_t nodeid) {
+    if (g_dir_handle_count == g_dir_handle_cap) {
+        size_t new_cap = g_dir_handle_cap ? g_dir_handle_cap * 2 : 16;
+        struct dir_handle *arr = realloc(g_dir_handles, new_cap * sizeof(*arr));
+        if (!arr) return 0;
+        g_dir_handles = arr;
+        g_dir_handle_cap = new_cap;
+    }
+    uint64_t fh = g_next_dir_fh++;
+    if (fh == 0) fh = g_next_dir_fh++;
+    struct dir_handle *dh = &g_dir_handles[g_dir_handle_count++];
+    dh->fh = fh;
+    dh->nodeid = nodeid;
+    dh->items = NULL;
+    dh->count = 0;
+    dh->loaded = 0;
+    return fh;
+}
+
+static struct dir_handle *find_dir_handle(uint64_t fh) {
+    if (fh == 0) return NULL;
+    for (size_t i = 0; i < g_dir_handle_count; ++i) {
+        if (g_dir_handles[i].fh == fh) return &g_dir_handles[i];
+    }
+    return NULL;
+}
+
+static void release_dir_handle(uint64_t fh) {
+    for (size_t i = 0; i < g_dir_handle_count; ++i) {
+        if (g_dir_handles[i].fh == fh) {
+            if (g_dir_handles[i].items) {
+                free_dir_items(g_dir_handles[i].items, g_dir_handles[i].count);
+            }
+            g_dir_handles[i] = g_dir_handles[--g_dir_handle_count];
+            return;
+        }
+    }
+}
+
+static void invalidate_dir_handles(uint64_t nodeid) {
+    for (size_t i = 0; i < g_dir_handle_count; ++i) {
+        if (g_dir_handles[i].nodeid == nodeid) {
+            if (g_dir_handles[i].items) {
+                free_dir_items(g_dir_handles[i].items, g_dir_handles[i].count);
+                g_dir_handles[i].items = NULL;
+                g_dir_handles[i].count = 0;
+            }
+            g_dir_handles[i].loaded = 0;
+        }
+    }
+}
+
+static void free_all_dir_handles(void) {
+    for (size_t i = 0; i < g_dir_handle_count; ++i) {
+        if (g_dir_handles[i].items) {
+            free_dir_items(g_dir_handles[i].items, g_dir_handles[i].count);
+        }
+    }
+    free(g_dir_handles);
+    g_dir_handles = NULL;
+    g_dir_handle_count = 0;
+    g_dir_handle_cap = 0;
+}
+
 static int rpc_read_once(const char *rel, uint64_t offset, uint32_t len,
                          uint8_t *dst, uint32_t *out_len) {
     int rc = rpc_send_req(OP_READ, rel, offset, len, NULL, 0);
@@ -552,8 +693,132 @@ static void handle_rename(const struct fuse_in_header *ih, uint64_t newdir,
     rc = rpc_simple_status(OP_RENAME, old_rel, 0, new_len, new_rel, new_len, 0);
     if (rc == 0) {
         rename_inode_prefix(old_rel, new_rel);
+        invalidate_dir_handles(ih->nodeid);
+        if (newdir != ih->nodeid) invalidate_dir_handles(newdir);
     }
     fuse_reply(ih->unique, rc, NULL, 0);
+}
+
+static void handle_readdir_common(const struct fuse_in_header *ih,
+                                  const struct fuse_read_in *in,
+                                  int is_plus) {
+    const char *rel = lookup_inode_path(ih->nodeid);
+    if (!rel) {
+        fuse_reply(ih->unique, -ENOENT, NULL, 0);
+        return;
+    }
+
+    struct dir_handle *dh = find_dir_handle(in->fh);
+    struct dir_item *items = NULL;
+    size_t count = 0;
+    int owns_items = 0;
+
+    if (dh && dh->nodeid == ih->nodeid) {
+        if (!dh->loaded || in->offset == 0) {
+            struct dir_item *fresh = NULL;
+            size_t fresh_count = 0;
+            int rc = rpc_list(rel, &fresh, &fresh_count);
+            if (rc < 0) {
+                fuse_reply(ih->unique, rc, NULL, 0);
+                return;
+            }
+            if (dh->items) free_dir_items(dh->items, dh->count);
+            dh->items = fresh;
+            dh->count = fresh_count;
+            dh->loaded = 1;
+        }
+        items = dh->items;
+        count = dh->count;
+    } else {
+        int rc = rpc_list(rel, &items, &count);
+        if (rc < 0) {
+            fuse_reply(ih->unique, rc, NULL, 0);
+            return;
+        }
+        owns_items = 1;
+    }
+
+    size_t max_out = in->size;
+    if (max_out > MAX_BUF) max_out = MAX_BUF;
+    uint8_t *out = malloc(max_out ? max_out : 1);
+    if (!out) {
+        if (owns_items) free_dir_items(items, count);
+        fuse_reply(ih->unique, -ENOMEM, NULL, 0);
+        return;
+    }
+
+    size_t pos = 0;
+    size_t total = count + 2;
+    for (size_t idx = (size_t)in->offset; idx < total; ++idx) {
+        const char *name;
+        uint64_t ino;
+        uint32_t dtype;
+        uint8_t is_dir = 1;
+        uint64_t fsize = 0;
+        uint64_t mtime = 0;
+        int is_dot = 0;
+
+        if (idx == 0) {
+            name = ".";
+            ino = ih->nodeid;
+            dtype = 4;
+            is_dot = 1;
+        } else if (idx == 1) {
+            name = "..";
+            ino = FUSE_ROOT_ID;
+            dtype = 4;
+            is_dot = 1;
+        } else {
+            struct dir_item *it = &items[idx - 2];
+            name = it->name;
+            ino = it->ino;
+            is_dir = it->is_dir;
+            fsize = it->size;
+            mtime = it->mtime;
+            dtype = is_dir ? 4 : 8;
+            char child[MAX_PATH_LEN];
+            if (join_child_path(rel, name, child, sizeof(child)) == 0) {
+                register_inode(ino, child);
+            }
+        }
+
+        uint32_t namelen = (uint32_t)strlen(name);
+        if (is_plus) {
+            size_t recsize = FUSE_DIRENT_ALIGN(FUSE_NAME_OFFSET_DIRENTPLUS + namelen);
+            if (pos + recsize > max_out) break;
+            struct fuse_direntplus *dp = (struct fuse_direntplus *)(out + pos);
+            memset(dp, 0, recsize);
+            if (!is_dot) {
+                /* Kernel requires entry_out.nodeid == 0 for "." and ".." */
+                dp->entry_out.nodeid = ino;
+                dp->entry_out.generation = 1;
+                dp->entry_out.entry_valid = ENTRY_VALID_SECS;
+                dp->entry_out.attr_valid = ATTR_VALID_SECS;
+                fill_attr(&dp->entry_out.attr, ino, is_dir, fsize, mtime);
+            }
+            dp->dirent.ino = ino;
+            dp->dirent.off = idx + 1;
+            dp->dirent.namelen = namelen;
+            dp->dirent.type = dtype;
+            memcpy(dp->dirent.name, name, namelen);
+            pos += recsize;
+        } else {
+            size_t recsize = FUSE_DIRENT_ALIGN(sizeof(struct fuse_dirent) + namelen);
+            if (pos + recsize > max_out) break;
+            struct fuse_dirent *de = (struct fuse_dirent *)(out + pos);
+            memset(de, 0, recsize);
+            de->ino = ino;
+            de->off = idx + 1;
+            de->namelen = namelen;
+            de->type = dtype;
+            memcpy(de->name, name, namelen);
+            pos += recsize;
+        }
+    }
+
+    if (owns_items) free_dir_items(items, count);
+    fuse_reply(ih->unique, 0, out, pos);
+    free(out);
 }
 
 static void handle_fuse_request(const uint8_t *buf, ssize_t nread) {
@@ -570,7 +835,10 @@ static void handle_fuse_request(const uint8_t *buf, ssize_t nread) {
         out.major = FUSE_KERNEL_VERSION;
         out.minor = (in->minor < 26) ? in->minor : 26;
         out.max_readahead = in->max_readahead;
-        out.flags = (in->flags & FUSE_BIG_WRITES) | (in->flags & FUSE_ASYNC_READ);
+        out.flags = (in->flags & FUSE_BIG_WRITES) |
+                    (in->flags & FUSE_ASYNC_READ) |
+                    (in->flags & FUSE_DO_READDIRPLUS) |
+                    (in->flags & FUSE_READDIRPLUS_AUTO);
         out.max_background = 16;
         out.congestion_threshold = 12;
         out.max_write = 131072;
@@ -602,7 +870,7 @@ static void handle_fuse_request(const uint8_t *buf, ssize_t nread) {
         }
         struct fuse_attr_out ao;
         memset(&ao, 0, sizeof(ao));
-        ao.attr_valid = 1;
+        ao.attr_valid = ATTR_VALID_SECS;
         fill_attr(&ao.attr, ih->nodeid, is_dir, size, mtime);
         fuse_reply(ih->unique, 0, &ao, sizeof(ao));
         break;
@@ -641,7 +909,7 @@ static void handle_fuse_request(const uint8_t *buf, ssize_t nread) {
         }
         struct fuse_attr_out ao;
         memset(&ao, 0, sizeof(ao));
-        ao.attr_valid = 1;
+        ao.attr_valid = ATTR_VALID_SECS;
         fill_attr(&ao.attr, ih->nodeid, is_dir, size, mtime);
         fuse_reply(ih->unique, 0, &ao, sizeof(ao));
         break;
@@ -678,8 +946,8 @@ static void handle_fuse_request(const uint8_t *buf, ssize_t nread) {
         memset(&eo, 0, sizeof(eo));
         eo.nodeid = ino;
         eo.generation = 1;
-        eo.entry_valid = 1;
-        eo.attr_valid = 1;
+        eo.entry_valid = ENTRY_VALID_SECS;
+        eo.attr_valid = ATTR_VALID_SECS;
         fill_attr(&eo.attr, ino, is_dir, size, mtime);
         fuse_reply(ih->unique, 0, &eo, sizeof(eo));
         break;
@@ -687,11 +955,18 @@ static void handle_fuse_request(const uint8_t *buf, ssize_t nread) {
     case FUSE_OPENDIR: {
         struct fuse_open_out oo;
         memset(&oo, 0, sizeof(oo));
-        oo.fh = ih->nodeid;
+        oo.fh = alloc_dir_handle(ih->nodeid);
         fuse_reply(ih->unique, 0, &oo, sizeof(oo));
         break;
     }
-    case FUSE_RELEASEDIR:
+    case FUSE_RELEASEDIR: {
+        if (arglen >= sizeof(struct fuse_release_in)) {
+            const struct fuse_release_in *in = (const struct fuse_release_in *)arg;
+            release_dir_handle(in->fh);
+        }
+        fuse_reply(ih->unique, 0, NULL, 0);
+        break;
+    }
     case FUSE_RELEASE:
     case FUSE_FLUSH:
     case FUSE_FSYNC:
@@ -700,65 +975,12 @@ static void handle_fuse_request(const uint8_t *buf, ssize_t nread) {
         break;
     case FUSE_READDIR: {
         const struct fuse_read_in *in = (const struct fuse_read_in *)arg;
-        const char *rel = lookup_inode_path(ih->nodeid);
-        if (!rel) {
-            fuse_reply(ih->unique, -ENOENT, NULL, 0);
-            break;
-        }
-        struct dir_item *items = NULL;
-        size_t count = 0;
-        int rc = rpc_list(rel, &items, &count);
-        if (rc < 0) {
-            fuse_reply(ih->unique, rc, NULL, 0);
-            break;
-        }
-        size_t max_out = in->size;
-        if (max_out > MAX_BUF) max_out = MAX_BUF;
-        uint8_t *out = malloc(max_out ? max_out : 1);
-        if (!out) {
-            free_dir_items(items, count);
-            fuse_reply(ih->unique, -ENOMEM, NULL, 0);
-            break;
-        }
-        size_t pos = 0;
-        size_t total = count + 2;
-        for (size_t idx = (size_t)in->offset; idx < total; ++idx) {
-            const char *name;
-            uint64_t ino;
-            uint32_t dtype;
-            if (idx == 0) {
-                name = ".";
-                ino = ih->nodeid;
-                dtype = 4;
-            } else if (idx == 1) {
-                name = "..";
-                ino = FUSE_ROOT_ID;
-                dtype = 4;
-            } else {
-                struct dir_item *it = &items[idx - 2];
-                name = it->name;
-                ino = it->ino;
-                dtype = it->is_dir ? 4 : 8;
-                char child[MAX_PATH_LEN];
-                if (join_child_path(rel, name, child, sizeof(child)) == 0) {
-                    register_inode(ino, child);
-                }
-            }
-            uint32_t namelen = (uint32_t)strlen(name);
-            size_t recsize = FUSE_DIRENT_ALIGN(sizeof(struct fuse_dirent) + namelen);
-            if (pos + recsize > max_out) break;
-            struct fuse_dirent *de = (struct fuse_dirent *)(out + pos);
-            memset(de, 0, recsize);
-            de->ino = ino;
-            de->off = idx + 1;
-            de->namelen = namelen;
-            de->type = dtype;
-            memcpy(de->name, name, namelen);
-            pos += recsize;
-        }
-        free_dir_items(items, count);
-        fuse_reply(ih->unique, 0, out, pos);
-        free(out);
+        handle_readdir_common(ih, in, 0);
+        break;
+    }
+    case FUSE_READDIRPLUS: {
+        const struct fuse_read_in *in = (const struct fuse_read_in *)arg;
+        handle_readdir_common(ih, in, 1);
         break;
     }
     case FUSE_OPEN: {
@@ -831,6 +1053,7 @@ static void handle_fuse_request(const uint8_t *buf, ssize_t nread) {
             break;
         }
         register_inode(ino, child);
+        invalidate_dir_handles(ih->nodeid);
         struct {
             struct fuse_entry_out entry;
             struct fuse_open_out open;
@@ -838,8 +1061,8 @@ static void handle_fuse_request(const uint8_t *buf, ssize_t nread) {
         memset(&resp, 0, sizeof(resp));
         resp.entry.nodeid = ino;
         resp.entry.generation = 1;
-        resp.entry.entry_valid = 1;
-        resp.entry.attr_valid = 1;
+        resp.entry.entry_valid = ENTRY_VALID_SECS;
+        resp.entry.attr_valid = ATTR_VALID_SECS;
         fill_attr(&resp.entry.attr, ino, is_dir, size, mtime);
         resp.open.fh = ino;
         fuse_reply(ih->unique, 0, &resp, sizeof(resp));
@@ -939,12 +1162,13 @@ static void handle_fuse_request(const uint8_t *buf, ssize_t nread) {
             break;
         }
         register_inode(ino, child);
+        invalidate_dir_handles(ih->nodeid);
         struct fuse_entry_out eo;
         memset(&eo, 0, sizeof(eo));
         eo.nodeid = ino;
         eo.generation = 1;
-        eo.entry_valid = 1;
-        eo.attr_valid = 1;
+        eo.entry_valid = ENTRY_VALID_SECS;
+        eo.attr_valid = ATTR_VALID_SECS;
         fill_attr(&eo.attr, ino, is_dir, size, mtime);
         fuse_reply(ih->unique, 0, &eo, sizeof(eo));
         break;
@@ -978,6 +1202,7 @@ static void handle_fuse_request(const uint8_t *buf, ssize_t nread) {
         rc = rpc_simple_status(op, child, 0, 0, NULL, 0, 0);
         if (rc == 0) {
             remove_inode_by_path(child);
+            invalidate_dir_handles(ih->nodeid);
         }
         fuse_reply(ih->unique, rc, NULL, 0);
         break;
@@ -1114,6 +1339,8 @@ int main(int argc, char **argv) {
     }
 
     free(buf);
+    free_all_dir_handles();
+    free(g_inode_ht);
     for (size_t i = 0; i < g_inode_count; ++i) free(g_inodes[i].rel_path);
     free(g_inodes);
     umount2(g_mountpoint, MNT_DETACH);

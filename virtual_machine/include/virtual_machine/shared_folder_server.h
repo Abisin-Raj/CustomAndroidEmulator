@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QHash>
 #include <QHostAddress>
 #include <QObject>
 #include <QString>
@@ -75,6 +76,7 @@ private:
                          const QByteArray& extraBytes);
     void sendStatus(QTcpSocket* socket, qint32 status);
     void removeClient(QTcpSocket* socket);
+    quint64 cachedStableInode(const QString& normalizedRel);
     void closeCachedFiles();
     void closeCachedReadFile();
     void closeCachedWriteFile();
@@ -83,8 +85,11 @@ private:
     QVector<ClientState*> m_clients;
     QFile* m_cachedReadFile = nullptr;
     QString m_cachedReadPath;
+    QString m_cachedReadRel;
     QFile* m_cachedWriteFile = nullptr;
     QString m_cachedWritePath;
+    QString m_cachedWriteRel;
+    QHash<QString, quint64> m_inodeCache;
     QTimer* m_cacheIdleTimer = nullptr;
     QString m_canonicalRoot;
     QString m_authToken;
