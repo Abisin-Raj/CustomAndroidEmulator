@@ -141,3 +141,13 @@ target_link_libraries(test_photos_upload_monitor PRIVATE
     Qt6::Core
 )
 add_test(NAME test_photos_upload_monitor COMMAND test_photos_upload_monitor)
+
+add_executable(test_shared_folder_server
+    test_shared_folder_server.cpp
+)
+target_link_libraries(test_shared_folder_server PRIVATE
+    virtual_machine
+    Qt6::Core
+    Qt6::Network
+)
+add_test(NAME test_shared_folder_server COMMAND test_shared_folder_server)

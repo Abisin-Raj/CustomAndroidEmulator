@@ -202,6 +202,12 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
           &MainWindow::onVmStateChanged);
   connect(m_vmManager, &VmManager::aotFinished, this,
           &MainWindow::onAotFinished);
+  connect(m_vmManager, &VmManager::liveFuseStatusChanged, this,
+          [this](const QString &status) {
+            if (m_liveFuseStatusLabel) m_liveFuseStatusLabel->setText(status);
+            if (m_statusLabel && !status.isEmpty())
+              m_statusLabel->setText("Status: " + status);
+          });
 
   // Connect real-time Boot Pipeline callbacks
   connect(m_vmManager->getDispatcher(), &EventDispatcher::eventDispatched, this,
@@ -1048,6 +1054,13 @@ void MainWindow::requestRomLaunch(const QString &romName, const QString &romDir,
 
 void MainWindow::launchRomNow(const QString &romName, const QString &romDir,
                               bool showErrors) {
+  if (m_sharedFolderLineEdit) {
+    const QString src = m_sharedFolderLineEdit->text().trimmed();
+    if (!src.isEmpty()) m_vmManager->setSharedFolderPath(src);
+  }
+  if (m_liveFuseSharingCheckBox) {
+    m_vmManager->setLiveFuseSharingEnabled(m_liveFuseSharingCheckBox->isChecked());
+  }
   m_statusLabel->setText("Status: Starting Android");
   if (m_vmManager->startVm(romName.toStdString(), romDir.toStdString())) {
     m_activeRomName = romName;
@@ -1377,6 +1390,9 @@ void MainWindow::onVmStateChanged(bool running) {
     }
   }
   if (running) {
+    if (m_refreshLiveFuseBtn)
+      m_refreshLiveFuseBtn->setEnabled(
+          m_liveFuseSharingCheckBox && m_liveFuseSharingCheckBox->isChecked());
     if (m_trayStopVmAction) m_trayStopVmAction->setEnabled(true);
     if (m_photosMonitor && m_vmManager) {
       m_photosMonitor->start(m_vmManager->guestAdbSerial());
@@ -1403,6 +1419,11 @@ void MainWindow::onVmStateChanged(bool running) {
     setHardwareControlsEnabled(false);
     m_sidebarList->setCurrentRow(1); // Auto-switch to live Display Viewport
   } else {
+    if (m_refreshLiveFuseBtn) m_refreshLiveFuseBtn->setEnabled(false);
+    if (m_liveFuseStatusLabel && m_liveFuseSharingCheckBox &&
+        m_liveFuseSharingCheckBox->isChecked()) {
+      m_liveFuseStatusLabel->setText("Will mount live at DCIM/Shared on next launch");
+    }
     if (m_trayStopVmAction) m_trayStopVmAction->setEnabled(false);
     if (m_photosMonitor) {
       m_photosMonitor->stop();
@@ -1764,6 +1785,55 @@ void MainWindow::setupSettingsPage() {
 
   // Offline native SD folder source (Windows -> FAT16 removable card).
   QSettings settings(launcherSettingsOrganization(), "Launcher");
+  m_liveFuseSharingCheckBox = new QCheckBox(
+      "Live mount Windows folder to DCIM/Shared (zero-copy, read/write)", this);
+  m_liveFuseSharingCheckBox->setToolTip(
+      "Streams files directly from your Windows folder over TAP/SLIRP with 0 bytes copied to persistantStorage.qcow2.\n"
+      "Deletes inside Android (including Google Photos Free up space) delete the Windows file directly.\n"
+      "Files previously imported into internal DCIM/Shared are temporarily hidden while mounted, not deleted.");
+  const bool liveFuseEnabled =
+      settings.value("liveFuseSharingEnabled", false).toBool();
+  m_liveFuseSharingCheckBox->setChecked(liveFuseEnabled);
+  m_vmManager->setLiveFuseSharingEnabled(liveFuseEnabled);
+  connect(m_liveFuseSharingCheckBox, &QCheckBox::toggled, this,
+          [this](bool enabled) {
+            QSettings s(launcherSettingsOrganization(), "Launcher");
+            s.setValue("liveFuseSharingEnabled", enabled);
+            if (m_vmManager) m_vmManager->setLiveFuseSharingEnabled(enabled);
+            if (m_liveFuseStatusLabel) {
+              m_liveFuseStatusLabel->setText(enabled
+                  ? (m_vmManager && m_vmManager->isVmRunning()
+                         ? "Applies on next VM launch"
+                         : "Will mount live at DCIM/Shared on next launch")
+                  : "Live mount disabled");
+            }
+            if (m_refreshLiveFuseBtn) {
+              m_refreshLiveFuseBtn->setEnabled(
+                  enabled && m_vmManager && m_vmManager->isVmRunning());
+            }
+            updateSharedFolderControlsEnabled();
+          });
+  formLayout->addRow("Live Folder Mount:", m_liveFuseSharingCheckBox);
+
+  auto *liveFuseStatusLayout = new QHBoxLayout();
+  m_liveFuseStatusLabel = new QLabel(
+      liveFuseEnabled ? "Will mount live at DCIM/Shared on next launch"
+                      : "Live mount disabled",
+      this);
+  m_liveFuseStatusLabel->setWordWrap(true);
+  m_refreshLiveFuseBtn = new QPushButton("Mount / Refresh", this);
+  m_refreshLiveFuseBtn->setEnabled(false);
+  m_refreshLiveFuseBtn->setToolTip(
+      "Mount or refresh the Windows folder at DCIM/Shared and trigger MediaStore scan.");
+  connect(m_refreshLiveFuseBtn, &QPushButton::clicked, this, [this]() {
+    if (m_vmManager && m_vmManager->isVmRunning()) {
+      m_vmManager->triggerLiveFuseMount();
+    }
+  });
+  liveFuseStatusLayout->addWidget(m_liveFuseStatusLabel, 1);
+  liveFuseStatusLayout->addWidget(m_refreshLiveFuseBtn);
+  formLayout->addRow("Live mount status:", liveFuseStatusLayout);
+
   m_nativeSdSharingCheckBox = new QCheckBox(
       "Share folder on an offline, read-only 32 GiB FAT32 SD card", this);
   m_syncToInternalStorageCheckBox = new QCheckBox(
@@ -1876,7 +1946,8 @@ void MainWindow::setupSettingsPage() {
               m_openSharedBtn->setEnabled(QFileInfo(text.trimmed()).isDir() &&
                   (!m_vmManager || !m_vmManager->isVmRunning()) &&
                   ((m_nativeSdSharingCheckBox && m_nativeSdSharingCheckBox->isChecked()) ||
-                   (m_syncToInternalStorageCheckBox && m_syncToInternalStorageCheckBox->isChecked())));
+                   (m_syncToInternalStorageCheckBox && m_syncToInternalStorageCheckBox->isChecked()) ||
+                   (m_liveFuseSharingCheckBox && m_liveFuseSharingCheckBox->isChecked())));
             if (m_nativeSdStatusLabel && m_nativeSdSharingCheckBox &&
                 m_nativeSdSharingCheckBox->isChecked()) {
               m_nativeSdStatusLabel->setText(text.trimmed().isEmpty()

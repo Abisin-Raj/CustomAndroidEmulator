@@ -66,9 +66,11 @@ if(WIN32)
 
     set(NATIVE_SD_TOOLS_DIR "$<TARGET_FILE_DIR:launcher>/native_sd_tools")
     set(NATIVE_SD_RUNTIME_DIR "$<TARGET_FILE_DIR:launcher>/native_sd")
+    set(SHARED_FOLDER_RUNTIME_DIR "$<TARGET_FILE_DIR:launcher>/shared_folder")
     add_custom_command(TARGET launcher POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory "${NATIVE_SD_TOOLS_DIR}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${NATIVE_SD_RUNTIME_DIR}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${SHARED_FOLDER_RUNTIME_DIR}"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${MTOOLS_MFORMAT_EXECUTABLE}" "${NATIVE_SD_TOOLS_DIR}/mformat.exe"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -96,5 +98,8 @@ if(WIN32)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/assets/native_sd/virt_native_sd_slot2.dtb"
             "${NATIVE_SD_RUNTIME_DIR}/virt_native_sd_slot2.dtb"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/shared_folder/shared_folder_fuse"
+            "${SHARED_FOLDER_RUNTIME_DIR}/shared_folder_fuse"
         VERBATIM)
 endif()

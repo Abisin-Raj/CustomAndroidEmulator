@@ -24,6 +24,9 @@ namespace qemu_backend {
     class VncFrameReceiver; 
     class TapDhcpServer;
 }
+namespace virtual_machine {
+    class SharedFolderServer;
+}
 
 class VmManager : public QObject {
     Q_OBJECT
@@ -44,8 +47,11 @@ public:
     QString sharedFolderPath() const { return m_sharedFolderPath; }
     void setNativeSdSharingEnabled(bool enabled) { m_nativeSdSharingEnabled = enabled; }
     void setNativeSdImagePath(const QString& path) { m_nativeSdImagePath = path; }
+    void setLiveFuseSharingEnabled(bool enabled) { m_liveFuseSharingEnabled = enabled; }
+    bool isLiveFuseSharingEnabled() const { return m_liveFuseSharingEnabled; }
     void setDisposableDevelopmentStorage(bool enabled) { m_disposableDevelopmentStorage = enabled; }
     void triggerSharedFolderSync();
+    void triggerLiveFuseMount();
 
     /**
      * @brief Requests an asynchronous clean VM shutdown (SYS_OFF with QMP quit fallback).
@@ -86,6 +92,7 @@ signals:
     void vmStateChanged(bool running);
     void vmFinished(int exitCode);
     void aotFinished(bool success, const QString& summary);
+    void liveFuseStatusChanged(const QString& status);
     void frameReady(int width, int height, int stride, const uint8_t* pixels);
     void frameBufferReady(int width, int height, int stride, const QByteArray& pixels);
 
@@ -102,6 +109,9 @@ private:
     void tryApplyGuestStayAwakeSettings();
     void runGuestStayAwakeStep(int step);
     void stopGuestStayAwakeController();
+    bool startSharedFolderServer(bool useTapDhcp);
+    void stopSharedFolderServer();
+    void runLiveFuseMountStep(int step);
     void teardownRuntimeConnections();
     bool tryQmpQuit(int waitMs = 5000);
     void finishStopSequence(int qmpWaitMs = 5000);
@@ -167,6 +177,16 @@ public:
     QString guestAdbSerial() const { return m_guestControlHost + QStringLiteral(":5555"); }
 private:
     bool m_nativeSdSharingEnabled = false;
+    bool m_liveFuseSharingEnabled = false;
+    bool m_liveFuseMounted = false;
+    bool m_liveFuseBinaryPushed = false;
+    QString m_liveFuseGuestHostIp;
+    quint16 m_liveFusePort = 0;
+    QString m_liveFuseToken;
+    QThread* m_sharedServerThread = nullptr;
+    virtual_machine::SharedFolderServer* m_sharedServer = nullptr;
+    class QProcess* m_liveFuseProcess = nullptr;
+    QTimer* m_liveFuseRetryTimer = nullptr;
     bool m_disposableDevelopmentStorage = false;
     std::unique_ptr<QLockFile> m_storageLock;
     class QFileSystemWatcher* m_sharedWatcher = nullptr;

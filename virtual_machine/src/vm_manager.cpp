@@ -15,6 +15,8 @@
 #include "qemu_backend/smc_interceptor.h"
 #include "qemu_backend/vnc_frame_receiver.h"
 #include "qemu_backend/tap_dhcp_server.h"
+#include "virtual_machine/shared_folder_server.h"
+#include "core/runtime_asset_manifest.h"
 #include "src/runtime/android_drm_pixel_source.h"
 #include "src/runtime/drm_scanout_tracker.h"
 #include "src/runtime/guest_input_bridge.h"
@@ -22,6 +24,7 @@
 #include "virtual_machine/vm_configuration_builder.h"
 #include "virtual_machine/android_storage_manager.h"
 #include "virtual_machine/vm_profile.h"
+#include <QCoreApplication>
 #include <QDir>
 #include <QDateTime>
 #include <QDirIterator>
@@ -74,6 +77,33 @@ std::string findQemuImgPath(const std::string &qemuExePath) {
   return found.isEmpty() ? "" : found.toStdString();
 }
 
+QString findAdbExecutable() {
+  QString adb = QStandardPaths::findExecutable(QStringLiteral("adb.exe"));
+  if (!adb.isEmpty()) return QDir::cleanPath(adb);
+  adb = QStandardPaths::findExecutable(QStringLiteral("adb"));
+  if (!adb.isEmpty()) return QDir::cleanPath(adb);
+  const QString localAppData = qEnvironmentVariable("LOCALAPPDATA").trimmed();
+  QStringList fallbacks;
+  if (!localAppData.isEmpty()) {
+    fallbacks << QDir(localAppData).filePath(QStringLiteral("Android/Sdk/platform-tools/adb.exe"));
+  }
+  fallbacks << QDir::home().filePath(QStringLiteral("platform-tools/adb.exe"));
+  for (const QString& candidate : fallbacks) {
+    if (QFileInfo::exists(candidate)) return QDir::cleanPath(candidate);
+  }
+  return {};
+}
+
+QString resolveSharedFolderFuseBinary() {
+  const QString runtimeCandidate = QDir(core::RuntimeAssetManifest::runtimeDirectory())
+      .filePath(QStringLiteral("shared_folder/shared_folder_fuse"));
+  if (QFileInfo(runtimeCandidate).isFile()) return QDir::cleanPath(runtimeCandidate);
+  const QString appDirCandidate = QDir(QCoreApplication::applicationDirPath())
+      .filePath(QStringLiteral("shared_folder/shared_folder_fuse"));
+  if (QFileInfo(appDirCandidate).isFile()) return QDir::cleanPath(appDirCandidate);
+  return {};
+}
+
 } // namespace
 
 VmManager::VmManager(QObject *parent)
@@ -113,6 +143,14 @@ VmManager::VmManager(QObject *parent)
       m_guestAwakeRetryTimer->setInterval(10000);
     }
     tryApplyGuestStayAwakeSettings();
+  });
+  m_liveFuseRetryTimer = new QTimer(this);
+  m_liveFuseRetryTimer->setInterval(15000);
+  connect(m_liveFuseRetryTimer, &QTimer::timeout, this, [this]() {
+    if (m_liveFuseSharingEnabled && !m_liveFuseMounted && m_guestAdbRootDone &&
+        m_launcher && m_launcher->isRunning()) {
+      triggerLiveFuseMount();
+    }
   });
   m_vncReceiver->moveToThread(m_vncThread);
   connect(m_vncThread, &QThread::started, m_vncReceiver,
@@ -710,6 +748,17 @@ bool VmManager::startVm(const std::string &romName,
     LOG_QEMU_INFO("VmManager: QEMU process started {} ms after launch sequence began.",
                   m_timer.elapsed());
     m_storageLock = std::move(selectedStorageLock);
+    m_liveFuseMounted = false;
+    m_liveFuseBinaryPushed = false;
+    if (m_liveFuseSharingEnabled) {
+      if (!startSharedFolderServer(useTapDhcp)) {
+        emit liveFuseStatusChanged(QStringLiteral("Live share server failed to start"));
+      } else {
+        emit liveFuseStatusChanged(QStringLiteral("Live share server ready; waiting for Android boot..."));
+      }
+    } else {
+      stopSharedFolderServer();
+    }
 
     // 7. Connect VNC on its normal port or a process-scoped development port.
     if (m_vncReceiver) {
@@ -837,6 +886,7 @@ bool VmManager::startVm(const std::string &romName,
       m_sharedSyncThread.join();
     }
     stopGuestStayAwakeController();
+    stopSharedFolderServer();
     stopDrmWorker();
     if (m_angleServer) {
       m_angleServer->Stop();
@@ -1086,6 +1136,12 @@ bool VmManager::startVm(const std::string &romName,
           m_guestAwakeRetryTimer->start();
       }
       LOG_QEMU_INFO("VmManager: Synced Android guest UTC clock for HTTPS/network validation.");
+      if (m_liveFuseSharingEnabled && m_liveFusePort != 0) {
+        triggerLiveFuseMount();
+        if (m_liveFuseRetryTimer && !m_liveFuseMounted && !m_liveFuseRetryTimer->isActive()) {
+          m_liveFuseRetryTimer->start();
+        }
+      }
       return;
     }
 
@@ -1152,6 +1208,10 @@ bool VmManager::startVm(const std::string &romName,
               if (step >= 6) {
                 m_guestClockSyncRetries = 0;
               }
+              if (step == 8) {
+                runGuestStayAwakeStep(10);
+                return;
+              }
               runGuestStayAwakeStep(step + 1);
             });
     connect(process, &QProcess::errorOccurred, this,
@@ -1185,6 +1245,270 @@ bool VmManager::startVm(const std::string &romName,
     m_guestAdbRootDone = false;
     m_guestClockSynced = false;
     m_guestClockSyncRetries = 0;
+  }
+
+  bool VmManager::startSharedFolderServer(bool useTapDhcp) {
+    stopSharedFolderServer();
+    const QString root = m_sharedFolderPath.trimmed();
+    if (root.isEmpty() || !QFileInfo(root).isDir()) {
+      LOG_QEMU_WARN("VmManager: Live FUSE sharing enabled, but shared folder '{}' does not exist.",
+                    root.toStdString());
+      return false;
+    }
+
+    QHostAddress bindAddr = QHostAddress::LocalHost;
+    QHostAddress allowedClient = QHostAddress::LocalHost;
+    QString guestHostIp = QStringLiteral("10.0.2.2");
+    if (useTapDhcp && m_tapDhcpServer) {
+      const QHostAddress gw = m_tapDhcpServer->gatewayIp();
+      const QHostAddress cli = m_tapDhcpServer->clientIp();
+      if (!gw.isNull()) {
+        bindAddr = gw;
+        guestHostIp = gw.toString();
+      }
+      if (!cli.isNull()) {
+        allowedClient = cli;
+      }
+    }
+
+    m_sharedServerThread = new QThread(this);
+    m_sharedServer = new virtual_machine::SharedFolderServer();
+    m_sharedServer->moveToThread(m_sharedServerThread);
+    connect(m_sharedServerThread, &QThread::finished,
+            m_sharedServer, &QObject::deleteLater);
+    m_sharedServerThread->start();
+
+    bool ok = false;
+    quint16 boundPort = 0;
+    QString token;
+    QString error;
+    QMetaObject::invokeMethod(
+        m_sharedServer,
+        [srv = m_sharedServer, root, bindAddr, allowedClient, &ok, &boundPort, &token, &error]() {
+          ok = srv->start(root, bindAddr, 0, allowedClient, true, &error);
+          if (ok) {
+            boundPort = srv->serverPort();
+            token = srv->authToken();
+          }
+        },
+        Qt::BlockingQueuedConnection);
+
+    if (!ok || boundPort == 0 || token.isEmpty()) {
+      LOG_QEMU_ERROR("VmManager: SharedFolderServer failed to start: {}",
+                     error.toStdString());
+      stopSharedFolderServer();
+      return false;
+    }
+
+    m_liveFuseGuestHostIp = guestHostIp;
+    m_liveFusePort = boundPort;
+    m_liveFuseToken = token;
+    return true;
+  }
+
+  void VmManager::stopSharedFolderServer() {
+    if (m_liveFuseRetryTimer) {
+      m_liveFuseRetryTimer->stop();
+    }
+    if (m_liveFuseProcess && m_liveFuseProcess->state() != QProcess::NotRunning) {
+      m_liveFuseProcess->kill();
+    }
+    m_liveFuseProcess = nullptr;
+    m_liveFuseMounted = false;
+    m_liveFuseBinaryPushed = false;
+    m_liveFusePort = 0;
+    m_liveFuseToken.clear();
+    m_liveFuseGuestHostIp.clear();
+
+    if (m_sharedServer && m_sharedServerThread) {
+      QMetaObject::invokeMethod(m_sharedServer, [srv = m_sharedServer]() {
+        srv->stop();
+      }, Qt::BlockingQueuedConnection);
+      m_sharedServer = nullptr;
+    }
+    if (m_sharedServerThread) {
+      m_sharedServerThread->quit();
+      m_sharedServerThread->wait(2000);
+      delete m_sharedServerThread;
+      m_sharedServerThread = nullptr;
+    }
+  }
+
+  void VmManager::triggerLiveFuseMount() {
+    if (!m_liveFuseSharingEnabled || !m_launcher || !m_launcher->isRunning()) {
+      return;
+    }
+    if (m_liveFusePort == 0 || m_liveFuseToken.isEmpty() || m_liveFuseGuestHostIp.isEmpty()) {
+      emit liveFuseStatusChanged(QStringLiteral("Live share server is not running"));
+      return;
+    }
+    if (m_liveFuseProcess) {
+      return;
+    }
+    runLiveFuseMountStep(m_liveFuseBinaryPushed ? 1 : 0);
+  }
+
+  void VmManager::runLiveFuseMountStep(int step) {
+    if (m_liveFuseProcess || !m_launcher || !m_launcher->isRunning() ||
+        m_liveFusePort == 0 || m_liveFuseToken.isEmpty()) {
+      return;
+    }
+
+    const QString adb = findAdbExecutable();
+    if (adb.isEmpty()) {
+      emit liveFuseStatusChanged(QStringLiteral("Live share waiting: adb.exe not found"));
+      return;
+    }
+    const QString serial = guestAdbSerial();
+    auto* process = new QProcess(this);
+    m_liveFuseProcess = process;
+    const uint64_t stepGen = m_vmGeneration;
+
+    QByteArray stdinPayload;
+    QStringList args;
+    if (step == 0) {
+      const QString fuseBin = resolveSharedFolderFuseBinary();
+      if (fuseBin.isEmpty()) {
+        m_liveFuseProcess = nullptr;
+        process->deleteLater();
+        LOG_QEMU_ERROR("VmManager: Bundled shared_folder_fuse binary is missing.");
+        emit liveFuseStatusChanged(QStringLiteral("Live share failed: guest binary missing"));
+        return;
+      }
+      args << QStringLiteral("-s") << serial << QStringLiteral("push")
+           << fuseBin << QStringLiteral("/data/local/tmp/shared_folder_fuse");
+      emit liveFuseStatusChanged(QStringLiteral("Uploading FUSE helper to Android..."));
+    } else {
+      static const QRegularExpression kHexOnly(QStringLiteral("^[0-9a-f]{32,128}$"));
+      static const QRegularExpression kIpOnly(QStringLiteral("^[0-9.]+$"));
+      if (!kHexOnly.match(m_liveFuseToken).hasMatch() ||
+          !kIpOnly.match(m_liveFuseGuestHostIp).hasMatch()) {
+        m_liveFuseProcess = nullptr;
+        process->deleteLater();
+        emit liveFuseStatusChanged(QStringLiteral("Live share failed: invalid session config"));
+        return;
+      }
+      args << QStringLiteral("-s") << serial << QStringLiteral("shell")
+           << QStringLiteral("sh");
+      const QString script = QStringLiteral(
+          "if [ \"$(id -u)\" -ne 0 ]; then echo 'ERR:NOT_ROOT'; exit 0; fi\n"
+          "if [ ! -d /mnt/user/0/emulated/0/DCIM ] || [ ! -d /mnt/pass_through/0/emulated/0/DCIM ]; then\n"
+          "  echo 'ERR:STORAGE_NOT_READY'\n"
+          "  exit 0\n"
+          "fi\n"
+          "chmod 755 /data/local/tmp/shared_folder_fuse\n"
+          "if grep -q ' /mnt/hostshared fuse ' /proc/mounts && pidof shared_folder_fuse >/dev/null 2>&1; then\n"
+          "  mkdir -p /mnt/user/0/emulated/0/DCIM/Shared /mnt/pass_through/0/emulated/0/DCIM/Shared 2>/dev/null || true\n"
+          "  if ! grep -q ' /mnt/user/0/emulated/0/DCIM/Shared fuse ' /proc/mounts; then\n"
+          "    mount --bind /mnt/hostshared /mnt/user/0/emulated/0/DCIM/Shared || { echo 'ERR:BIND_USER_FAILED'; exit 0; }\n"
+          "  fi\n"
+          "  if ! grep -q ' /mnt/pass_through/0/emulated/0/DCIM/Shared fuse ' /proc/mounts; then\n"
+          "    mount --bind /mnt/hostshared /mnt/pass_through/0/emulated/0/DCIM/Shared || { echo 'ERR:BIND_PASS_FAILED'; exit 0; }\n"
+          "  fi\n"
+          "  content call --uri content://media --method scan_file --arg /storage/emulated/0/DCIM/Shared >/dev/null 2>&1 || true\n"
+          "  echo 'OK:REFRESHED'\n"
+          "  exit 0\n"
+          "fi\n"
+          "for p in /mnt/user/0/emulated/0/DCIM/Shared /mnt/pass_through/0/emulated/0/DCIM/Shared /mnt/hostshared; do\n"
+          "  for i in 1 2 3 4; do umount -l \"$p\" 2>/dev/null || break; done\n"
+          "done\n"
+          "OLD=$(pidof shared_folder_fuse || true)\n"
+          "if [ -n \"$OLD\" ]; then kill -9 $OLD 2>/dev/null || true; sleep 1; fi\n"
+          "mkdir -p /mnt/hostshared /data/media/0/DCIM/Shared /mnt/user/0/emulated/0/DCIM/Shared /mnt/pass_through/0/emulated/0/DCIM/Shared\n"
+          "chmod 755 /mnt/hostshared\n"
+          "umask 077\n"
+          "printf '%s\\n' '%1' > /data/local/tmp/.hs_tok\n"
+          "setsid /data/local/tmp/shared_folder_fuse %2 %3 /mnt/hostshared < /data/local/tmp/.hs_tok >/data/local/tmp/shared_folder_fuse.log 2>&1 &\n"
+          "for i in 1 2 3 4 5 6 7 8 9 10 11 12; do\n"
+          "  if grep -q ' /mnt/hostshared fuse ' /proc/mounts; then break; fi\n"
+          "  sleep 0.2\n"
+          "done\n"
+          "rm -f /data/local/tmp/.hs_tok\n"
+          "if ! grep -q ' /mnt/hostshared fuse ' /proc/mounts; then\n"
+          "  echo 'ERR:MOUNT_FAILED'\n"
+          "  head -n 5 /data/local/tmp/shared_folder_fuse.log 2>/dev/null || true\n"
+          "  exit 0\n"
+          "fi\n"
+          "mount --make-private /mnt/hostshared 2>/dev/null || true\n"
+          "mount --bind /mnt/hostshared /mnt/user/0/emulated/0/DCIM/Shared || { echo 'ERR:BIND_USER_FAILED'; exit 0; }\n"
+          "mount --bind /mnt/hostshared /mnt/pass_through/0/emulated/0/DCIM/Shared || { echo 'ERR:BIND_PASS_FAILED'; exit 0; }\n"
+          "content call --uri content://media --method scan_file --arg /storage/emulated/0/DCIM/Shared >/dev/null 2>&1 || true\n"
+          "echo 'OK:MOUNTED'\n")
+          .arg(m_liveFuseToken, m_liveFuseGuestHostIp)
+          .arg(m_liveFusePort);
+      stdinPayload = script.toUtf8();
+      emit liveFuseStatusChanged(QStringLiteral("Mounting Windows folder at DCIM/Shared..."));
+    }
+
+    if (!stdinPayload.isEmpty()) {
+      connect(process, &QProcess::started, this, [process, stdinPayload]() {
+        process->write(stdinPayload);
+        process->closeWriteChannel();
+      });
+    }
+    connect(process,
+            qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+            [this, process, step, stepGen](int exitCode, QProcess::ExitStatus status) {
+              const QString out = QString::fromUtf8(process->readAllStandardOutput());
+              const QString err = QString::fromUtf8(process->readAllStandardError());
+              if (m_liveFuseProcess == process) m_liveFuseProcess = nullptr;
+              process->deleteLater();
+              if (stepGen != m_vmGeneration || !m_launcher || !m_launcher->isRunning()) {
+                return;
+              }
+              if (status != QProcess::NormalExit || exitCode != 0) {
+                LOG_QEMU_WARN("VmManager: Live FUSE step {} failed (rc={}): {}",
+                              step, exitCode, (err + out).trimmed().toStdString());
+                emit liveFuseStatusChanged(QStringLiteral("Waiting for ADB to mount DCIM/Shared..."));
+                if (m_liveFuseRetryTimer && !m_liveFuseMounted && !m_liveFuseRetryTimer->isActive()) {
+                  m_liveFuseRetryTimer->start();
+                }
+                return;
+              }
+              if (step == 0) {
+                m_liveFuseBinaryPushed = true;
+                runLiveFuseMountStep(1);
+                return;
+              }
+              if (out.contains(QStringLiteral("OK:MOUNTED")) ||
+                  out.contains(QStringLiteral("OK:REFRESHED"))) {
+                m_liveFuseMounted = true;
+                if (m_liveFuseRetryTimer) m_liveFuseRetryTimer->stop();
+                const bool refreshed = out.contains(QStringLiteral("OK:REFRESHED"));
+                LOG_QEMU_INFO("VmManager: Live Windows folder {} at DCIM/Shared.",
+                              refreshed ? "refreshed" : "mounted");
+                emit liveFuseStatusChanged(
+                    refreshed ? QStringLiteral("Mounted at DCIM/Shared (refreshed)")
+                              : QStringLiteral("Mounted live (read/write) at DCIM/Shared"));
+                return;
+              }
+              LOG_QEMU_WARN("VmManager: Live FUSE mount returned: {}",
+                            (out + err).trimmed().toStdString());
+              if (out.contains(QStringLiteral("ERR:STORAGE_NOT_READY"))) {
+                emit liveFuseStatusChanged(QStringLiteral("Waiting for Android storage to mount..."));
+              } else if (out.contains(QStringLiteral("ERR:NOT_ROOT"))) {
+                emit liveFuseStatusChanged(QStringLiteral("Waiting for root ADB..."));
+              } else {
+                emit liveFuseStatusChanged(QStringLiteral("Mount failed (will retry): %1")
+                                               .arg(out.trimmed().left(80)));
+              }
+              if (m_liveFuseRetryTimer && !m_liveFuseMounted && !m_liveFuseRetryTimer->isActive()) {
+                m_liveFuseRetryTimer->start();
+              }
+            });
+    connect(process, &QProcess::errorOccurred, this,
+            [this, process, stepGen](QProcess::ProcessError error) {
+              if (error != QProcess::FailedToStart || m_liveFuseProcess != process) return;
+              m_liveFuseProcess = nullptr;
+              process->deleteLater();
+              if (stepGen == m_vmGeneration) {
+                emit liveFuseStatusChanged(QStringLiteral("Live share failed: could not start adb"));
+              }
+            });
+    QTimer::singleShot(25000, process, [process]() {
+      if (process->state() != QProcess::NotRunning) process->kill();
+    });
+    process->start(adb, args);
   }
 
   bool VmManager::isVmRunning() const {

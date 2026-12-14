@@ -1,10 +1,12 @@
 add_library(virtual_machine STATIC
     include/virtual_machine/android_storage_manager.h
+    include/virtual_machine/shared_folder_server.h
     include/virtual_machine/vm_profile.h
     include/virtual_machine/vm_configuration_builder.h
     include/virtual_machine/vm_manager.h
     src/vm_profile.cpp
     src/android_storage_manager.cpp
+    src/shared_folder_server.cpp
     src/vm_configuration_builder.cpp
     src/vm_manager.cpp
 )
