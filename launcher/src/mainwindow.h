@@ -13,12 +13,15 @@
 #include <QCheckBox>
 #include <QProgressBar>
 #include <QCloseEvent>
+#include <QEvent>
 #include <QList>
 #include <QProcess>
+#include <QSystemTrayIcon>
 #include <QThread>
 #include <QStringList>
 #include <functional>
 #include <memory>
+#include "photos_upload_monitor.h"
 #include "rom_manager/rom_manager.h"
 #include "virtual_machine/vm_manager.h"
 #include "boot_events/event_types.h"
@@ -33,6 +36,7 @@ public:
 
 protected:
     void closeEvent(QCloseEvent* event) override;
+    void changeEvent(QEvent* event) override;
 
 private slots:
     void onSidebarSelectionChanged(QListWidgetItem* current, QListWidgetItem* previous);
@@ -96,6 +100,10 @@ private:
     };
 
     void setupUi();
+    void setupSystemTray();
+    void hideToTray();
+    void restoreFromTray();
+    void updateTrayPhotosStatus(const PhotosUploadMonitor::Status& status);
     void setupDashboardPage();
     void setupDisplayPage();
     void setupRomsPage();
@@ -237,4 +245,11 @@ private:
     
     // Status Bar
     QLabel* m_statusLabel = nullptr;
+
+    // System Tray & Google Photos Upload Monitor
+    QSystemTrayIcon* m_trayIcon = nullptr;
+    QAction* m_trayPhotosAction = nullptr;
+    QAction* m_trayStopVmAction = nullptr;
+    PhotosUploadMonitor* m_photosMonitor = nullptr;
+    bool m_shownTrayHint = false;
 };

@@ -12,6 +12,7 @@
 #include "sd_card_image_preparer.h"
 #include "virtual_machine/android_storage_manager.h"
 #include <QCoreApplication>
+#include <QAction>
 #include <QDesktopServices>
 #include <QDir>
 #include <QDirIterator>
@@ -29,8 +30,13 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QIcon>
+#include <QMenu>
 #include <QMetaObject>
 #include <QMessageBox>
+#include <QPainter>
+#include <QPen>
+#include <QPixmap>
 #include <QPointer>
 #include <QProcess>
 #include <QProgressDialog>
@@ -119,6 +125,40 @@ QString graphicsDisplayName(const std::string &mode) {
   return "SwiftShader";
 }
 
+QIcon createEmulatorAppIcon() {
+  QIcon icon;
+  for (int sz : {16, 32, 64}) {
+    QPixmap pm(sz, sz);
+    pm.fill(Qt::transparent);
+    QPainter painter(&pm);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    const qreal margin = sz * 0.08;
+    const QRectF badge(margin, margin, sz - 2 * margin, sz - 2 * margin);
+    const qreal radius = sz * 0.22;
+    painter.setPen(QPen(QColor("#4CC2D0"), sz >= 32 ? 2.0 : 1.0));
+    painter.setBrush(QColor("#181818"));
+    painter.drawRoundedRect(badge, radius, radius);
+
+    const qreal pw = sz * 0.40;
+    const qreal ph = sz * 0.60;
+    const QRectF phone((sz - pw) * 0.5, (sz - ph) * 0.5, pw, ph);
+    painter.setPen(QPen(QColor("#60CDFF"), sz >= 32 ? 1.5 : 1.0));
+    painter.setBrush(QColor("#0078D4"));
+    painter.drawRoundedRect(phone, sz * 0.07, sz * 0.07);
+
+    const qreal inset = sz * 0.06;
+    const QRectF screen = phone.adjusted(inset, inset * 1.1, -inset, -inset * 1.3);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor("#6CCB5F"));
+    painter.drawRoundedRect(screen, sz * 0.03, sz * 0.03);
+
+    painter.end();
+    icon.addPixmap(pm);
+  }
+  return icon;
+}
+
 QString defaultSdStorageDirectory() {
   QString root = QStandardPaths::writableLocation(
       QStandardPaths::AppLocalDataLocation);
@@ -180,6 +220,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
           &VmManager::sendKeyEvent);
 
   setupUi();
+  setupSystemTray();
   LOG_LAUNCHER_INFO("MainWindow startup stage: UI constructed");
   refreshSnapshotsList();
   LOG_LAUNCHER_INFO("MainWindow startup stage: snapshot scan dispatched");
@@ -192,6 +233,12 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
 }
 
 MainWindow::~MainWindow() {
+  if (m_photosMonitor) {
+    m_photosMonitor->stop();
+  }
+  if (m_trayIcon) {
+    m_trayIcon->hide();
+  }
   if (m_internalStorageImportThread) {
     m_internalStorageImportThread->wait();
     delete m_internalStorageImportThread;
@@ -1330,6 +1377,10 @@ void MainWindow::onVmStateChanged(bool running) {
     }
   }
   if (running) {
+    if (m_trayStopVmAction) m_trayStopVmAction->setEnabled(true);
+    if (m_photosMonitor && m_vmManager) {
+      m_photosMonitor->start(m_vmManager->guestAdbSerial());
+    }
     if (m_rebootVmBtn) m_rebootVmBtn->setEnabled(true);
     m_statusLabel->setText("Status: Virtual Machine Active");
     m_launchBtn->setText("Stop VM");
@@ -1352,6 +1403,10 @@ void MainWindow::onVmStateChanged(bool running) {
     setHardwareControlsEnabled(false);
     m_sidebarList->setCurrentRow(1); // Auto-switch to live Display Viewport
   } else {
+    if (m_trayStopVmAction) m_trayStopVmAction->setEnabled(false);
+    if (m_photosMonitor) {
+      m_photosMonitor->stop();
+    }
     if (m_rebootVmBtn) m_rebootVmBtn->setEnabled(false);
     m_statusLabel->setText("Status: Ready");
     m_launchBtn->setText("Launch");
@@ -3086,13 +3141,119 @@ void MainWindow::refreshLogPanel() {
   }
 }
 
+void MainWindow::setupSystemTray() {
+  const QIcon appIcon = createEmulatorAppIcon();
+  setWindowIcon(appIcon);
+
+  m_photosMonitor = new PhotosUploadMonitor(this);
+  connect(m_photosMonitor, &PhotosUploadMonitor::statusChanged, this,
+          &MainWindow::updateTrayPhotosStatus);
+
+  if (!QSystemTrayIcon::isSystemTrayAvailable()) {
+    LOG_LAUNCHER_INFO("System tray is not available; minimize-to-tray disabled.");
+    return;
+  }
+
+  m_trayIcon = new QSystemTrayIcon(appIcon, this);
+  auto *trayMenu = new QMenu(this);
+
+  auto *showAction = trayMenu->addAction("Show Emulator");
+  connect(showAction, &QAction::triggered, this, &MainWindow::restoreFromTray);
+
+  trayMenu->addSeparator();
+  m_trayPhotosAction = trayMenu->addAction("Photos: VM stopped");
+  m_trayPhotosAction->setEnabled(false);
+
+  trayMenu->addSeparator();
+  m_trayStopVmAction = trayMenu->addAction("Stop VM");
+  m_trayStopVmAction->setEnabled(m_vmManager && m_vmManager->isVmRunning());
+  connect(m_trayStopVmAction, &QAction::triggered, this, [this]() {
+    if (m_vmManager && m_vmManager->isVmRunning()) {
+      m_statusLabel->setText("Status: Stopping virtual machine...");
+      m_vmManager->stopVm();
+    }
+  });
+
+  auto *quitAction = trayMenu->addAction("Quit");
+  connect(quitAction, &QAction::triggered, this, &MainWindow::close);
+
+  m_trayIcon->setContextMenu(trayMenu);
+  connect(m_trayIcon, &QSystemTrayIcon::activated, this,
+          [this](QSystemTrayIcon::ActivationReason reason) {
+            if (reason == QSystemTrayIcon::DoubleClick ||
+                reason == QSystemTrayIcon::Trigger) {
+              restoreFromTray();
+            }
+          });
+
+  updateTrayPhotosStatus(m_photosMonitor->currentStatus());
+  m_trayIcon->show();
+}
+
+void MainWindow::updateTrayPhotosStatus(
+    const PhotosUploadMonitor::Status &status) {
+  if (m_trayPhotosAction) {
+    m_trayPhotosAction->setText(status.formatSummary());
+  }
+  if (m_trayIcon) {
+    m_trayIcon->setToolTip(status.formatTrayTooltip());
+  }
+}
+
+void MainWindow::hideToTray() {
+  if (!m_trayIcon || !m_trayIcon->isVisible()) {
+    return;
+  }
+  hide();
+  if (m_photosMonitor && m_vmManager && m_vmManager->isVmRunning()) {
+    m_photosMonitor->pollNow();
+  }
+  if (!m_shownTrayHint) {
+    m_shownTrayHint = true;
+    const QString message =
+        (m_vmManager && m_vmManager->isVmRunning())
+            ? QStringLiteral(
+                  "Still running in the system tray. Hover this icon for Photos upload status.")
+            : QStringLiteral("Minimized to the system tray.");
+    m_trayIcon->showMessage(QStringLiteral("Custom Android Emulator"), message,
+                            QSystemTrayIcon::Information, 3000);
+  }
+}
+
+void MainWindow::restoreFromTray() {
+  setWindowState((windowState() & ~Qt::WindowMinimized) | Qt::WindowActive);
+  show();
+  raise();
+  activateWindow();
+}
+
+void MainWindow::changeEvent(QEvent *event) {
+  if (event->type() == QEvent::WindowStateChange && isMinimized() &&
+      m_trayIcon && m_trayIcon->isVisible() &&
+      QSystemTrayIcon::isSystemTrayAvailable()) {
+    QTimer::singleShot(0, this, [this]() {
+      if (isMinimized()) {
+        hideToTray();
+      }
+    });
+  }
+  QMainWindow::changeEvent(event);
+}
+
 void MainWindow::closeEvent(QCloseEvent *event) {
+  if (m_photosMonitor) {
+    m_photosMonitor->stop();
+  }
   if (m_vmManager && m_vmManager->isVmRunning()) {
     m_statusLabel->setText("Status: Saving state and stopping VM...");
     m_statusLabel->repaint();
     m_vmManager->stopVmBlocking(15000, 5000);
   }
+  if (m_trayIcon) {
+    m_trayIcon->hide();
+  }
   event->accept();
+  QCoreApplication::quit();
 }
 
 void MainWindow::onWipeDataClicked() {

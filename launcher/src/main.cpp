@@ -19,6 +19,7 @@ int main(int argc, char* argv[]) {
     LOG_LAUNCHER_INFO("Initializing launcher UI...");
 
     QApplication app(argc, argv);
+    app.setQuitOnLastWindowClosed(false);
     if (qEnvironmentVariableIsEmpty("CUSTOM_ANDROID_EMULATOR_QSETTINGS_ORG") &&
         QFileInfo(core::RuntimeAssetManifest::manifestPath()).isFile()) {
         qputenv("CUSTOM_ANDROID_EMULATOR_QSETTINGS_ORG",

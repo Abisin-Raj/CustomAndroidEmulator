@@ -8,6 +8,8 @@ qt_add_executable(launcher WIN32
     src/display_viewport.h
     src/hardware_button_widget.cpp
     src/hardware_button_widget.h
+    src/photos_upload_monitor.cpp
+    src/photos_upload_monitor.h
     include/hardware_keys.h
 )
 

@@ -128,3 +128,16 @@ if(WIN32)
     )
     set_tests_properties(test_sd_card_image_preparer PROPERTIES TIMEOUT 1800)
 endif()
+
+add_executable(test_photos_upload_monitor
+    test_photos_upload_monitor.cpp
+    ../launcher/src/photos_upload_monitor.cpp
+    ../launcher/src/photos_upload_monitor.h
+)
+target_include_directories(test_photos_upload_monitor PRIVATE
+    ../launcher/src
+)
+target_link_libraries(test_photos_upload_monitor PRIVATE
+    Qt6::Core
+)
+add_test(NAME test_photos_upload_monitor COMMAND test_photos_upload_monitor)

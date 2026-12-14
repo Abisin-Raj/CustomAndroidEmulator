@@ -1,0 +1,75 @@
+#pragma once
+
+#include <QObject>
+#include <QPointer>
+#include <QString>
+#include <cstdint>
+
+class QProcess;
+class QTimer;
+
+class PhotosUploadMonitor : public QObject {
+    Q_OBJECT
+public:
+    struct Status {
+        enum class State {
+            VmStopped,
+            Checking,
+            Available,
+            WaitingForAdb,
+            Unavailable
+        };
+
+        State state = State::VmStopped;
+        int remaining = 0;
+        int total = 0;
+        bool stale = false;
+        QString detail;
+
+        bool operator==(const Status& other) const {
+            return state == other.state &&
+                   remaining == other.remaining &&
+                   total == other.total &&
+                   stale == other.stale &&
+                   detail == other.detail;
+        }
+        bool operator!=(const Status& other) const { return !(*this == other); }
+
+        QString formatSummary() const;
+        QString formatTrayTooltip() const;
+    };
+
+    explicit PhotosUploadMonitor(QObject* parent = nullptr);
+    ~PhotosUploadMonitor() override;
+
+    void start(const QString& adbSerial);
+    void stop();
+    void pollNow();
+    void setPollIntervalMs(int intervalMs);
+
+    Status currentStatus() const { return m_status; }
+
+    static QString findAdbExecutable();
+    static QByteArray buildGuestQueryScript();
+    static Status parseQueryOutput(int exitCode, const QString& stdOut,
+                                   const QString& stdErr);
+
+signals:
+    void statusChanged(const PhotosUploadMonitor::Status& status);
+
+private:
+    void setStatus(const Status& status);
+    void cancelActiveProcess();
+
+    QTimer* m_pollTimer = nullptr;
+    QPointer<QProcess> m_process;
+    QString m_adbSerial;
+    QString m_adbPath;
+    Status m_status;
+    bool m_active = false;
+    bool m_hasValidCount = false;
+    int m_lastRemaining = 0;
+    int m_lastTotal = 0;
+    uint64_t m_generation = 0;
+    int m_timeoutMs = 8000;
+};
