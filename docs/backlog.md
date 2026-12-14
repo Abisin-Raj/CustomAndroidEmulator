@@ -4,6 +4,8 @@
 > **Already Completed & Merged:**
 > - `CustomAndroidQEMU\build\qemu-system-aarch64.exe` rebuilt with `-Doptimization=2 -Db_lto=false -Dqom_cast_debug=false` (cut warm boot from **~7.5 min -> ~4m06s-4m20s**).
 > - Clean-VirGL `savevm`/`loadvm` merged into `CustomAndroidQEMU` and `G_OFF`/`G_ON` merged into `scripts/input_bridge.c` (resumes QEMU/RAM in **~9.2s**, though `G_ON` restarts `zygote` in **~4m55s**).
+> - `CMD18` 256 KB read-ahead cache + zero-offset fast path merged into `CustomAndroidQEMU/hw/sd/sd.c` and deployed (SHA-256 `E203AEC6...`): cut ~1 GB boot Windows read ops from **2,191,372 → 40,526** (**54× fewer**), avg read size **535 B → 27,185 B** (**62.9 KB** steady-state), guest `mmcblk0` wait **163.8 s → 41.9 s**, and `[mmcqd/0]` **1m43s → 22s**.
+> - Tray Mode **~1-core Windows Job Object hard CPU cap** (`6.25%` on 16 LP, no `KILL_ON_JOB_CLOSE`) added in `vm_manager.cpp` (live-tested: `346.4% → 231.6%` at 2 LP / `112.5%` at 1 LP / `349.5%` restored) + mouse-wheel scrolling deployed to `stable`.
 
 ---
 
@@ -29,9 +31,17 @@
 
 ## 4. Windows GPU (`VirGL`) Snapshot Resume Without Restarting `zygote`
 - **Goal:** Make Clean-VirGL `savevm`/`loadvm` resume in ~5-15s with open apps intact, instead of ~4m55s via `G_ON` (`ctl.restart zygote`).
-- **Tasks:**
-  - Serialize and restore host `virglrenderer` + ANGLE/D3D11 contexts, 3D resources, textures, shaders, FBOs, and fences across `savevm`/`loadvm` (or recover `SurfaceFlinger` + app EGL contexts cleanly without restarting `zygote`).
-  - Wire save/resume snapshot controls into the launcher (`mainwindow.cpp` / `vm_manager.cpp`).
+- **Investigation Findings (`2026-12-15`):**
+  - `virglrenderer 1.3.0` (`C:\msys64\mingw64\include\virgl\virglrenderer.h`) exposes **zero** context/GPU state save/restore APIs (and no `virglrenderer` source tree is in `z:\Projects`).
+  - Live `/dev/dri/` scan: `zygote64` holds **0** `/dev/dri/` FDs; `system_server` and `vendor.qti.hardware.display.allocator` hold 1 `renderD128` FD each; `surfaceflinger`, `vendor.hwcomposer-2-4`, `systemui`, `nexuslauncher`, and `photos` hold `renderD128` (plus `card0` for composer). `# onrestart restart --only-if-running zygote` is already commented out in `/system/etc/init/surfaceflinger.rc`.
+  - **Ruled out:** `G_OFF` → `G_ON` *without* `ctl.restart zygote`. Live test stopped `surfaceflinger` + `vendor.hwcomposer-2-4` and killed UI `/dev/dri/` holders while keeping `system_server` and `vendor.qti.hard` alive — within **5s** of `G_ON`, **both `zygote64` and `system_server` died** and `adbd` went `offline`.
+  - Existing Clean-VirGL gap in `CustomAndroidQEMU/hw/display/virtio-gpu-virgl.c:458-480, 892-932`: `virgl_cmd_ctx_attach_resource` / `detach_resource` are not tracked or restored on `loadvm`.
+  - Launcher gaps for **any** `-loadvm` snapshot: `vm_manager.cpp:456-461` clears `params.loadVmSnapshot` in persistent mode; post-resume needs **guest UTC clock re-sync** (HTTPS/Photos) + **`shared_folder_fuse` remount** (fresh port/token each launch); `-device virtio-balloon-pci` + `savevm`/`loadvm` compatibility still needs live verification.
+- **Next Research Paths:**
+  - **Option A — In-QEMU VirGL State Tracker & Replay (no `G_OFF`/`G_ON`, no `virglrenderer` fork):** Intercept `virgl_cmd_submit_3d()` (`VIRGL_CCMD_*`), track per-context objects/bindings (shaders, blend/rasterizer/DSA/sampler states, surfaces, vertex/constant/index buffers, framebuffers, `ctx <-> res` attachments), read back GPU resources via `virgl_renderer_transfer_read_iov()` on `savevm`, and replay onto fresh ANGLE D3D11 contexts via `virgl_renderer_submit_cmd()` on `loadvm`. First probe: log active `VIRGL_CCMD_*` opcodes + resource formats and verify `transfer_read_iov()` under ANGLE D3D11.
+  - **Option B — SwiftShader Instant Snapshot Mode:** Existing assets already on disk (`kernel_kgsl_d8_8.img`, `boot_ramdisk_swiftshader.gz`, `boot_ramdisk_swiftshader_fast.gz`, `virt_hw442_4core.dtb`). Test on a disposable COW overlay backed by `persistantStorage.qcow2` first.
+  - **Launcher wiring:** Add Save/Resume snapshot controls in `mainwindow.cpp` / `vm_manager.cpp`, preserving `loadVmSnapshot` when selected and triggering post-resume clock sync + FUSE remount.
+  - **Tray Mode display note:** `stay_on_while_plugged_in=7` on this guest; `stay_on_while_plugged_in=0` + `KEYCODE_SLEEP` flipped `mLastHWCVsyncState=Disable` while `powerMode=On` / `mWakefulness=Awake`. Do **not** call `service call SurfaceFlinger 1035` on Android 13 (it is display mode override, not `setPowerMode`).
 
 ---
 
