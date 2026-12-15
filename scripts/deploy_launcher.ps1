@@ -161,6 +161,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $repo 'build/launcher/native_sd') -Destination $candidate -Recurse
     Copy-Item -LiteralPath (Join-Path $repo 'build/launcher/native_sd_tools') -Destination $candidate -Recurse
     Copy-Item -LiteralPath (Join-Path $repo 'build/launcher/shared_folder') -Destination $candidate -Recurse
+    Copy-Item -LiteralPath (Join-Path $repo 'build/launcher/display_power') -Destination $candidate -Recurse
     foreach ($name in @('kernel_virtio_gpu.img','virt_virtio_gpu_4core.dtb','boot_ramdisk_phase813_optimized.gz')) {
         if (-not (Test-Path -LiteralPath (Join-Path $bootAssets $name))) { throw "Missing stable boot asset: $name" }
     }

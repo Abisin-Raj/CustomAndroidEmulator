@@ -111,6 +111,16 @@ QString resolveSharedFolderFuseBinary() {
   return {};
 }
 
+QString resolveDisplayPowerJar() {
+  const QString runtimeCandidate = QDir(core::RuntimeAssetManifest::runtimeDirectory())
+      .filePath(QStringLiteral("display_power/display_power.jar"));
+  if (QFileInfo(runtimeCandidate).isFile()) return QDir::cleanPath(runtimeCandidate);
+  const QString appDirCandidate = QDir(QCoreApplication::applicationDirPath())
+      .filePath(QStringLiteral("display_power/display_power.jar"));
+  if (QFileInfo(appDirCandidate).isFile()) return QDir::cleanPath(appDirCandidate);
+  return {};
+}
+
 QString posixSingleQuote(const QString& value) {
   QString escaped = value;
   escaped.replace(QLatin1Char('\''), QStringLiteral("'\\''"));
@@ -168,9 +178,10 @@ void updateHostQemuCpuCap(void *procHandle, qint64 pid, bool capActive) {
   GetSystemInfo(&sysInfo);
   const unsigned long logicalCpus =
       std::max<unsigned long>(1UL, sysInfo.dwNumberOfProcessors);
-  // Target ~1 host logical core while minimized to tray (6.25% on 16 threads).
+  // Target ~2 host logical cores while minimized to tray (12.50% on 16 threads):
+  // keeps uploads moving briskly while still shaving ~1.5+ cores off uncapped.
   const DWORD rate = static_cast<DWORD>(
-      std::clamp<unsigned long>((10000UL + logicalCpus / 2) / logicalCpus,
+      std::clamp<unsigned long>((20000UL + logicalCpus / 2) / logicalCpus,
                                 100UL, 10000UL));
   JOBOBJECT_CPU_RATE_CONTROL_INFORMATION info{};
   info.ControlFlags = JOB_OBJECT_CPU_RATE_CONTROL_ENABLE |
@@ -185,7 +196,7 @@ void updateHostQemuCpuCap(void *procHandle, qint64 pid, bool capActive) {
     g_qemuCpuJobPid = 0;
     return;
   }
-  LOG_QEMU_INFO("VmManager: QEMU PID {} hard CPU cap set to {}.{:02}% (~1 of {} logical cores).",
+  LOG_QEMU_INFO("VmManager: QEMU PID {} hard CPU cap set to {}.{:02}% (~2 of {} logical cores).",
                 pid, rate / 100, rate % 100, logicalCpus);
 #else
   Q_UNUSED(procHandle);
@@ -891,7 +902,12 @@ bool VmManager::startVm(const std::string &romName,
     m_liveFuseRootAttempts = 0;
     m_lastLiveFuseRootAttemptMs = 0;
     m_autoLaunchPhotosDone = false;
+    m_autoLaunchPhotosInFlight = false;
+    m_autoLaunchPhotosAttempts = 0;
     m_lowResourceTrayMode = false;
+    m_displayPowerJarPushed = false;
+    m_guestDisplayOff = false;
+    m_displayPowerAttempted = false;
     if (m_vncReceiver) {
       QMetaObject::invokeMethod(m_vncReceiver, "setPaused",
                                 Qt::QueuedConnection, Q_ARG(bool, false));
@@ -1222,22 +1238,31 @@ bool VmManager::startVm(const std::string &romName,
     case 0:
       arguments << "connect" << adbSerial;
       break;
-    case 1:
-      arguments << "-s" << adbSerial << "shell" << "settings" << "put"
-                << "system" << "screen_off_timeout" << "2147483647";
+    case 1: {
+      // Batch stay-awake + display prefs + verification into a single adb shell call
+      // instead of 5 separate slow app_process/settings round-trips right after boot.
+      const QString densityCmd = m_guestDisplayWidth == 720
+                                     ? QStringLiteral("wm density reset")
+                                     : QStringLiteral("wm density %1").arg(m_guestDisplayDensity);
+      const QString animScale = m_guestDisableAnimations ? QStringLiteral("0") : QStringLiteral("1");
+      const QString batchCmd = QStringLiteral(
+          "settings put system screen_off_timeout 2147483647 && "
+          "settings put global stay_on_while_plugged_in 7 && "
+          "t=$(settings get system screen_off_timeout | tr -d '\\r') && "
+          "s=$(settings get global stay_on_while_plugged_in | tr -d '\\r') && "
+          "[ \"$t\" = \"2147483647\" ] && [ \"$s\" = \"7\" ] && echo 'AWAKE_OK' && "
+          "((dumpsys battery set ac 1; dumpsys battery set present 1; "
+          "dumpsys battery set level 100; dumpsys battery set status 5; "
+          "logcat -G 64K) >/dev/null 2>&1 || true; "
+          "for p in $(pidof logd logcat 2>/dev/null); do renice -n 10 $p >/dev/null 2>&1 || true; done; "
+          "wm size reset && %1 && "
+          "settings put global window_animation_scale %2 && "
+          "settings put global transition_animation_scale %2 && "
+          "settings put global animator_duration_scale %2 && echo 'PREFS_OK' || echo 'PREFS_ERR')")
+          .arg(densityCmd, animScale);
+      arguments << "-s" << adbSerial << "shell" << batchCmd;
       break;
-    case 2:
-      arguments << "-s" << adbSerial << "shell" << "settings" << "put"
-                << "global" << "stay_on_while_plugged_in" << "7";
-      break;
-    case 3:
-      arguments << "-s" << adbSerial << "shell" << "settings" << "get"
-                << "system" << "screen_off_timeout";
-      break;
-    case 4:
-      arguments << "-s" << adbSerial << "shell" << "settings" << "get"
-                << "global" << "stay_on_while_plugged_in";
-      break;
+    }
     case 5:
       if (!m_guestAwakeSettingsApplied) {
         m_guestAwakeSettingsApplied = true;
@@ -1281,20 +1306,6 @@ bool VmManager::startVm(const std::string &romName,
       arguments << "-s" << adbSerial << "shell" << syncCmd;
       break;
     }
-    case 9: {
-      const QString densityCmd = m_guestDisplayWidth == 720
-                                     ? QStringLiteral("wm density reset")
-                                     : QStringLiteral("wm density %1").arg(m_guestDisplayDensity);
-      const QString animScale = m_guestDisableAnimations ? QStringLiteral("0") : QStringLiteral("1");
-      const QString displayCmd = QStringLiteral(
-          "wm size reset && %1 && "
-          "settings put global window_animation_scale %2 && "
-          "settings put global transition_animation_scale %2 && "
-          "settings put global animator_duration_scale %2")
-          .arg(densityCmd, animScale);
-      arguments << "-s" << adbSerial << "shell" << displayCmd;
-      break;
-    }
     default:
       m_guestClockSynced = true;
       if (m_guestAwakeRetryTimer) {
@@ -1311,7 +1322,10 @@ bool VmManager::startVm(const std::string &romName,
         }
       }
       if (m_autoLaunchPhotosEnabled && !m_autoLaunchPhotosDone) {
-        maybeAutoLaunchPhotos(m_vmGeneration, m_liveFuseSharingEnabled ? 3500 : 1500);
+        maybeAutoLaunchPhotos(m_vmGeneration, 0);
+      }
+      if (m_lowResourceTrayMode && !m_guestDisplayOff) {
+        applyGuestScreenPowerState(true);
       }
       return;
     }
@@ -1328,14 +1342,11 @@ bool VmManager::startVm(const std::string &romName,
                 m_guestAwakeProcess = nullptr;
               process->deleteLater();
 
-              const QString expected = step == 3 ? QStringLiteral("2147483647")
-                                      : step == 4 ? QStringLiteral("7")
-                                                  : QString();
-              const bool verified = expected.isEmpty() ||
+              const bool verified = (step != 1) ||
                   output.split(QRegularExpression("\\r?\\n"), Qt::SkipEmptyParts)
-                          .contains(expected);
+                          .contains(QStringLiteral("AWAKE_OK"));
               if (status != QProcess::NormalExit || exitCode != 0 || !verified) {
-                if (step >= 5 && step != 9) {
+                if (step >= 5) {
                   constexpr int kMaxClockSyncRetries = 8;
                   ++m_guestClockSyncRetries;
                   if (m_guestClockSyncRetries >= kMaxClockSyncRetries) {
@@ -1347,7 +1358,7 @@ bool VmManager::startVm(const std::string &romName,
                       triggerLiveFuseMount();
                     }
                     if (m_autoLaunchPhotosEnabled && !m_autoLaunchPhotosDone) {
-                      maybeAutoLaunchPhotos(stepGen, m_liveFuseSharingEnabled ? 3500 : 1500);
+                      maybeAutoLaunchPhotos(stepGen, 0);
                     }
                     return;
                   }
@@ -1361,15 +1372,13 @@ bool VmManager::startVm(const std::string &romName,
                   m_guestAwakeRetryTimer->start();
                 return;
               }
-              if (step == 4 && !m_guestDisplayPrefsApplied) {
-                runGuestStayAwakeStep(9);
-                return;
-              }
-              if (step == 9) {
-                m_guestDisplayPrefsApplied = true;
-                LOG_QEMU_INFO("VmManager: Applied guest display prefs ({}x{}, {} dpi, animations={}).",
-                              m_guestDisplayWidth, m_guestDisplayHeight,
-                              m_guestDisplayDensity, m_guestDisableAnimations ? "off" : "on");
+              if (step == 1) {
+                if (output.contains(QStringLiteral("PREFS_OK"))) {
+                  m_guestDisplayPrefsApplied = true;
+                  LOG_QEMU_INFO("VmManager: Applied guest display prefs ({}x{}, {} dpi, animations={}).",
+                                m_guestDisplayWidth, m_guestDisplayHeight,
+                                m_guestDisplayDensity, m_guestDisableAnimations ? "off" : "on");
+                }
                 runGuestStayAwakeStep(5);
                 return;
               }
@@ -1390,7 +1399,7 @@ bool VmManager::startVm(const std::string &romName,
                   return;
                 }
                 m_guestAdbRootDone = false;
-                QTimer::singleShot(2500, this, [this, stepGen]() {
+                QTimer::singleShot(1500, this, [this, stepGen]() {
                   if (stepGen == m_vmGeneration && m_launcher && m_launcher->isRunning()) {
                     runGuestStayAwakeStep(6);
                   }
@@ -1424,7 +1433,8 @@ bool VmManager::startVm(const std::string &romName,
                   !m_guestAwakeRetryTimer->isActive())
                 m_guestAwakeRetryTimer->start();
             });
-    QTimer::singleShot(10000, process, [process]() {
+    const int stepTimeoutMs = (step == 1) ? 35000 : 10000;
+    QTimer::singleShot(stepTimeoutMs, process, [process]() {
       if (process->state() != QProcess::NotRunning)
         process->kill();
     });
@@ -1444,6 +1454,11 @@ bool VmManager::startVm(const std::string &romName,
     m_guestClockSynced = false;
     m_guestClockSyncRetries = 0;
     m_autoLaunchPhotosDone = false;
+    m_autoLaunchPhotosInFlight = false;
+    m_autoLaunchPhotosAttempts = 0;
+    m_displayPowerJarPushed = false;
+    m_guestDisplayOff = false;
+    m_displayPowerAttempted = false;
   }
 
   bool VmManager::startSharedFolderServer(bool useTapDhcp) {
@@ -2015,17 +2030,29 @@ bool VmManager::startVm(const std::string &romName,
   }
 
   void VmManager::maybeAutoLaunchPhotos(uint64_t bootGen, int delayMs) {
-    if (!m_autoLaunchPhotosEnabled || m_autoLaunchPhotosDone) {
+    if (!m_autoLaunchPhotosEnabled || m_autoLaunchPhotosDone ||
+        m_autoLaunchPhotosInFlight) {
       return;
     }
-    m_autoLaunchPhotosDone = true;
-    QTimer::singleShot(qMax(0, delayMs), this, [this, bootGen]() {
+    constexpr int kMaxAutoLaunchAttempts = 4;
+    if (m_autoLaunchPhotosAttempts >= kMaxAutoLaunchAttempts) {
+      m_autoLaunchPhotosDone = true;
+      return;
+    }
+    m_autoLaunchPhotosInFlight = true;
+    ++m_autoLaunchPhotosAttempts;
+    const int attempt = m_autoLaunchPhotosAttempts;
+    QTimer::singleShot(qMax(0, delayMs), this, [this, bootGen, attempt]() {
       if (bootGen != m_vmGeneration || !m_autoLaunchPhotosEnabled ||
           !m_launcher || !m_launcher->isRunning()) {
+        m_autoLaunchPhotosInFlight = false;
         return;
       }
       const QString adb = findAdbExecutable();
-      if (adb.isEmpty()) return;
+      if (adb.isEmpty()) {
+        m_autoLaunchPhotosInFlight = false;
+        return;
+      }
       auto* proc = new QProcess(this);
       const QByteArray script = QByteArrayLiteral(
           "comp=\"$(cmd package resolve-activity --brief com.google.android.apps.photos 2>/dev/null | tail -n 1 | tr -d '\\r')\"\n"
@@ -2042,17 +2069,31 @@ bool VmManager::startVm(const std::string &romName,
         proc->closeWriteChannel();
       });
       connect(proc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
-              this, [proc](int exitCode, QProcess::ExitStatus status) {
+              this, [this, proc, bootGen, attempt](int exitCode, QProcess::ExitStatus status) {
                 const QString out = QString::fromUtf8(proc->readAllStandardOutput()).trimmed();
                 proc->deleteLater();
+                if (bootGen != m_vmGeneration) {
+                  return;
+                }
+                m_autoLaunchPhotosInFlight = false;
                 if (status == QProcess::NormalExit && exitCode == 0 && out.startsWith(QStringLiteral("OK:"))) {
-                  LOG_QEMU_INFO("VmManager: Auto-launched Google Photos ({}).", out.toStdString());
+                  m_autoLaunchPhotosDone = true;
+                  LOG_QEMU_INFO("VmManager: Auto-launched Google Photos ({}, attempt {}).",
+                                out.toStdString(), attempt);
+                  return;
+                }
+                constexpr int kMaxAutoLaunchAttempts = 4;
+                if (attempt < kMaxAutoLaunchAttempts) {
+                  LOG_QEMU_WARN("VmManager: Auto-launch Google Photos attempt {}/{} failed (rc={}): {}; retrying in 5 s.",
+                                attempt, kMaxAutoLaunchAttempts, exitCode, out.toStdString());
+                  maybeAutoLaunchPhotos(bootGen, 5000);
                 } else {
-                  LOG_QEMU_WARN("VmManager: Auto-launch Google Photos failed (rc={}): {}",
-                                exitCode, out.toStdString());
+                  m_autoLaunchPhotosDone = true;
+                  LOG_QEMU_WARN("VmManager: Auto-launch Google Photos failed after {} attempts (rc={}): {}",
+                                kMaxAutoLaunchAttempts, exitCode, out.toStdString());
                 }
               });
-      QTimer::singleShot(15000, proc, [proc]() {
+      QTimer::singleShot(45000, proc, [proc]() {
         if (proc->state() != QProcess::NotRunning) proc->kill();
       });
       proc->start(adb, QStringList() << QStringLiteral("-s") << guestAdbSerial()
@@ -2072,6 +2113,13 @@ bool VmManager::startVm(const std::string &romName,
     }
     if (m_launcher && m_launcher->isRunning()) {
       applyHostQemuLowResourceMode(m_launcher->processId(), active);
+    }
+    if (active) {
+      if (m_guestClockSynced && !m_guestDisplayOff) {
+        applyGuestScreenPowerState(true);
+      }
+    } else if (m_guestDisplayOff || m_displayPowerAttempted || m_trayPowerProcess) {
+      applyGuestScreenPowerState(false);
     }
   }
 
@@ -2188,40 +2236,101 @@ bool VmManager::startVm(const std::string &romName,
     if (adb.isEmpty()) {
       return;
     }
+    const uint64_t bootGen = m_vmGeneration;
+    const uint64_t trayGen = m_trayModeGeneration.load();
+
+    if (sleep && !m_displayPowerJarPushed) {
+      const QString jarPath = resolveDisplayPowerJar();
+      if (jarPath.isEmpty()) {
+        LOG_QEMU_WARN("VmManager: Bundled display_power.jar is missing; skipping tray display off.");
+        return;
+      }
+      auto* pushProc = new QProcess(this);
+      m_trayPowerProcess = pushProc;
+      pushProc->setProcessChannelMode(QProcess::MergedChannels);
+      connect(pushProc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+              this, [this, pushProc, bootGen, trayGen](int exitCode, QProcess::ExitStatus status) {
+                const QString out = QString::fromUtf8(pushProc->readAll()).trimmed();
+                if (m_trayPowerProcess == pushProc) {
+                  m_trayPowerProcess = nullptr;
+                }
+                pushProc->deleteLater();
+                if (bootGen != m_vmGeneration || m_trayModeGeneration.load() != trayGen ||
+                    !m_lowResourceTrayMode) {
+                  return;
+                }
+                if (status == QProcess::NormalExit && exitCode == 0) {
+                  m_displayPowerJarPushed = true;
+                  applyGuestScreenPowerState(true);
+                } else {
+                  LOG_QEMU_WARN("VmManager: Failed to push display_power.jar (rc={}): {}",
+                                exitCode, out.toStdString());
+                }
+              });
+      QTimer::singleShot(15000, pushProc, [pushProc]() {
+        if (pushProc->state() != QProcess::NotRunning) pushProc->kill();
+      });
+      pushProc->start(adb, QStringList() << QStringLiteral("-s") << guestAdbSerial()
+                                         << QStringLiteral("push") << jarPath
+                                         << QStringLiteral("/data/local/tmp/display_power.jar"));
+      return;
+    }
+
+    if (!sleep && !m_displayPowerJarPushed) {
+      m_guestDisplayOff = false;
+      m_displayPowerAttempted = false;
+      return;
+    }
+
+    if (sleep) {
+      // Mark before spawning adb so a timeout/kill still triggers DisplayPower 2 on restore.
+      m_displayPowerAttempted = true;
+    }
+
     auto* proc = new QProcess(this);
     m_trayPowerProcess = proc;
-    const QByteArray script = sleep
-        ? QByteArrayLiteral(
-              "svc power stayon false >/dev/null 2>&1 || true\n"
-              "settings put system screen_off_timeout 1000 >/dev/null 2>&1 || true\n"
-              "input keyevent 223 >/dev/null 2>&1 || true\n"
-              "echo 'SLEEP_SENT'\n")
-        : QByteArrayLiteral(
-              "settings put system screen_off_timeout 2147483647 >/dev/null 2>&1 || true\n"
-              "svc power stayon true >/dev/null 2>&1 || true\n"
-              "input keyevent 224 >/dev/null 2>&1 || true\n"
-              "echo 'WAKE_SENT'\n");
-    connect(proc, &QProcess::started, this, [proc, script]() {
-      proc->write(script);
-      proc->closeWriteChannel();
-    });
+    proc->setProcessChannelMode(QProcess::MergedChannels);
+    const QString cmd = sleep
+        ? QStringLiteral(
+              "am kill-all >/dev/null 2>&1 || true; "
+              "logcat -G 64K >/dev/null 2>&1 || true; "
+              "for p in $(pidof com.android.providers.media.module 2>/dev/null); do "
+              "ni=$(awk '{print $19}' /proc/$p/stat 2>/dev/null || echo 0); "
+              "[ \"$ni\" -ge 0 ] 2>/dev/null && renice -n -5 $p >/dev/null 2>&1 || true; done; "
+              "CLASSPATH=/data/local/tmp/display_power.jar app_process / DisplayPower 0")
+        : QStringLiteral("CLASSPATH=/data/local/tmp/display_power.jar app_process / DisplayPower 2");
     connect(proc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
-            this, [this, proc, sleep](int exitCode, QProcess::ExitStatus status) {
-              const QString out = QString::fromUtf8(proc->readAllStandardOutput()).trimmed();
+            this, [this, proc, sleep, bootGen, trayGen](int exitCode, QProcess::ExitStatus status) {
+              const QString out = QString::fromUtf8(proc->readAll()).trimmed();
               if (m_trayPowerProcess == proc) {
                 m_trayPowerProcess = nullptr;
               }
               proc->deleteLater();
-              if (status == QProcess::NormalExit && exitCode == 0) {
-                LOG_QEMU_INFO("VmManager: Guest screen tray power state ({}) -> {}.",
-                              sleep ? "sleep" : "wake", out.toStdString());
+              if (bootGen != m_vmGeneration) {
+                return;
+              }
+              if (status == QProcess::NormalExit && exitCode == 0 &&
+                  out.contains(QLatin1String("SET_POWER_MODE_OK"))) {
+                m_guestDisplayOff = sleep;
+                if (!sleep) {
+                  m_displayPowerAttempted = false;
+                }
+                LOG_QEMU_INFO("VmManager: Guest display power mode -> {} (SurfaceControl).",
+                              sleep ? "Off" : "On");
+                // If tray state flipped while this call was in flight, reconcile now.
+                if (m_trayModeGeneration.load() != trayGen && m_lowResourceTrayMode != sleep) {
+                  applyGuestScreenPowerState(m_lowResourceTrayMode);
+                }
+              } else {
+                LOG_QEMU_WARN("VmManager: DisplayPower {} failed (rc={}): {}",
+                              sleep ? 0 : 2, exitCode, out.toStdString());
               }
             });
-    QTimer::singleShot(15000, proc, [proc]() {
+    QTimer::singleShot(90000, proc, [proc]() {
       if (proc->state() != QProcess::NotRunning) proc->kill();
     });
     proc->start(adb, QStringList() << QStringLiteral("-s") << guestAdbSerial()
-                                   << QStringLiteral("shell") << QStringLiteral("sh"));
+                                   << QStringLiteral("shell") << cmd);
   }
 
   bool VmManager::isVmRunning() const {

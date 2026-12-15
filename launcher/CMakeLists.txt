@@ -67,10 +67,12 @@ if(WIN32)
     set(NATIVE_SD_TOOLS_DIR "$<TARGET_FILE_DIR:launcher>/native_sd_tools")
     set(NATIVE_SD_RUNTIME_DIR "$<TARGET_FILE_DIR:launcher>/native_sd")
     set(SHARED_FOLDER_RUNTIME_DIR "$<TARGET_FILE_DIR:launcher>/shared_folder")
+    set(DISPLAY_POWER_RUNTIME_DIR "$<TARGET_FILE_DIR:launcher>/display_power")
     add_custom_command(TARGET launcher POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory "${NATIVE_SD_TOOLS_DIR}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${NATIVE_SD_RUNTIME_DIR}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${SHARED_FOLDER_RUNTIME_DIR}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${DISPLAY_POWER_RUNTIME_DIR}"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${MTOOLS_MFORMAT_EXECUTABLE}" "${NATIVE_SD_TOOLS_DIR}/mformat.exe"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -101,5 +103,8 @@ if(WIN32)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/assets/shared_folder/shared_folder_fuse"
             "${SHARED_FOLDER_RUNTIME_DIR}/shared_folder_fuse"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/display_power/display_power.jar"
+            "${DISPLAY_POWER_RUNTIME_DIR}/display_power.jar"
         VERBATIM)
 endif()

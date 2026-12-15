@@ -15,12 +15,9 @@
 - **Tasks:**
   - Benchmark `-Doptimization=3` + `-march=native` / `-mavx2` (and test whether `-Db_lto=true` builds cleanly and helps).
 
-## 2. Stop Guest CPU Waste (`guest_logcat.log` Crash Loops)
-- **Goal:** Eliminate translated ARM64 CPU cycles burned on crashing/respawning processes during boot.
-- **Expected Gain:** ~15%-30% (~35-75s saved on boot + smoother UI).
-- **Tasks:**
-  - Investigate and fix/disable the 20+ `Fatal signal 11 (SIGSEGV), fault addr 0x160` crashes (starting at 32-bit `zygote` `pid 353` verifying `android.bluetooth.*`).
-  - Disable or stub crashing/respawning vendor HALs (`lights-service`, `sensors-hal`, `imsrcsd`, etc.) and unnecessary 32-bit `zygote` work.
+## 2. Stop Guest CPU Waste (`systemui` / `guest_logcat.log`)
+- **Status (`2026-12-15` live check):** Verified **zero** restarting `init` services and an **empty** `logcat -b crash` buffer on the current build (the earlier 20+ SIGSEGV HAL crash loops are gone).
+- **New finding (`2026-12-15`):** `com.android.systemui` burned **28m 56s** CPU (more than `surfaceflinger`!) allocating **~36 MB / ~700K objects every 6–15s** in `NoRemeasureMotionLayout.onMeasure` (`NotificationShadeWindowView`) while the VM reported `battery level=0, status=1, present=false`. Setting `dumpsys battery set ac 1 / present 1 / level 100 / status 5` dropped `systemui` from **42% → ~1.3–3.0%** of a core (still worth verifying across fresh boots).
 
 ## 3. Profile-Guided TCG / SoftMMU / MMIO Tuning
 - **Goal:** Identify where the remaining ~4m10s actually goes before guessing optimizations.

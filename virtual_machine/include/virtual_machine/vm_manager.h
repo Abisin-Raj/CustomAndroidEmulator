@@ -202,7 +202,12 @@ private:
     qint64 m_lastLiveFuseRootAttemptMs = 0;
     bool m_autoLaunchPhotosEnabled = false;
     bool m_autoLaunchPhotosDone = false;
+    bool m_autoLaunchPhotosInFlight = false;
+    int m_autoLaunchPhotosAttempts = 0;
     bool m_lowResourceTrayMode = false;
+    bool m_displayPowerJarPushed = false;
+    bool m_guestDisplayOff = false;
+    bool m_displayPowerAttempted = false;
     class QProcess* m_trayPowerProcess = nullptr;
     struct HostMediaEntry {
         qint64 size = 0;
