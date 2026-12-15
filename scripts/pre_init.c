@@ -41,6 +41,76 @@ static int mount_with_retry(const char *src, const char *dst, const char *fstype
     return -1;
 }
 
+static int run_e2fsck(const char *dev, const char *flag) {
+    if (access("/system/bin/e2fsck", R_OK) != 0 ||
+        access("/system/bin/bootstrap/linker64", X_OK) != 0) {
+        kmsg("<4>[PRE_INIT] e2fsck or bootstrap linker64 unavailable\n");
+        return -1;
+    }
+    pid_t pid = fork();
+    if (pid == 0) {
+        int kfd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
+        if (kfd >= 0) {
+            dup2(kfd, STDOUT_FILENO);
+            dup2(kfd, STDERR_FILENO);
+            close(kfd);
+        }
+        char *const argv[] = {
+            "/system/bin/bootstrap/linker64",
+            "/system/bin/e2fsck",
+            (char *)flag,
+            (char *)dev,
+            NULL
+        };
+        char *const envp[] = {
+            "PATH=/system/bin:/vendor/bin",
+            "LD_LIBRARY_PATH=/system/lib64/bootstrap:/system/lib64:/vendor/lib64",
+            NULL
+        };
+        execve("/system/bin/bootstrap/linker64", argv, envp);
+        _exit(127);
+    }
+    if (pid < 0) {
+        return -1;
+    }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) {
+            return -1;
+        }
+    }
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+static int mount_ext4_with_recovery(const char *dev, const char *dst,
+                                    const char *opts, int max_retries, FILE *flog) {
+    int rc = mount_with_retry(dev, dst, "ext4", MS_NOATIME | MS_NOSUID | MS_NODEV, opts, max_retries);
+    if (rc >= 0) {
+        return rc;
+    }
+    int first_err = errno;
+    if (first_err == EIO || first_err == EINVAL) {
+        int fsck_rc = run_e2fsck(dev, "-p");
+        char msg[192];
+        snprintf(msg, sizeof(msg), "<4>[PRE_INIT] e2fsck -p %s rc=%d\n", dev, fsck_rc);
+        kmsg(msg);
+        if (flog) fprintf(flog, "%s", msg);
+        if (fsck_rc < 0 || (fsck_rc & 4) != 0 || fsck_rc >= 8) {
+            int fy_rc = run_e2fsck(dev, "-fy");
+            snprintf(msg, sizeof(msg), "<4>[PRE_INIT] e2fsck -fy %s rc=%d\n", dev, fy_rc);
+            kmsg(msg);
+            if (flog) fprintf(flog, "%s", msg);
+        }
+        rc = mount_with_retry(dev, dst, "ext4", MS_NOATIME | MS_NOSUID | MS_NODEV, opts, 10);
+        if (rc >= 0) {
+            return rc;
+        }
+    } else {
+        errno = first_err;
+    }
+    return -1;
+}
+
 static uint64_t read_cntvct(void) {
     uint64_t val = 0;
     __asm__ volatile("mrs %0, cntvct_el0" : "=r"(val));
@@ -219,7 +289,7 @@ int main(int argc, char **argv, char **envp) {
     umount("/data");
     const char *udata_dev = (access("/dev/block/mmcblk0p9", F_OK) == 0) ? "/dev/block/mmcblk0p9" : "/dev/mmcblk0p9";
     const char *ext4_opts = NULL;
-    int retries_data = mount_with_retry(udata_dev, "/data", "ext4", MS_NOATIME | MS_NOSUID | MS_NODEV, ext4_opts, 150);
+    int retries_data = mount_ext4_with_recovery(udata_dev, "/data", ext4_opts, 150, flog);
     if (retries_data < 0) {
         char msg[160];
         snprintf(msg, sizeof(msg), "<3>[PRE_INIT] mount %s -> /data failed (errno=%d)\n", udata_dev, errno);
@@ -234,7 +304,7 @@ int main(int argc, char **argv, char **envp) {
 
     umount("/metadata");
     const char *meta_dev = (access("/dev/block/mmcblk0p6", F_OK) == 0) ? "/dev/block/mmcblk0p6" : "/dev/mmcblk0p6";
-    int retries_meta = mount_with_retry(meta_dev, "/metadata", "ext4", MS_NOATIME | MS_NOSUID | MS_NODEV, ext4_opts, 50);
+    int retries_meta = mount_ext4_with_recovery(meta_dev, "/metadata", ext4_opts, 50, flog);
     if (retries_meta < 0) {
         char msg[160];
         snprintf(msg, sizeof(msg), "<4>[PRE_INIT] mount %s -> /metadata failed (errno=%d)\n", meta_dev, errno);

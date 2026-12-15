@@ -126,6 +126,10 @@ QString graphicsDisplayName(const std::string &mode) {
 }
 
 QIcon createEmulatorAppIcon() {
+  QIcon bundled(QStringLiteral(":/app.png"));
+  if (!bundled.isNull()) {
+    return bundled;
+  }
   QIcon icon;
   for (int sz : {16, 32, 64}) {
     QPixmap pm(sz, sz);

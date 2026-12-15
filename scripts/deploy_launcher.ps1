@@ -19,7 +19,7 @@ $romSource = Join-Path $repo 'build/launcher/roms/PixelExperience_violet-13.0-20
 $bootAssets = 'Z:/Projects/qemu_work/boot_assets/phase813_optimized'
 $bootAssetHashes = @{
     'kernel_virtio_gpu.img' = '10C387ACE98FC7AE734A6C1A1FFBB8D991C2E4263EA98A8698818F4776477052'
-    'boot_ramdisk_phase813_optimized.gz' = '77A5D99F1A1494EFCDEC990C285F388145B8BB87F0890B2A3D538A5F691A8C64'
+    'boot_ramdisk_phase813_optimized.gz' = '6E51C3D7D2F4459BFAA7DF64FB2179174892063D96CF3729499D1A5AEF7E0BA3'
     'virt_virtio_gpu_4core.dtb' = '9B3D08A415D82B793E9CF459143EE245A559D9DDF2F1F0134E970FB243604987'
 }
 $objdump = 'C:/msys64/mingw64/bin/objdump.exe'

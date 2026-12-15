@@ -13,6 +13,17 @@ qt_add_executable(launcher WIN32
     include/hardware_keys.h
 )
 
+qt_add_resources(launcher "app_icon"
+    PREFIX "/"
+    BASE "assets/icons"
+    FILES
+        assets/icons/app.png
+)
+
+if(WIN32)
+    target_sources(launcher PRIVATE assets/icons/launcher.rc)
+endif()
+
 target_include_directories(launcher PRIVATE
     include
     src
