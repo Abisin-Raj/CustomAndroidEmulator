@@ -39,6 +39,9 @@ public:
                                        uint8_t* outRequestMsgType = nullptr,
                                        uint8_t* outReplyMsgType = nullptr);
 
+signals:
+    void dhcpAckSent(const QHostAddress& clientIp);
+
 private slots:
     void onReadyRead();
 

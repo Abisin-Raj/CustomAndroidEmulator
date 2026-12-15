@@ -230,21 +230,11 @@ void applyHostQemuLowResourceMode(qint64 pid, bool lowResource) {
   }
   SetPriorityClass(proc, lowResource ? BELOW_NORMAL_PRIORITY_CLASS
                                      : NORMAL_PRIORITY_CLASS);
-  PROCESS_POWER_THROTTLING_STATE pts{};
-  pts.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
-  pts.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
-  pts.StateMask = lowResource ? PROCESS_POWER_THROTTLING_EXECUTION_SPEED : 0;
-  SetProcessInformation(proc, ProcessPowerThrottling, &pts, sizeof(pts));
   updateHostQemuCpuCap(proc, pid, lowResource);
-  if (lowResource) {
-    SetProcessWorkingSetSize(proc, static_cast<SIZE_T>(-1),
-                             static_cast<SIZE_T>(-1));
-  }
   CloseHandle(proc);
-  LOG_QEMU_INFO("VmManager: QEMU PID {} set to {} priority (EcoQoS={}{}).",
+  LOG_QEMU_INFO("VmManager: QEMU PID {} set to {} priority ({}).",
                 pid, lowResource ? "BelowNormal" : "Normal",
-                lowResource ? "on" : "off",
-                lowResource ? ", working-set trimmed, CPU capped" : ", CPU uncapped");
+                lowResource ? "CPU capped" : "CPU uncapped");
 #else
   Q_UNUSED(pid);
   Q_UNUSED(lowResource);
@@ -859,6 +849,33 @@ bool VmManager::startVm(const std::string &romName,
     if (useTapDhcp) {
       if (!m_tapDhcpServer) {
         m_tapDhcpServer = new qemu_backend::TapDhcpServer(this);
+        connect(m_tapDhcpServer, &qemu_backend::TapDhcpServer::dhcpAckSent,
+                this, [this](const QHostAddress&) {
+                  if (!m_isRunning || !m_launcher || !m_launcher->isRunning()) {
+                    return;
+                  }
+                  const uint64_t ackGen = m_vmGeneration;
+                  auto nudgeConnect = [this, ackGen]() {
+                    if (ackGen != m_vmGeneration || !m_isRunning || !m_launcher ||
+                        !m_launcher->isRunning()) {
+                      return;
+                    }
+                    if (m_inputSocket &&
+                        m_inputSocket->state() != QAbstractSocket::ConnectedState) {
+                      if (m_inputSocket->state() != QAbstractSocket::UnconnectedState) {
+                        m_inputSocket->abort();
+                      }
+                      m_inputConnectTimer.restart();
+                      m_inputSocket->connectToHost(m_guestControlHost, m_guestInputPort);
+                    }
+                    if (m_inputRetryTimer && !m_inputRetryTimer->isActive()) {
+                      m_inputRetryTimer->start();
+                    }
+                    tryApplyGuestStayAwakeSettings();
+                  };
+                  QTimer::singleShot(1000, this, nudgeConnect);
+                  QTimer::singleShot(3500, this, nudgeConnect);
+                });
       }
       m_tapDhcpServer->start(tapAdapter);
       const QHostAddress leaseIp = m_tapDhcpServer->clientIp();
@@ -977,6 +994,8 @@ bool VmManager::startVm(const std::string &romName,
     if (!m_inputSocket) {
       m_inputSocket = new QTcpSocket(this);
       connect(m_inputSocket, &QTcpSocket::connected, this, [this]() {
+        m_inputSocket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
+        m_inputSocket->setSocketOption(QAbstractSocket::KeepAliveOption, 1);
         LOG_QEMU_INFO(
             "VmManager: input_bridge TCP connection established on {}:{}",
             m_guestControlHost.toStdString(), m_guestInputPort);
@@ -987,24 +1006,33 @@ bool VmManager::startVm(const std::string &romName,
       connect(m_inputSocket, &QTcpSocket::errorOccurred, this,
               [this](QAbstractSocket::SocketError) {
                 if (m_inputSocket)
-                  LOG_QEMU_DEBUG("VmManager: input_bridge not ready yet ({}:{}), retrying in 10 s...",
+                  LOG_QEMU_DEBUG("VmManager: input_bridge not ready yet ({}:{}), retrying in 2.5 s...",
                                  m_guestControlHost.toStdString(), m_guestInputPort);
               });
       connect(m_inputSocket, &QTcpSocket::disconnected, this, [this]() {
-        // If the connection drops (e.g. QEMU restarted), resume retrying
+        // If the connection drops (e.g. QEMU restarted or TAP blip), resume fast retrying
         if (m_inputRetryTimer && m_isRunning)
           m_inputRetryTimer->start();
       });
     }
     if (!m_inputRetryTimer) {
       m_inputRetryTimer = new QTimer(this);
-      m_inputRetryTimer->setInterval(10000); // retry every 10 s
+      m_inputRetryTimer->setInterval(2500); // fast abort/retry so a pre-DHCP SYN never stalls 40s
       connect(m_inputRetryTimer, &QTimer::timeout, this, [this]() {
-        if (m_inputSocket &&
-            m_inputSocket->state() != QAbstractSocket::ConnectedState &&
-            m_inputSocket->state() != QAbstractSocket::ConnectingState) {
-          m_inputSocket->connectToHost(m_guestControlHost, m_guestInputPort);
+        if (!m_inputSocket) return;
+        const auto st = m_inputSocket->state();
+        if (st == QAbstractSocket::ConnectedState) {
+          m_inputRetryTimer->stop();
+          return;
         }
+        if (st != QAbstractSocket::UnconnectedState) {
+          if (!m_inputConnectTimer.isValid() || m_inputConnectTimer.elapsed() < 2400) {
+            return;
+          }
+          m_inputSocket->abort();
+        }
+        m_inputConnectTimer.restart();
+        m_inputSocket->connectToHost(m_guestControlHost, m_guestInputPort);
       });
     }
     // Poll ADB early (starting at 60 s, every 3 s) so live FUSE mounts before
@@ -1028,8 +1056,8 @@ bool VmManager::startVm(const std::string &romName,
       }
       tryApplyGuestStayAwakeSettings();
     });
-    // Wait 90 s before the first input_bridge attempt.
-    QTimer::singleShot(90000, this, [this, launchGen]() {
+    // Wait 60 s before the first input_bridge attempt (or earlier on DHCPACK).
+    QTimer::singleShot(60000, this, [this, launchGen]() {
       if (launchGen != m_vmGeneration || !m_isRunning || !m_launcher ||
           !m_launcher->isRunning())
         return;
@@ -1039,9 +1067,10 @@ bool VmManager::startVm(const std::string &romName,
       if (m_inputSocket &&
           m_inputSocket->state() != QAbstractSocket::ConnectedState &&
           m_inputSocket->state() != QAbstractSocket::ConnectingState) {
+        m_inputConnectTimer.restart();
         m_inputSocket->connectToHost(m_guestControlHost, m_guestInputPort);
       }
-      if (m_inputRetryTimer)
+      if (m_inputRetryTimer && !m_inputRetryTimer->isActive())
         m_inputRetryTimer->start();
     });
 
@@ -1335,7 +1364,10 @@ bool VmManager::startVm(const std::string &romName,
       // Detach the eth0 bounce with setsid so dropping the adb TCP socket never
       // sends SIGHUP and strands eth0 DOWN before "ip link set up" executes.
       const QString syncCmd = QStringLiteral(
-          "if [ \"$(id -u)\" -eq 0 ]; then echo 'ROOT_OK'; else echo 'ROOT_NO'; fi; "
+          "if [ \"$(id -u)\" -eq 0 ]; then echo 'ROOT_OK'; "
+          "(iptables -C OUTPUT -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable >/dev/null 2>&1 || "
+          "iptables -I OUTPUT -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable >/dev/null 2>&1 || true); "
+          "else echo 'ROOT_NO'; fi; "
           "if [ \"$(date -u +%Y)\" -lt %1 ]; then "
           "date -u %2 && "
           "for d in /sys/class/net/eth*; do "
@@ -1368,9 +1400,12 @@ bool VmManager::startVm(const std::string &romName,
                 m_guestAwakeProcess = nullptr;
               process->deleteLater();
 
-              const bool verified = (step != 1) ||
-                  output.split(QRegularExpression("\\r?\\n"), Qt::SkipEmptyParts)
-                          .contains(QStringLiteral("AWAKE_OK"));
+              const bool verified =
+                  (step == 0)
+                      ? output.contains(QStringLiteral("connected to"), Qt::CaseInsensitive)
+                      : ((step != 1) ||
+                         output.split(QRegularExpression("\\r?\\n"), Qt::SkipEmptyParts)
+                             .contains(QStringLiteral("AWAKE_OK")));
               if (status != QProcess::NormalExit || exitCode != 0 || !verified) {
                 if (step >= 5) {
                   constexpr int kMaxClockSyncRetries = 8;
@@ -2641,7 +2676,7 @@ bool VmManager::startVm(const std::string &romName,
     proc->setProcessChannelMode(QProcess::MergedChannels);
     const QString cmd = sleep
         ? QStringLiteral(
-              "am kill-all >/dev/null 2>&1 || true; "
+              "dumpsys deviceidle whitelist +com.google.android.apps.photos >/dev/null 2>&1 || true; "
               "logcat -G 64K >/dev/null 2>&1 || true; "
               "for p in $(pidof com.android.providers.media.module 2>/dev/null); do "
               "ni=$(awk '{print $19}' /proc/$p/stat 2>/dev/null || echo 0); "
@@ -2673,6 +2708,23 @@ bool VmManager::startVm(const std::string &romName,
               } else {
                 LOG_QEMU_WARN("VmManager: DisplayPower {} failed (rc={}): {}",
                               sleep ? 0 : 2, exitCode, out.toStdString());
+                if (!sleep && !m_lowResourceTrayMode &&
+                    m_displayPowerAttempted && m_launcher &&
+                    m_launcher->isRunning()) {
+                  QTimer::singleShot(3000, this, [this, bootGen, trayGen]() {
+                    if (bootGen == m_vmGeneration &&
+                        m_trayModeGeneration.load() == trayGen &&
+                        !m_lowResourceTrayMode && m_displayPowerAttempted) {
+                      const QString adbExe = findAdbExecutable();
+                      if (!adbExe.isEmpty()) {
+                        QProcess::startDetached(
+                            adbExe, QStringList() << QStringLiteral("connect")
+                                                  << guestAdbSerial());
+                      }
+                      applyGuestScreenPowerState(false);
+                    }
+                  });
+                }
               }
             });
     QTimer::singleShot(90000, proc, [proc]() {

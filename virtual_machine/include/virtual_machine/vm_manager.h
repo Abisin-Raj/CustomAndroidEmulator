@@ -167,6 +167,7 @@ private:
     QString m_fullLogText;
     class QTcpSocket* m_inputSocket      = nullptr;
     class QTimer*     m_inputRetryTimer  = nullptr;
+    QElapsedTimer     m_inputConnectTimer;
     QString           m_guestControlHost = QStringLiteral("127.0.0.1");
     quint16           m_guestInputPort   = 7777;
     quint16           m_guestSyncPort    = 7778;

@@ -294,6 +294,9 @@ void TapDhcpServer::onReadyRead() {
                           sent,
                           m_clientIp.toString().toStdString(),
                           m_gatewayIp.toString().toStdString());
+            if (replyType == kDhcpAck && sent > 0) {
+                emit dhcpAckSent(m_clientIp);
+            }
         }
     }
 }
