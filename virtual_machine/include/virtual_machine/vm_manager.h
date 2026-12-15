@@ -113,11 +113,16 @@ private:
     void stopDrmWorker();
     void tryApplyGuestStayAwakeSettings();
     void runGuestStayAwakeStep(int step);
+    void finalizeGuestBootSetup();
+    void continueBootAfterInitialLiveFuse();
     void stopGuestStayAwakeController();
     bool startSharedFolderServer(bool useTapDhcp);
     void stopSharedFolderServer();
     void runLiveFuseMountStep(int step);
     void attemptAdbRootForLiveFuse();
+    QString liveFuseSnapshotFilePath() const;
+    void loadHostMediaSnapshot();
+    void saveHostMediaSnapshot() const;
     void startLiveFuseHostWatcher();
     void stopLiveFuseHostWatcher();
     void refreshLiveFuseWatcherPaths();
@@ -197,9 +202,12 @@ private:
     bool m_liveFuseSharingEnabled = false;
     bool m_liveFuseMounted = false;
     bool m_liveFuseBinaryPushed = false;
+    bool m_liveFusePushAttempted = false;
+    bool m_bootWaitingForInitialLiveFuse = false;
     bool m_liveFuseRootInProgress = false;
     int m_liveFuseRootAttempts = 0;
     qint64 m_lastLiveFuseRootAttemptMs = 0;
+    QString m_liveFuseLocalSha256;
     bool m_autoLaunchPhotosEnabled = false;
     bool m_autoLaunchPhotosDone = false;
     bool m_autoLaunchPhotosInFlight = false;
@@ -215,6 +223,8 @@ private:
     };
     QHash<QString, HostMediaEntry> m_scannedHostMediaSnapshot;
     bool m_hasHostMediaSnapshot = false;
+    bool m_liveFuseSnapshotLoadedFromDisk = false;
+    bool m_liveFuseSnapshotVerifiedThisBoot = false;
     bool m_liveFuseScanAnnounceClean = false;
     class QFileSystemWatcher* m_liveFuseWatcher = nullptr;
     QTimer* m_liveFuseScanTimer = nullptr;
