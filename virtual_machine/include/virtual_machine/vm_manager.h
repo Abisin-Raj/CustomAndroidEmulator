@@ -227,6 +227,7 @@ private:
     bool m_liveFuseRootInProgress = false;
     bool m_adbReconnectInFlight = false;
     qint64 m_lastAdbReconnectMs = 0;
+    std::atomic<bool> m_procSnapshotInFlight{false};
     int m_liveFuseRootAttempts = 0;
     qint64 m_lastLiveFuseRootAttemptMs = 0;
     QString m_liveFuseLocalSha256;

@@ -58,6 +58,7 @@ protected:
 private:
     friend class DisplayGlCanvas;
     bool usingGlCanvas() const { return m_glCanvas != nullptr && !m_borderlessMode; }
+    void ensureGlCanvasIfNeeded();
     void scheduleRepaint();
     QSize effectivePhoneSizeLocked() const;
     QRectF phoneRectLocked(const QSize& widgetSize) const;

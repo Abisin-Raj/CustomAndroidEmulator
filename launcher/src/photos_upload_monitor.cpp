@@ -423,7 +423,8 @@ void PhotosUploadMonitor::pollNow() {
                     parsed.stale = true;
                 }
                 setStatus(parsed);
-                if (parsed.state == Status::State::WaitingForAdb) {
+                if (exitStatus == QProcess::NormalExit &&
+                    parsed.state == Status::State::WaitingForAdb) {
                     emit adbReconnectRequested();
                 }
             });

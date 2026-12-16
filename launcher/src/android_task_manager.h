@@ -3,6 +3,7 @@
 #include <QHash>
 #include <QList>
 #include <QPair>
+#include <QPointer>
 #include <QString>
 #include <QWidget>
 
@@ -14,6 +15,7 @@ class QCheckBox;
 class QComboBox;
 class QLabel;
 class QLineEdit;
+class QProcess;
 class QPushButton;
 class QTabWidget;
 class QTableWidget;
@@ -110,6 +112,8 @@ private:
     StudioTheme::StudioSparklineWidget* m_perfMemSpark = nullptr;
 
     qint64 m_lastSnapshotMs = 0;
+    QPointer<QProcess> m_adbFallbackProcess;
+    qint64 m_lastAdbFallbackMs = 0;
     QHash<int, quint64> m_prevCpuJiffies;
     qint64 m_totalRamKb = 0;
     qint64 m_availRamKb = 0;

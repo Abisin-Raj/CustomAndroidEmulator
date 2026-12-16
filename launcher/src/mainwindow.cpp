@@ -372,10 +372,13 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
           });
 
   m_displayTelemetryTimer = new QTimer(this);
-  m_displayTelemetryTimer->setInterval(2500);
+  m_displayTelemetryTimer->setInterval(4000);
   connect(m_displayTelemetryTimer, &QTimer::timeout, this, [this]() {
     if (m_vmManager && m_vmManager->isVmRunning() &&
-        m_stackedWidget && m_stackedWidget->currentIndex() == 1) {
+        m_stackedWidget && m_stackedWidget->currentIndex() == 1 &&
+        m_vmManager->getPipelineManager() &&
+        static_cast<int>(m_vmManager->getPipelineManager()->getContext().currentState) >=
+            static_cast<int>(BootState::USERSPACE_STARTING)) {
       m_vmManager->requestGuestProcessSnapshot();
     }
   });
@@ -383,14 +386,14 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   setupUi();
   setupSystemTray();
   LOG_LAUNCHER_INFO("MainWindow startup stage: UI constructed");
-  refreshSnapshotsList();
-  LOG_LAUNCHER_INFO("MainWindow startup stage: snapshot scan dispatched");
   syncHardwareControlsFromConfig();
-
   switchToPage(0);
-  loadRomsList();
-  updateDashboardStats();
-  LOG_LAUNCHER_INFO("MainWindow startup stage: ROM list and dashboard populated");
+  QTimer::singleShot(0, this, [this]() {
+    refreshSnapshotsList();
+    loadRomsList();
+    updateDashboardStats();
+    LOG_LAUNCHER_INFO("MainWindow startup stage: snapshot scan, ROM list, and dashboard populated");
+  });
 }
 
 MainWindow::~MainWindow() {

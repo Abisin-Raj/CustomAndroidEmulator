@@ -72,18 +72,22 @@ DisplayViewport::DisplayViewport(QWidget* parent)
     setFocusPolicy(Qt::StrongFocus);
     m_fpsClock.start();
 
+    m_scrollTimer = new QTimer(this);
+    m_scrollTimer->setInterval(16);
+    connect(m_scrollTimer, &QTimer::timeout, this, &DisplayViewport::onWheelScrollTick);
+    ensureGlCanvasIfNeeded();
+}
+
+void DisplayViewport::ensureGlCanvasIfNeeded() {
+    if (m_borderlessMode || m_glCanvas) return;
     const bool useGl =
         QGuiApplication::platformName() != QStringLiteral("offscreen") &&
-        qEnvironmentVariable("CUSTOM_ANDROID_DISABLE_GL") != QStringLiteral("1");
+        qEnvironmentVariable("CUSTOM_ANDROID_ENABLE_GL") == QStringLiteral("1");
     if (useGl) {
         m_glCanvas = new DisplayGlCanvas(this);
         m_glCanvas->setGeometry(rect());
         m_glCanvas->show();
     }
-
-    m_scrollTimer = new QTimer(this);
-    m_scrollTimer->setInterval(16);
-    connect(m_scrollTimer, &QTimer::timeout, this, &DisplayViewport::onWheelScrollTick);
 }
 
 void DisplayViewport::updateFramebuffer(int width, int height, int stride, const uint8_t* pixels) {
@@ -235,15 +239,8 @@ void DisplayViewport::setBorderlessMode(bool enabled) {
         m_glCanvas->hide();
         m_glCanvas->deleteLater();
         m_glCanvas = nullptr;
-    } else if (!enabled && !m_glCanvas) {
-        const bool useGl =
-            QGuiApplication::platformName() != QStringLiteral("offscreen") &&
-            qEnvironmentVariable("CUSTOM_ANDROID_DISABLE_GL") != QStringLiteral("1");
-        if (useGl) {
-            m_glCanvas = new DisplayGlCanvas(this);
-            m_glCanvas->setGeometry(rect());
-            m_glCanvas->show();
-        }
+    } else if (!enabled) {
+        ensureGlCanvasIfNeeded();
     }
     scheduleRepaint();
 }

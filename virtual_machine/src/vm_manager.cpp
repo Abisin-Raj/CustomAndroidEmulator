@@ -1695,22 +1695,48 @@ bool VmManager::startVm(const std::string &romName,
     if (!m_launcher || !m_launcher->isRunning() || m_adbReconnectInFlight) {
       return;
     }
-    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
-    if (m_lastAdbReconnectMs > 0 && (nowMs - m_lastAdbReconnectMs) < 6000) {
+    if (m_pipelineManager &&
+        static_cast<int>(m_pipelineManager->getContext().currentState) <
+            static_cast<int>(BootState::USERSPACE_STARTING)) {
       return;
     }
-    m_lastAdbReconnectMs = nowMs;
-    sendEnsureAdbSignal();
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    if (m_lastAdbReconnectMs > 0 && (nowMs - m_lastAdbReconnectMs) < 20000) {
+      return;
+    }
     const QString adbExe = findAdbExecutable();
     if (adbExe.isEmpty()) {
       return;
     }
+    m_lastAdbReconnectMs = nowMs;
     m_adbReconnectInFlight = true;
+    const uint64_t stepGen = m_vmGeneration;
     const QString adbSer = guestAdbSerial();
-    LOG_QEMU_INFO("VmManager: Proactively recovering ADB connection to {}.", adbSer.toStdString());
-    reconnectAdbAsync(adbExe, adbSer, [this]() {
-      m_adbReconnectInFlight = false;
+    auto* stateProc = new QProcess(this);
+    stateProc->setProcessChannelMode(QProcess::MergedChannels);
+    QTimer::singleShot(2500, stateProc, [stateProc]() {
+      if (stateProc->state() != QProcess::NotRunning) stateProc->kill();
     });
+    connect(stateProc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+            this, [this, stateProc, adbExe, adbSer, stepGen](int exitCode, QProcess::ExitStatus status) {
+              const QString stOut = QString::fromUtf8(stateProc->readAll()).trimmed().toLower();
+              stateProc->deleteLater();
+              if (stepGen != m_vmGeneration || !m_launcher || !m_launcher->isRunning()) {
+                m_adbReconnectInFlight = false;
+                return;
+              }
+              if (status == QProcess::NormalExit && exitCode == 0 && stOut == QStringLiteral("device")) {
+                m_adbReconnectInFlight = false;
+                return;
+              }
+              sendEnsureAdbSignal();
+              LOG_QEMU_INFO("VmManager: Proactively recovering ADB connection to {} (state='{}').",
+                            adbSer.toStdString(), stOut.toStdString());
+              reconnectAdbAsync(adbExe, adbSer, [this]() {
+                m_adbReconnectInFlight = false;
+              });
+            });
+    stateProc->start(adbExe, QStringList() << QStringLiteral("-s") << adbSer << QStringLiteral("get-state"));
   }
 
   bool VmManager::startSharedFolderServer(bool useTapDhcp) {
@@ -3336,31 +3362,40 @@ bool VmManager::startVm(const std::string &romName,
       emit guestProcessSnapshotReady(QString());
       return;
     }
+    if (m_procSnapshotInFlight.exchange(true)) {
+      return;
+    }
     const QString controlHost = m_guestControlHost;
     const quint16 inputPort = m_guestInputPort;
     QPointer<VmManager> guard(this);
     std::thread([guard, controlHost, inputPort]() {
-      QTcpSocket sock;
-      sock.connectToHost(controlHost, inputPort);
       QString collected;
-      if (sock.waitForConnected(2000)) {
-        sock.write("STAT_PROC\n");
-        sock.flush();
-        QElapsedTimer timer;
-        timer.start();
-        while (timer.elapsed() < 3000) {
-          if (sock.waitForReadyRead(300)) {
-            collected += QString::fromUtf8(sock.readAll());
-            if (collected.contains(QStringLiteral("PROC_STAT_END"))) {
+      {
+        QTcpSocket sock;
+        sock.connectToHost(controlHost, inputPort);
+        if (sock.waitForConnected(2000)) {
+          sock.write("STAT_PROC\n");
+          sock.flush();
+          QElapsedTimer timer;
+          timer.start();
+          while (timer.elapsed() < 3000) {
+            if (sock.waitForReadyRead(300)) {
+              collected += QString::fromUtf8(sock.readAll());
+              if (collected.contains(QStringLiteral("PROC_STAT_END"))) {
+                break;
+              }
+            } else if (sock.state() != QAbstractSocket::ConnectedState) {
               break;
             }
-          } else if (sock.state() != QAbstractSocket::ConnectedState) {
-            break;
+          }
+          sock.disconnectFromHost();
+          if (sock.state() != QAbstractSocket::UnconnectedState) {
+            sock.waitForDisconnected(500);
           }
         }
-        sock.disconnectFromHost();
       }
       if (guard) {
+        guard->m_procSnapshotInFlight.store(false);
         QMetaObject::invokeMethod(guard, [guard, collected]() {
           if (guard) {
             emit guard->guestProcessSnapshotReady(collected);

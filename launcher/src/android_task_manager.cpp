@@ -484,21 +484,39 @@ bool AndroidTaskManager::parseProcStatSnapshot(const QString& raw,
 }
 
 void AndroidTaskManager::requestAdbProcessFallback() {
+    if (!m_vmManager || !m_vmManager->isVmRunning() || m_adbFallbackProcess) {
+        return;
+    }
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    if (m_lastAdbFallbackMs > 0 && (nowMs - m_lastAdbFallbackMs) < 8000) {
+        return;
+    }
     const QString adb = findAdbExecutable();
-    if (adb.isEmpty() || !m_vmManager) {
+    if (adb.isEmpty()) {
         m_summaryLabel->setText(QStringLiteral("Waiting for guest input_bridge or ADB"));
         return;
     }
+    m_lastAdbFallbackMs = nowMs;
     auto* proc = new QProcess(this);
+    m_adbFallbackProcess = proc;
     proc->setProcessChannelMode(QProcess::MergedChannels);
+    QTimer::singleShot(4500, proc, [proc]() {
+        if (proc->state() != QProcess::NotRunning) {
+            proc->kill();
+        }
+    });
     connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
-            this, [this, proc](int code, QProcess::ExitStatus) {
+            this, [this, proc](int code, QProcess::ExitStatus status) {
                 const QString out = QString::fromUtf8(proc->readAll());
+                if (m_adbFallbackProcess == proc) {
+                    m_adbFallbackProcess.clear();
+                }
                 proc->deleteLater();
                 QList<ProcessEntry> parsed;
                 qint64 totalKb = 0, availKb = 0;
                 QString load;
-                if (code != 0 || !parseProcStatSnapshot(out, totalKb, availKb, load, parsed)) {
+                if (status != QProcess::NormalExit || code != 0 ||
+                    !parseProcStatSnapshot(out, totalKb, availKb, load, parsed)) {
                     m_summaryLabel->setText(QStringLiteral("Guest not reachable via input_bridge or ADB"));
                     return;
                 }
@@ -518,7 +536,9 @@ void AndroidTaskManager::onSnapshotReceived(const QString& rawOutput) {
     QString load;
     if (!parseProcStatSnapshot(rawOutput, totalKb, availKb, load, parsed)) {
         if (rawOutput.isEmpty()) {
-            requestAdbProcessFallback();
+            if (isVisible()) {
+                requestAdbProcessFallback();
+            }
         } else {
             m_summaryLabel->setText(QStringLiteral("Waiting for guest input_bridge (:%1)")
                                         .arg(m_vmManager ? m_vmManager->guestInputPort() : 7777));
