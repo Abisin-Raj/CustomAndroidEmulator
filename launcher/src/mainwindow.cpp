@@ -4764,34 +4764,14 @@ void MainWindow::setupSystemTray() {
       QStringLiteral("Show emulator"));
   connect(showAction, &QAction::triggered, this, &MainWindow::restoreFromTray);
 
-  auto *photosRow = new QWidget(trayMenu);
-  photosRow->setAttribute(Qt::WA_TranslucentBackground);
-  photosRow->setStyleSheet(QStringLiteral("background: transparent;"));
-  auto *photosLay = new QHBoxLayout(photosRow);
-  photosLay->setContentsMargins(12, 7, 18, 7);
-  photosLay->setSpacing(10);
-  auto *dotBox = new QWidget(photosRow);
-  dotBox->setAttribute(Qt::WA_TranslucentBackground);
-  dotBox->setStyleSheet(QStringLiteral("background: transparent;"));
-  dotBox->setFixedSize(16, 16);
-  auto *dotLay = new QHBoxLayout(dotBox);
-  dotLay->setContentsMargins(0, 0, 0, 0);
-  m_trayPhotosDot = new QLabel(dotBox);
-  m_trayPhotosDot->setFixedSize(8, 8);
-  m_trayPhotosDot->setStyleSheet(
-      QStringLiteral("QLabel { background-color: #F5D0DF; border-radius: 4px; }"));
-  dotLay->addWidget(m_trayPhotosDot, 0, Qt::AlignCenter);
-  photosLay->addWidget(dotBox, 0, Qt::AlignVCenter);
-
-  m_trayPhotosLabel = new QLabel(QStringLiteral("Photos: VM stopped"), photosRow);
-  m_trayPhotosLabel->setStyleSheet(
-      QStringLiteral("QLabel { color: #F2F4F8; font-size: 13px; font-weight: 500; background: transparent; }"));
-  photosLay->addWidget(m_trayPhotosLabel, 1, Qt::AlignVCenter);
-
-  auto *photosWidgetAction = new QWidgetAction(trayMenu);
-  photosWidgetAction->setDefaultWidget(photosRow);
-  trayMenu->addAction(photosWidgetAction);
-  m_trayPhotosAction = photosWidgetAction;
+  m_trayPhotosAction = trayMenu->addAction(
+      StudioTheme::dotIcon(QColor(QStringLiteral("#F5D0DF")), 16),
+      QStringLiteral("Photos: VM stopped"));
+  connect(m_trayPhotosAction, &QAction::triggered, this, [this]() {
+    if (m_photosMonitor && m_vmManager && m_vmManager->isVmRunning()) {
+      m_photosMonitor->pollNow();
+    }
+  });
 
   trayMenu->addSeparator();
   const bool runningNow = m_vmManager && m_vmManager->isVmRunning();
@@ -4823,6 +4803,12 @@ void MainWindow::setupSystemTray() {
             }
           });
 
+  connect(m_photosMonitor, &PhotosUploadMonitor::adbReconnectRequested, this,
+          [this]() {
+            if (m_vmManager) {
+              m_vmManager->requestAdbReconnect();
+            }
+          });
   updateTrayPhotosStatus(m_photosMonitor->currentStatus());
   m_trayIcon->show();
 }
@@ -4832,24 +4818,18 @@ void MainWindow::updateTrayPhotosStatus(
   const QString summary = status.formatSummary();
   if (m_trayPhotosAction) {
     m_trayPhotosAction->setText(summary);
-  }
-  if (m_trayPhotosLabel) {
-    m_trayPhotosLabel->setText(summary);
-  }
-  if (m_trayPhotosDot) {
-    QString dotColor = QStringLiteral("#F5D0DF"); // Pink for stopped / unavailable
+    QColor dotColor(QStringLiteral("#F5D0DF")); // Pink for stopped / unavailable
     if (status.state == PhotosUploadMonitor::Status::State::Checking ||
         status.state == PhotosUploadMonitor::Status::State::WaitingForAdb) {
-      dotColor = QStringLiteral("#8AB7FF");
+      dotColor = QColor(QStringLiteral("#8AB7FF"));
     } else if (status.state == PhotosUploadMonitor::Status::State::Available) {
       if (status.remaining > 0 && status.unhashed > 0 && status.inFlight == 0) {
-        dotColor = QStringLiteral("#8AB7FF"); // Blue for hashing
+        dotColor = QColor(QStringLiteral("#8AB7FF")); // Blue for hashing
       } else {
-        dotColor = QStringLiteral("#A2D9C6"); // Mint green for uploading / synced
+        dotColor = QColor(QStringLiteral("#A2D9C6")); // Mint green for uploading / synced
       }
     }
-    m_trayPhotosDot->setStyleSheet(
-        QStringLiteral("QLabel { background-color: %1; border-radius: 4px; }").arg(dotColor));
+    m_trayPhotosAction->setIcon(StudioTheme::dotIcon(dotColor, 16));
   }
   if (m_trayIcon) {
     m_trayIcon->setToolTip(status.formatTrayTooltip());

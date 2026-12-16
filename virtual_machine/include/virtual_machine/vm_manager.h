@@ -10,9 +10,9 @@
 #include <QString>
 #include <QTimer>
 #include <atomic>
-#include <memory>
-#include <thread>
 #include <filesystem>
+#include <functional>
+#include <memory>
 #include <string>
 
 class QemuLauncher;
@@ -95,6 +95,7 @@ public:
     void sendSerialCommand(const QByteArray& data);
     bool executeQmpCommand(const QString& qmpCommandJson, QString* replyOut = nullptr, int timeoutMs = 3000);
     void requestGuestProcessSnapshot();
+    void requestAdbReconnect();
 
     QString guestControlHost() const { return m_guestControlHost; }
     quint16 guestInputPort() const { return m_guestInputPort; }
@@ -135,6 +136,8 @@ private:
     bool startSharedFolderServer(bool useTapDhcp);
     void stopSharedFolderServer();
     void runLiveFuseMountStep(int step);
+    void sendEnsureAdbSignal();
+    void reconnectAdbAsync(const QString& adbExe, const QString& adbSer, std::function<void()> onDone = {});
     void attemptAdbRootForLiveFuse();
     QString liveFuseSnapshotFilePath() const;
     void loadHostMediaSnapshot();
@@ -222,6 +225,8 @@ private:
     bool m_liveFusePushAttempted = false;
     bool m_bootWaitingForInitialLiveFuse = false;
     bool m_liveFuseRootInProgress = false;
+    bool m_adbReconnectInFlight = false;
+    qint64 m_lastAdbReconnectMs = 0;
     int m_liveFuseRootAttempts = 0;
     qint64 m_lastLiveFuseRootAttemptMs = 0;
     QString m_liveFuseLocalSha256;

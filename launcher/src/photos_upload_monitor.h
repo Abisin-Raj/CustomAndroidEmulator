@@ -63,6 +63,7 @@ public:
 
 signals:
     void statusChanged(const PhotosUploadMonitor::Status& status);
+    void adbReconnectRequested();
 
 private:
     void setStatus(const Status& status);

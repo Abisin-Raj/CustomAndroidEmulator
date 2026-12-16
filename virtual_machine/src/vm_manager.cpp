@@ -1367,8 +1367,11 @@ bool VmManager::startVm(const std::string &romName,
                                      ? QStringLiteral("wm density reset")
                                      : QStringLiteral("wm density %1").arg(m_guestDisplayDensity);
       const QString animScale = m_guestDisableAnimations ? QStringLiteral("0") : QStringLiteral("1");
-      const QString batchCmd = QStringLiteral(
-          "settings put system screen_off_timeout 2147483647 && "
+    const QString batchCmd = QStringLiteral(
+        "setprop service.adb.tcp.port 5555; "
+        "setprop persist.sys.usb.config adb; "
+        "settings put global adb_enabled 1; "
+        "settings put system screen_off_timeout 2147483647 && "
           "settings put global stay_on_while_plugged_in 7 && "
           "t=$(settings get system screen_off_timeout | tr -d '\\r') && "
           "s=$(settings get global stay_on_while_plugged_in | tr -d '\\r') && "
@@ -1408,6 +1411,10 @@ bool VmManager::startVm(const std::string &romName,
       // sends SIGHUP and strands eth0 DOWN before "ip link set up" executes.
       const QString syncCmd = QStringLiteral(
           "if [ \"$(id -u)\" -eq 0 ]; then echo 'ROOT_OK'; "
+          "setprop ro.adb.secure 0; "
+          "setprop service.adb.tcp.port 5555; "
+          "setprop persist.sys.usb.config adb; "
+          "setprop sys.usb.config adb; "
           "(iptables -C OUTPUT -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable >/dev/null 2>&1 || "
           "iptables -I OUTPUT -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable >/dev/null 2>&1 || true); "
           "else echo 'ROOT_NO'; fi; "
@@ -1450,6 +1457,7 @@ bool VmManager::startVm(const std::string &romName,
                          output.split(QRegularExpression("\\r?\\n"), Qt::SkipEmptyParts)
                              .contains(QStringLiteral("AWAKE_OK")));
               if (status != QProcess::NormalExit || exitCode != 0 || !verified) {
+                sendEnsureAdbSignal();
                 if (step >= 5) {
                   constexpr int kMaxClockSyncRetries = 8;
                   ++m_guestClockSyncRetries;
@@ -1592,30 +1600,7 @@ bool VmManager::startVm(const std::string &romName,
                       startPostClockBoot();
                       return;
                     }
-                    auto* discProc = new QProcess(this);
-                    QTimer::singleShot(5000, discProc, [discProc]() {
-                      if (discProc->state() != QProcess::NotRunning) discProc->kill();
-                    });
-                    connect(discProc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
-                            this, [this, discProc, adbExe, adbSer, stepGen, startPostClockBoot](int, QProcess::ExitStatus) {
-                              discProc->deleteLater();
-                              if (stepGen != m_vmGeneration || !m_launcher || !m_launcher->isRunning()) {
-                                return;
-                              }
-                              auto* connProc = new QProcess(this);
-                              QTimer::singleShot(5000, connProc, [connProc]() {
-                                if (connProc->state() != QProcess::NotRunning) connProc->kill();
-                              });
-                              connect(connProc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
-                                      this, [this, connProc, stepGen, startPostClockBoot](int, QProcess::ExitStatus) {
-                                        connProc->deleteLater();
-                                        if (stepGen == m_vmGeneration && m_launcher && m_launcher->isRunning()) {
-                                          startPostClockBoot();
-                                        }
-                                      });
-                              connProc->start(adbExe, QStringList() << QStringLiteral("connect") << adbSer);
-                            });
-                    discProc->start(adbExe, QStringList() << QStringLiteral("disconnect") << adbSer);
+                    reconnectAdbAsync(adbExe, adbSer, startPostClockBoot);
                   });
                 } else {
                   startPostClockBoot();
@@ -1658,11 +1643,74 @@ bool VmManager::startVm(const std::string &romName,
     m_guestClockSyncRetries = 0;
     m_bootWaitingForInitialLiveFuse = false;
     m_autoLaunchPhotosDone = false;
+    m_adbReconnectInFlight = false;
+    m_lastAdbReconnectMs = 0;
     m_autoLaunchPhotosInFlight = false;
     m_autoLaunchPhotosAttempts = 0;
     m_displayPowerJarPushed = false;
     m_guestDisplayOff = false;
     m_displayPowerAttempted = false;
+  }
+
+  void VmManager::sendEnsureAdbSignal() {
+    if (m_inputSocket && m_inputSocket->state() == QAbstractSocket::ConnectedState) {
+      m_inputSocket->write("ENSURE_ADB\n");
+      m_inputSocket->flush();
+    }
+  }
+
+  void VmManager::reconnectAdbAsync(const QString& adbExe, const QString& adbSer,
+                                    std::function<void()> onDone) {
+    if (adbExe.isEmpty() || adbSer.isEmpty() || !m_launcher || !m_launcher->isRunning()) {
+      if (onDone) onDone();
+      return;
+    }
+    const uint64_t stepGen = m_vmGeneration;
+    auto* discProc = new QProcess(this);
+    QTimer::singleShot(5000, discProc, [discProc]() {
+      if (discProc->state() != QProcess::NotRunning) discProc->kill();
+    });
+    connect(discProc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+            this, [this, discProc, adbExe, adbSer, stepGen, onDone](int, QProcess::ExitStatus) {
+              discProc->deleteLater();
+              if (stepGen != m_vmGeneration || !m_launcher || !m_launcher->isRunning()) {
+                if (onDone) onDone();
+                return;
+              }
+              auto* connProc = new QProcess(this);
+              QTimer::singleShot(5000, connProc, [connProc]() {
+                if (connProc->state() != QProcess::NotRunning) connProc->kill();
+              });
+              connect(connProc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+                      this, [connProc, onDone](int, QProcess::ExitStatus) {
+                        connProc->deleteLater();
+                        if (onDone) onDone();
+                      });
+              connProc->start(adbExe, QStringList() << QStringLiteral("connect") << adbSer);
+            });
+    discProc->start(adbExe, QStringList() << QStringLiteral("disconnect") << adbSer);
+  }
+
+  void VmManager::requestAdbReconnect() {
+    if (!m_launcher || !m_launcher->isRunning() || m_adbReconnectInFlight) {
+      return;
+    }
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    if (m_lastAdbReconnectMs > 0 && (nowMs - m_lastAdbReconnectMs) < 6000) {
+      return;
+    }
+    m_lastAdbReconnectMs = nowMs;
+    sendEnsureAdbSignal();
+    const QString adbExe = findAdbExecutable();
+    if (adbExe.isEmpty()) {
+      return;
+    }
+    m_adbReconnectInFlight = true;
+    const QString adbSer = guestAdbSerial();
+    LOG_QEMU_INFO("VmManager: Proactively recovering ADB connection to {}.", adbSer.toStdString());
+    reconnectAdbAsync(adbExe, adbSer, [this]() {
+      m_adbReconnectInFlight = false;
+    });
   }
 
   bool VmManager::startSharedFolderServer(bool useTapDhcp) {
@@ -2010,41 +2058,27 @@ bool VmManager::startVm(const std::string &romName,
                               step, exitCode, combined.toStdString());
                 emit liveFuseStatusChanged(QStringLiteral("Waiting for ADB to mount DCIM/Shared..."));
                 continueBootAfterInitialLiveFuse();
-                if (combined.contains(QStringLiteral("offline"), Qt::CaseInsensitive) &&
-                    !m_liveFuseRootInProgress) {
+                const bool adbTransportLost =
+                    combined.contains(QStringLiteral("offline"), Qt::CaseInsensitive) ||
+                    combined.contains(QStringLiteral("not found"), Qt::CaseInsensitive) ||
+                    combined.contains(QStringLiteral("closed"), Qt::CaseInsensitive) ||
+                    combined.contains(QStringLiteral("refused"), Qt::CaseInsensitive) ||
+                    combined.contains(QStringLiteral("cannot connect"), Qt::CaseInsensitive);
+                if (adbTransportLost && !m_liveFuseRootInProgress) {
                   m_liveFuseRootInProgress = true;
+                  sendEnsureAdbSignal();
                   const QString adbExe = findAdbExecutable();
                   const QString adbSer = guestAdbSerial();
                   if (!adbExe.isEmpty()) {
-                    LOG_QEMU_INFO("VmManager: ADB reported offline during live FUSE mount; reconnecting {}.",
-                                  adbSer.toStdString());
-                    auto* discProc = new QProcess(this);
-                    QTimer::singleShot(5000, discProc, [discProc]() {
-                      if (discProc->state() != QProcess::NotRunning) discProc->kill();
+                    LOG_QEMU_INFO("VmManager: ADB transport dropped ({}) during live FUSE mount; reconnecting {}.",
+                                  combined.left(120).toStdString(), adbSer.toStdString());
+                    reconnectAdbAsync(adbExe, adbSer, [this, stepGen]() {
+                      m_liveFuseRootInProgress = false;
+                      if (stepGen == m_vmGeneration && m_launcher &&
+                          m_launcher->isRunning() && !m_liveFuseMounted) {
+                        runLiveFuseMountStep(1);
+                      }
                     });
-                    connect(discProc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
-                            this, [this, discProc, adbExe, adbSer, stepGen](int, QProcess::ExitStatus) {
-                              discProc->deleteLater();
-                              if (stepGen != m_vmGeneration || !m_launcher || !m_launcher->isRunning()) {
-                                m_liveFuseRootInProgress = false;
-                                return;
-                              }
-                              auto* connProc = new QProcess(this);
-                              QTimer::singleShot(5000, connProc, [connProc]() {
-                                if (connProc->state() != QProcess::NotRunning) connProc->kill();
-                              });
-                              connect(connProc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
-                                      this, [this, connProc, stepGen](int, QProcess::ExitStatus) {
-                                        connProc->deleteLater();
-                                        m_liveFuseRootInProgress = false;
-                                        if (stepGen == m_vmGeneration && m_launcher &&
-                                            m_launcher->isRunning() && !m_liveFuseMounted) {
-                                          runLiveFuseMountStep(1);
-                                        }
-                                      });
-                              connProc->start(adbExe, QStringList() << QStringLiteral("connect") << adbSer);
-                            });
-                    discProc->start(adbExe, QStringList() << QStringLiteral("disconnect") << adbSer);
                     return;
                   }
                   m_liveFuseRootInProgress = false;

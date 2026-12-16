@@ -266,9 +266,9 @@ QString masterStyleSheet() {
         border-color: #846072;
     }
     QMenu {
-        background-color: #1E1E1E;
+        background-color: #181818;
         color: #F2F4F8;
-        border: 1px solid #30343E;
+        border: 1px solid #2D313B;
         border-radius: 10px;
         padding: 6px;
     }
@@ -282,7 +282,7 @@ QString masterStyleSheet() {
         font-weight: 500;
     }
     QMenu::item:selected {
-        background-color: #27354A;
+        background-color: #253042;
         color: #F2F4F8;
     }
     QMenu::item:disabled {
@@ -291,7 +291,7 @@ QString masterStyleSheet() {
     }
     QMenu::separator {
         height: 1px;
-        background: #2D323C;
+        background: #282C36;
         margin: 5px 8px;
     }
     QMenu::icon {
@@ -487,6 +487,20 @@ QString masterStyleSheet() {
     )QSS");
 }
 
+QIcon dotIcon(const QColor& color, int pxSize) {
+    QPixmap pm(pxSize * 2, pxSize * 2);
+    pm.setDevicePixelRatio(2.0);
+    pm.fill(Qt::transparent);
+
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.scale(pxSize / 24.0, pxSize / 24.0);
+    p.setPen(Qt::NoPen);
+    p.setBrush(color);
+    p.drawEllipse(QPointF(12.0, 12.0), 5.6, 5.6);
+    return QIcon(pm);
+}
+
 QIcon icon(const QString& name, const QColor& color, int pxSize) {
     QPixmap pm(pxSize * 2, pxSize * 2);
     pm.setDevicePixelRatio(2.0);
@@ -658,6 +672,41 @@ QIcon icon(const QString& name, const QColor& color, int pxSize) {
         p.drawLine(18, 20, 4, 20);
         p.drawLine(4, 20, 4, 6);
         p.drawLine(4, 6, 10, 6);
+    } else if (name == QLatin1String("chevrons_right")) {
+        p.drawLine(6, 7, 11, 12);
+        p.drawLine(11, 12, 6, 17);
+        p.drawLine(13, 7, 18, 12);
+        p.drawLine(18, 12, 13, 17);
+    } else if (name == QLatin1String("chevrons_left")) {
+        p.drawLine(18, 7, 13, 12);
+        p.drawLine(13, 12, 18, 17);
+        p.drawLine(11, 7, 6, 12);
+        p.drawLine(6, 12, 11, 17);
+    } else if (name == QLatin1String("pin")) {
+        p.drawLine(9, 4, 15, 4);
+        p.drawLine(10, 4, 9, 10);
+        p.drawLine(14, 4, 15, 10);
+        p.drawLine(6, 13, 18, 13);
+        p.drawLine(9, 10, 6, 13);
+        p.drawLine(15, 10, 18, 13);
+        p.drawLine(12, 13, 12, 21);
+    } else if (name == QLatin1String("aspect")) {
+        p.drawRoundedRect(3, 5, 18, 14, 2.2, 2.2);
+        p.drawLine(7, 12, 7, 9);
+        p.drawLine(7, 9, 10, 9);
+        p.drawLine(17, 12, 17, 15);
+        p.drawLine(17, 15, 14, 15);
+    } else if (name == QLatin1String("move")) {
+        p.drawLine(12, 3, 12, 21);
+        p.drawLine(3, 12, 21, 12);
+        p.drawLine(9, 6, 12, 3);
+        p.drawLine(12, 3, 15, 6);
+        p.drawLine(9, 18, 12, 21);
+        p.drawLine(12, 21, 15, 18);
+        p.drawLine(6, 9, 3, 12);
+        p.drawLine(3, 12, 6, 15);
+        p.drawLine(18, 9, 21, 12);
+        p.drawLine(21, 12, 18, 15);
     } else if (name == QLatin1String("dock")) {
         p.drawRoundedRect(4, 4, 16, 16, 2.2, 2.2);
         p.drawLine(15, 9, 9, 15);

@@ -41,6 +41,7 @@ enum class PillTone {
 QString masterStyleSheet();
 
 QIcon icon(const QString& name, const QColor& color = QColor(kTextPrimary), int pxSize = 18);
+QIcon dotIcon(const QColor& color, int pxSize = 16);
 
 QLabel* makePill(const QString& text, PillTone tone = PillTone::Gray, QWidget* parent = nullptr);
 void setPillTone(QLabel* pill, PillTone tone);

@@ -34,6 +34,8 @@ public:
     bool isHardwareAccelerated() const { return m_glCanvas != nullptr; }
     void setRenderPaused(bool paused);
     bool isRenderPaused() const { return m_renderPaused; }
+    void setBorderlessMode(bool enabled);
+    bool isBorderlessMode() const { return m_borderlessMode; }
     bool saveScreenshot(const QString& filePath) const;
 
 signals:
@@ -55,7 +57,10 @@ protected:
 
 private:
     friend class DisplayGlCanvas;
+    bool usingGlCanvas() const { return m_glCanvas != nullptr && !m_borderlessMode; }
+    void scheduleRepaint();
     QSize effectivePhoneSizeLocked() const;
+    QRectF phoneRectLocked(const QSize& widgetSize) const;
     void paintSurface(QPainter& painter, const QSize& widgetSize);
     QPoint mapToFramebuffer(const QPoint& pos) const;
     void onWheelScrollTick();
@@ -70,6 +75,7 @@ private:
     int m_fbHeight = 0;
     QSize m_targetSize = QSize(720, 1560);
     bool m_renderPaused = false;
+    bool m_borderlessMode = false;
     QOpenGLWidget* m_glCanvas = nullptr;
     QElapsedTimer m_fpsClock;
     int m_fpsWindowFrames = 0;

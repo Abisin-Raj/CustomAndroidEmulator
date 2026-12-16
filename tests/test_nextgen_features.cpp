@@ -254,8 +254,18 @@ void testNavigationPathsAndDetachableDisplay() {
             "DisplayViewport frame count/size mismatch");
 
     DetachedDisplayWindow detached;
+    require((detached.windowFlags() & Qt::FramelessWindowHint) != 0,
+            "DetachedDisplayWindow should be frameless borderless");
+    require(!detached.isSidebarExpanded(),
+            "DetachedDisplayWindow sidebar should default to folded (>> visible)");
     detached.attachViewport(&vp);
+    require(vp.isBorderlessMode(), "DisplayViewport should enable borderless mode when detached");
+    detached.setSidebarExpanded(true);
+    require(detached.isSidebarExpanded(), "DetachedDisplayWindow sidebar failed to unfold");
+    detached.setSidebarExpanded(false);
+    require(!detached.isSidebarExpanded(), "DetachedDisplayWindow sidebar failed to fold");
     require(detached.takeViewport() == &vp, "DetachedDisplayWindow attach/take failed");
+    require(!vp.isBorderlessMode(), "DisplayViewport should restore docked mode on takeViewport");
     vp.setParent(nullptr);
 }
 

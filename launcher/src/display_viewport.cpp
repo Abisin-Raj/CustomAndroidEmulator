@@ -9,6 +9,7 @@
 #include <QResizeEvent>
 #include <QThread>
 #include <QWheelEvent>
+#include <QWindow>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -117,11 +118,15 @@ void DisplayViewport::updateFramebuffer(int width, int height, int stride, const
     emit fpsUpdated(m_currentFps, totalFrames);
 
     if (!m_renderPaused) {
-        if (m_glCanvas) {
-            m_glCanvas->update();
-        } else {
-            update();
-        }
+        scheduleRepaint();
+    }
+}
+
+void DisplayViewport::scheduleRepaint() {
+    if (usingGlCanvas()) {
+        m_glCanvas->update();
+    } else {
+        update();
     }
 }
 
@@ -166,11 +171,7 @@ void DisplayViewport::setTargetResolution(const QSize& size) {
         }
         m_targetSize = size;
     }
-    if (m_glCanvas) {
-        m_glCanvas->update();
-    } else {
-        update();
-    }
+    scheduleRepaint();
 }
 
 QSize DisplayViewport::targetResolution() const {
@@ -210,11 +211,42 @@ bool DisplayViewport::lastUpdateRanOnWidgetThread() const {
     return m_lastUpdateOnWidgetThread;
 }
 
+QRectF DisplayViewport::phoneRectLocked(const QSize& widgetSize) const {
+    const QSize phoneTarget = effectivePhoneSizeLocked();
+    const QSize inset = m_borderlessMode ? QSize(8, 8) : QSize(10, 10);
+    const QSize usable(std::max(1, widgetSize.width() - inset.width()),
+                       std::max(1, widgetSize.height() - inset.height()));
+    const QSize phoneSize = phoneTarget.scaled(usable, Qt::KeepAspectRatio);
+    const qreal x = (widgetSize.width() - phoneSize.width()) / 2.0;
+    const qreal y = (widgetSize.height() - phoneSize.height()) / 2.0;
+    return QRectF(x, y, phoneSize.width(), phoneSize.height());
+}
+
+void DisplayViewport::setBorderlessMode(bool enabled) {
+    if (m_borderlessMode == enabled) return;
+    m_borderlessMode = enabled;
+    setAttribute(Qt::WA_NoSystemBackground, enabled);
+    if (enabled && m_glCanvas) {
+        m_glCanvas->hide();
+        m_glCanvas->deleteLater();
+        m_glCanvas = nullptr;
+    } else if (!enabled && !m_glCanvas) {
+        const bool useGl =
+            QGuiApplication::platformName() != QStringLiteral("offscreen") &&
+            qEnvironmentVariable("CUSTOM_ANDROID_DISABLE_GL") != QStringLiteral("1");
+        if (useGl) {
+            m_glCanvas = new DisplayGlCanvas(this);
+            m_glCanvas->setGeometry(rect());
+            m_glCanvas->show();
+        }
+    }
+    scheduleRepaint();
+}
+
 void DisplayViewport::setRenderPaused(bool paused) {
     m_renderPaused = paused;
     if (!paused) {
-        if (m_glCanvas) m_glCanvas->update();
-        else update();
+        scheduleRepaint();
     }
 }
 
@@ -231,7 +263,8 @@ QPoint DisplayViewport::mapToFramebuffer(const QPoint& pos) const {
     if (m_fbWidth <= 0 || m_fbHeight <= 0) return QPoint(0, 0);
 
     const QSize widgetSize = size();
-    const QSize phoneScaled = effectivePhoneSizeLocked().scaled(widgetSize - QSize(10, 10), Qt::KeepAspectRatio);
+    const QRectF phoneRect = phoneRectLocked(widgetSize);
+    const QSize phoneScaled(qRound(phoneRect.width()), qRound(phoneRect.height()));
     const QSize scaledSize = QSize(m_fbWidth, m_fbHeight).scaled(phoneScaled, Qt::KeepAspectRatio);
 
     const int offsetX = (widgetSize.width() - scaledSize.width()) / 2;
@@ -261,6 +294,18 @@ void DisplayViewport::resizeEvent(QResizeEvent* event) {
 void DisplayViewport::mousePressEvent(QMouseEvent* event) {
     setFocus();
     if (event->button() == Qt::LeftButton) {
+        if (m_borderlessMode && window() && window()->windowHandle()) {
+            bool startWindowDrag = (event->modifiers() & Qt::AltModifier) != 0;
+            if (!startWindowDrag) {
+                QMutexLocker locker(&m_frameMutex);
+                const QRectF innerScreen = phoneRectLocked(size()).adjusted(3.0, 3.0, -3.0, -3.0);
+                startWindowDrag = !innerScreen.contains(event->pos());
+            }
+            if (startWindowDrag && window()->windowHandle()->startSystemMove()) {
+                event->accept();
+                return;
+            }
+        }
         cancelWheelScroll();
         m_leftMouseDown = true;
         QPoint p = mapToFramebuffer(event->pos());
@@ -454,7 +499,7 @@ void DisplayViewport::focusOutEvent(QFocusEvent* event) {
 
 void DisplayViewport::paintEvent(QPaintEvent* event) {
     Q_UNUSED(event);
-    if (m_glCanvas) {
+    if (usingGlCanvas()) {
         return;
     }
     QPainter painter(this);
@@ -465,14 +510,20 @@ void DisplayViewport::paintSurface(QPainter& painter, const QSize& widgetSize) {
     painter.setRenderHint(QPainter::Antialiasing, true);
     painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
 
-    painter.fillRect(QRect(QPoint(0, 0), widgetSize), QColor("#1E1E1E"));
+    if (m_borderlessMode) {
+        painter.save();
+        painter.setCompositionMode(QPainter::CompositionMode_Source);
+        painter.fillRect(QRect(QPoint(0, 0), widgetSize), Qt::transparent);
+        painter.restore();
+    } else {
+        painter.fillRect(QRect(QPoint(0, 0), widgetSize), QColor("#1E1E1E"));
+    }
 
     QMutexLocker locker(&m_frameMutex);
-    const QSize phoneTarget = effectivePhoneSizeLocked();
-    const QSize phoneSize = phoneTarget.scaled(widgetSize - QSize(10, 10), Qt::KeepAspectRatio);
-    const int x = (widgetSize.width() - phoneSize.width()) / 2;
-    const int y = (widgetSize.height() - phoneSize.height()) / 2;
-    const QRectF phoneRect(x, y, phoneSize.width(), phoneSize.height());
+    const QRectF phoneRect = phoneRectLocked(widgetSize);
+    const QSize phoneSize(qRound(phoneRect.width()), qRound(phoneRect.height()));
+    const qreal x = phoneRect.x();
+    const qreal y = phoneRect.y();
 
     const QColor screenBg = (!m_currentFrame.isNull() && m_currentFrame.width() > 0 && m_currentFrame.height() > 0)
                                 ? m_currentFrame.pixelColor(0, 0)

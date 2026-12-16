@@ -352,8 +352,6 @@ private:
     // System Tray & Google Photos Upload Monitor
     QSystemTrayIcon* m_trayIcon = nullptr;
     QAction* m_trayPhotosAction = nullptr;
-    QLabel* m_trayPhotosDot = nullptr;
-    QLabel* m_trayPhotosLabel = nullptr;
     QAction* m_trayStopVmAction = nullptr;
     PhotosUploadMonitor* m_photosMonitor = nullptr;
     bool m_shownTrayHint = false;
