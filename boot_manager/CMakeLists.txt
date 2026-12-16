@@ -11,6 +11,7 @@ target_include_directories(boot_manager PUBLIC
 target_link_libraries(boot_manager PUBLIC
     core
     models
+    boot_assets
     image_parser
     image_converter
     Qt6::Core

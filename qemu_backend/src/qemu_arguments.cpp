@@ -158,9 +158,10 @@ QStringList QemuArguments::build(const QemuConfigParameters& params) {
             args << "-netdev" << QString("tap,id=net0,ifname=%1").arg(adapter)
                  << "-device" << "virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56";
         } else {
-            const QString netdevArg = QString("user,id=net0,hostfwd=tcp::%1-:7777,hostfwd=tcp::%2-:7778,hostfwd=tcp::5555-:5555")
+            const QString netdevArg = QString("user,id=net0,hostfwd=tcp::%1-:7777,hostfwd=tcp::%2-:7778,hostfwd=tcp::5555-:5555,hostfwd=tcp::%3-:7779")
                                           .arg(params.inputBridgeHostPort)
-                                          .arg(params.inputSyncHostPort);
+                                          .arg(params.inputSyncHostPort)
+                                          .arg(params.notificationHostPort);
             args << "-netdev" << netdevArg
                  << "-device" << "virtio-net-pci,netdev=net0";
         }
@@ -190,9 +191,14 @@ QStringList QemuArguments::build(const QemuConfigParameters& params) {
              << "-device" << "virtio-blk-device,drive=vnd0";
     }
 
-    // eMMC SDHCI drive overlay. Keep it on SD index 0 explicitly.
+    // Primary eMMC / VirtIO block storage
     if (!params.diskImagePath.empty()) {
-        args << "-drive" << QString("file=%1,if=sd,index=0,format=qcow2,id=emmc0,cache=writeback,aio=threads").arg(QString::fromStdString(params.diskImagePath));
+        if (params.useVirtioBlk) {
+            args << "-drive" << QString("file=%1,if=none,format=qcow2,id=emmc0,cache=writeback,aio=threads").arg(QString::fromStdString(params.diskImagePath))
+                 << "-device" << "virtio-blk-pci,drive=emmc0";
+        } else {
+            args << "-drive" << QString("file=%1,if=sd,index=0,format=qcow2,id=emmc0,cache=writeback,aio=threads").arg(QString::fromStdString(params.diskImagePath));
+        }
     }
 
     // The SD-card model enforces guest write protection. The block backend

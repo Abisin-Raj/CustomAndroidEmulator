@@ -5,6 +5,9 @@
 #include "image_parser/super_parser.h"
 #include "image_converter/brotli_decompressor.h"
 #include "image_converter/dat_image_builder.h"
+#include "image_converter/super_unpacker.h"
+#include "image_converter/payload_extractor.h"
+#include "boot_assets/pre_init_config.h"
 #include "core/logger.h"
 #include <nlohmann/json.hpp>
 #include <fstream>
@@ -255,6 +258,57 @@ BootValidationReport BootManager::validateAndPrepareBoot(const std::string& romN
         }
     }
 
+    // 5b. Unpack super.img or payload.bin if raw system.img is not yet present
+    if (report.status != "Not Bootable" && !std::filesystem::exists(romDir / "system.img")) {
+        if (hasSuperImg) {
+            LOG_BOOT_INFO("Unpacking dynamic partitions from super.img...");
+            auto sres = SuperUnpacker::unpack(superImgPath, romDir, progressCb);
+            if (!sres.success) {
+                report.warnings.push_back("super.img unpack warning: " + sres.error);
+            } else {
+                report.recommendations.push_back("Extracted logical partitions from super.img.");
+            }
+        } else if (hasPayloadBin) {
+            LOG_BOOT_INFO("Extracting A/B OTA partitions from payload.bin...");
+            auto pres = PayloadExtractor::extract(
+                payloadBinPath, romDir,
+                {"boot", "vendor_boot", "system", "vendor", "product", "system_ext", "vbmeta"},
+                progressCb);
+            if (!pres.success) {
+                report.warnings.push_back("payload.bin extract warning: " + pres.error);
+            } else {
+                report.recommendations.push_back("Extracted partitions from payload.bin.");
+            }
+        }
+    }
+
+    if (systemImagePath.empty() && std::filesystem::exists(romDir / "system.img")) {
+        auto vr = DatImageBuilder::verify(romDir / "system.img");
+        systemImageVerified = vr.isValidExt4;
+        systemImageSha256 = vr.sha256;
+        systemImagePath = "system.img";
+    }
+    if (vendorImagePath.empty() && std::filesystem::exists(romDir / "vendor.img")) {
+        auto vr = DatImageBuilder::verify(romDir / "vendor.img");
+        vendorImageVerified = vr.isValidExt4;
+        vendorImageSha256 = vr.sha256;
+        vendorImagePath = "vendor.img";
+    }
+
+    // 5c. Generate declarative pre_init_profile.json from vendor init scan
+    const std::string executionMode =
+        (report.vmProfile == "violet") ? "soc_emulated" : "virtio_universal";
+    {
+        boot_assets::PreInitConfig preCfg;
+        preCfg.executionMode = executionMode;
+        preCfg.graphicsProfile = "virgl";
+        if (std::filesystem::exists(romDir / "vendor.img")) {
+            preCfg.disabledRcPaths =
+                boot_assets::PreInitConfig::scanVendorInitForHardwareHals(romDir / "vendor.img");
+        }
+        preCfg.saveJsonFile(romDir / "pre_init_profile.json");
+    }
+
     // 6. Write boot_config.json
     if (report.status != "Not Bootable") {
         nlohmann::json config;
@@ -268,6 +322,7 @@ BootValidationReport BootManager::validateAndPrepareBoot(const std::string& romN
         config["dynamic_partitions"] = (hasSuperImg || hasPayloadBin);
         config["verified_boot"] = avbEnabled;
         config["vm_profile"] = report.vmProfile;
+        config["execution_mode"] = executionMode;
         config["cmdline"] = bootInfo.cmdline;
 
         if (!systemImagePath.empty()) {

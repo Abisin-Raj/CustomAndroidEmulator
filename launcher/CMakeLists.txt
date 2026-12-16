@@ -6,10 +6,24 @@ qt_add_executable(launcher WIN32
     src/sd_card_image_preparer.h
     src/display_viewport.cpp
     src/display_viewport.h
+    src/detached_display_window.cpp
+    src/detached_display_window.h
     src/hardware_button_widget.cpp
     src/hardware_button_widget.h
     src/photos_upload_monitor.cpp
     src/photos_upload_monitor.h
+    src/storage_health_dialog.cpp
+    src/storage_health_dialog.h
+    src/integrated_shell_panel.cpp
+    src/integrated_shell_panel.h
+    src/android_task_manager.cpp
+    src/android_task_manager.h
+    src/ramdisk_preinit_dialog.cpp
+    src/ramdisk_preinit_dialog.h
+    src/windows_notification_bridge.cpp
+    src/windows_notification_bridge.h
+    src/navigation_path_dialog.cpp
+    src/navigation_path_dialog.h
     include/hardware_keys.h
 )
 
@@ -32,6 +46,8 @@ target_include_directories(launcher PRIVATE
 target_link_libraries(launcher PRIVATE
     rom_manager
     Qt6::Widgets
+    Qt6::OpenGLWidgets
+    Qt6::Sql
     core
     models
     image_parser
@@ -79,11 +95,13 @@ if(WIN32)
     set(NATIVE_SD_RUNTIME_DIR "$<TARGET_FILE_DIR:launcher>/native_sd")
     set(SHARED_FOLDER_RUNTIME_DIR "$<TARGET_FILE_DIR:launcher>/shared_folder")
     set(DISPLAY_POWER_RUNTIME_DIR "$<TARGET_FILE_DIR:launcher>/display_power")
+    set(NOTIF_BRIDGE_RUNTIME_DIR "$<TARGET_FILE_DIR:launcher>/notification_bridge")
     add_custom_command(TARGET launcher POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory "${NATIVE_SD_TOOLS_DIR}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${NATIVE_SD_RUNTIME_DIR}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${SHARED_FOLDER_RUNTIME_DIR}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${DISPLAY_POWER_RUNTIME_DIR}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${NOTIF_BRIDGE_RUNTIME_DIR}"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${MTOOLS_MFORMAT_EXECUTABLE}" "${NATIVE_SD_TOOLS_DIR}/mformat.exe"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -117,5 +135,11 @@ if(WIN32)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/assets/display_power/display_power.jar"
             "${DISPLAY_POWER_RUNTIME_DIR}/display_power.jar"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/notification_bridge/notif_bridge.jar"
+            "${NOTIF_BRIDGE_RUNTIME_DIR}/notif_bridge.jar"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/notification_bridge/notif_bridge.apk"
+            "${NOTIF_BRIDGE_RUNTIME_DIR}/notif_bridge.apk"
         VERBATIM)
 endif()

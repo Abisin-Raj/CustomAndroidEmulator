@@ -873,7 +873,10 @@ void testSwitchableGraphicsAndCores() {
         p.qmpPort = 4455;
         QStringList args = QemuArguments::build(p);
         TEST_ASSERT(args.contains("-smp") && args.contains("4"), "QemuArguments emits -smp 4");
-        TEST_ASSERT(args.contains("-accel") && args.contains("tcg,thread=multi"), "QemuArguments emits -accel tcg,thread=multi for 4 cores");
+        const bool hasMttcg = std::any_of(args.begin(), args.end(), [](const QString& a) {
+            return a.startsWith("tcg,thread=multi");
+        });
+        TEST_ASSERT(args.contains("-accel") && hasMttcg, "QemuArguments emits -accel tcg,thread=multi for 4 cores");
         TEST_ASSERT(args.contains("-qmp") && args.contains("tcp:127.0.0.1:4455,server,nowait"), "QemuArguments emits -qmp socket");
     }
     {
@@ -882,7 +885,10 @@ void testSwitchableGraphicsAndCores() {
         p.enableMttcg = true;
         p.enableQmp = false;
         QStringList args = QemuArguments::build(p);
-        TEST_ASSERT(!args.contains("tcg,thread=multi"), "QemuArguments omits MTTCG when smp is 1");
+        const bool hasMttcg = std::any_of(args.begin(), args.end(), [](const QString& a) {
+            return a.startsWith("tcg,thread=multi");
+        });
+        TEST_ASSERT(!hasMttcg, "QemuArguments omits MTTCG when smp is 1");
         TEST_ASSERT(!args.contains("-qmp"), "QemuArguments omits -qmp when disabled");
     }
 
@@ -903,7 +909,9 @@ void testSwitchableGraphicsAndCores() {
         TEST_ASSERT(q.enableQmp == true && q.qmpPort == 4444, "Builder enables QMP on :4444 for swiftshader");
         TEST_ASSERT(q.cmdline.find("console=ttyAMA0,115200") != std::string::npos && q.cmdline.find("earlycon=pl011,0x09000000") != std::string::npos, "Builder uses clean pl011 console for swiftshader");
         if (std::filesystem::exists("Z:/Projects/qemu_work/boot_ramdisk_swiftshader.gz")) {
-            TEST_ASSERT(q.ramdiskPath.find("boot_ramdisk_swiftshader.gz") != std::string::npos, "Builder picks SwiftShader ramdisk");
+            TEST_ASSERT(q.ramdiskPath.find("boot_ramdisk_swiftshader.gz") != std::string::npos ||
+                        q.ramdiskPath.find("boot_ramdisk_swiftshader_fast.gz") != std::string::npos,
+                        "Builder picks SwiftShader ramdisk");
         }
         if (std::filesystem::exists("Z:/Projects/qemu_work/virt_hw442_4core.dtb")) {
             TEST_ASSERT(q.dtbPath.find("virt_hw442_4core.dtb") != std::string::npos, "Builder picks 4-core DRM DTB");
@@ -925,7 +933,7 @@ void testSwitchableGraphicsAndCores() {
         opts.cpuCores = 2;
         opts.enableMttcg = true;
         auto q = VmConfigurationBuilder::build(tmpRom, prof, "dummy_k", "dummy_r", opts);
-        TEST_ASSERT(q.graphicsMode == "ramfb" && q.smp == "2" && q.enableQmp == false, "Builder configures legacy ramfb mode");
+        TEST_ASSERT(q.graphicsMode == "ramfb" && q.smp == "2" && q.enableQmp == true, "Builder configures legacy ramfb mode");
         TEST_ASSERT(q.cmdline.find("console=ttyAMA0") != std::string::npos, "Builder uses ttyAMA0 console for ramfb");
     }
     std::filesystem::remove_all(tmpRom);

@@ -5,9 +5,12 @@
 #include <QPainter>
 #include <QMutex>
 #include <QTimer>
+#include <QElapsedTimer>
 #include <cstdint>
 
 #include "hardware_keys.h"
+
+class QOpenGLWidget;
 
 class DisplayViewport : public QWidget {
     Q_OBJECT
@@ -21,17 +24,24 @@ public:
     void updateFramebuffer(int width, int height, int stride, const uint8_t* pixels);
     void updateFramebufferBytes(int width, int height, int stride, const QByteArray& pixels);
     int displayedFrameCount() const;
+    double currentFps() const;
     QSize framebufferSize() const;
     QImage currentFrameSnapshot() const;
     bool lastUpdateRanOnWidgetThread() const;
+    bool isHardwareAccelerated() const { return m_glCanvas != nullptr; }
+    void setRenderPaused(bool paused);
+    bool isRenderPaused() const { return m_renderPaused; }
+    bool saveScreenshot(const QString& filePath) const;
 
 signals:
     void pointerEvent(int x, int y, uint8_t buttonMask);
     void keyEvent(uint32_t keysym, bool down);
     void hardwareKeyEvent(HardwareKey key, bool pressed);
+    void fpsUpdated(double fps, int totalFrames);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
@@ -41,9 +51,12 @@ protected:
     void focusOutEvent(QFocusEvent* event) override;
 
 private:
+    friend class DisplayGlCanvas;
+    void paintSurface(QPainter& painter, const QSize& widgetSize);
     QPoint mapToFramebuffer(const QPoint& pos) const;
     void onWheelScrollTick();
     void cancelWheelScroll();
+    void recordFpsSample();
 
     QImage m_currentFrame;
     mutable QMutex m_frameMutex;
@@ -51,6 +64,11 @@ private:
     bool m_lastUpdateOnWidgetThread = false;
     int m_fbWidth = 1080;
     int m_fbHeight = 1920;
+    bool m_renderPaused = false;
+    QOpenGLWidget* m_glCanvas = nullptr;
+    QElapsedTimer m_fpsClock;
+    int m_fpsWindowFrames = 0;
+    double m_currentFps = 0.0;
     QTimer* m_scrollTimer = nullptr;
     bool m_scrollActive = false;
     int m_scrollAnchorX = 0;

@@ -26,6 +26,13 @@
 #include "virtual_machine/vm_manager.h"
 #include "boot_events/event_types.h"
 
+class AndroidTaskManager;
+class DetachedDisplayWindow;
+class QHBoxLayout;
+class IntegratedShellPanel;
+class NavigationPathRunner;
+class WindowsNotificationBridge;
+
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
@@ -112,6 +119,16 @@ private:
     void refreshOverlayInventory();
     void setupSettingsPage();
     void setupLogsPage();
+    void setupShellsPage();
+    void setupTaskManagerPage();
+    void detachDisplayViewport();
+    void reDockDisplayViewport();
+    void captureDisplayScreenshot();
+    void openStorageHealthDialog();
+    void openRamdiskPreInitDialog();
+    void openNavigationPathsDialog();
+    void runBootDoctorAnalysis();
+    void triggerNavigationPathsForEvent(const QString& triggerName);
     
     void loadRomsList();
     void resetBootChecklist();
@@ -161,6 +178,10 @@ private:
     QPushButton* m_infoBtn = nullptr;
     QPushButton* m_displayLaunchBtn = nullptr;
     QPushButton* m_aotBtn = nullptr;
+    QPushButton* m_detachDisplayBtn = nullptr;
+    QLabel* m_displayFpsLabel = nullptr;
+    QHBoxLayout* m_displayContainerLayout = nullptr;
+    DetachedDisplayWindow* m_detachedDisplayWindow = nullptr;
     
     // Page 3: Settings
     QLineEdit* m_qemuPathLineEdit = nullptr;
@@ -178,6 +199,7 @@ private:
     QCheckBox* m_liveFuseSharingCheckBox = nullptr;
     QCheckBox* m_autoLaunchPhotosCheckBox = nullptr;
     QCheckBox* m_lowResourceTrayCheckBox = nullptr;
+    QCheckBox* m_windowsNotifBridgeCheckBox = nullptr;
     QLabel* m_liveFuseStatusLabel = nullptr;
     QPushButton* m_refreshLiveFuseBtn = nullptr;
     QComboBox* m_storageModeCombo = nullptr;
@@ -257,4 +279,10 @@ private:
     QAction* m_trayStopVmAction = nullptr;
     PhotosUploadMonitor* m_photosMonitor = nullptr;
     bool m_shownTrayHint = false;
+
+    // Integrated tools & bridges
+    IntegratedShellPanel* m_shellPanel = nullptr;
+    AndroidTaskManager* m_taskManager = nullptr;
+    WindowsNotificationBridge* m_notificationBridge = nullptr;
+    NavigationPathRunner* m_navPathRunner = nullptr;
 };

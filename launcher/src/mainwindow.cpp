@@ -1,16 +1,24 @@
 #include "mainwindow.h"
+#include "android_task_manager.h"
 #include "boot_events/event_dispatcher.h"
 #include "boot_manager/boot_manager.h"
 #include "boot_pipeline/boot_pipeline_manager.h"
 #include "core/config_manager.h"
 #include "core/logger.h"
 #include "core/runtime_asset_manifest.h"
+#include "detached_display_window.h"
 #include "display_viewport.h"
 #include "hardware_button_widget.h"
 #include "image_parser/image_parser.h"
+#include "integrated_shell_panel.h"
 #include "models/boot_report.h"
+#include "navigation_path_dialog.h"
+#include "ramdisk_preinit_dialog.h"
 #include "sd_card_image_preparer.h"
+#include "storage_health_dialog.h"
 #include "virtual_machine/android_storage_manager.h"
+#include "virtual_machine/navigation_path_runner.h"
+#include "windows_notification_bridge.h"
 #include <QCoreApplication>
 #include <QAction>
 #include <QDesktopServices>
@@ -228,6 +236,54 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
           &VmManager::sendPointerEvent);
   connect(m_displayViewport, &DisplayViewport::keyEvent, m_vmManager,
           &VmManager::sendKeyEvent);
+  connect(m_displayViewport, &DisplayViewport::fpsUpdated, this,
+          [this](double fps, int) {
+            if (m_displayFpsLabel && m_displayViewport) {
+              const QSize fb = m_displayViewport->framebufferSize();
+              m_displayFpsLabel->setText(
+                  QStringLiteral("%1 FPS | %2x%3 | %4")
+                      .arg(fps, 0, 'f', 1)
+                      .arg(fb.width())
+                      .arg(fb.height())
+                      .arg(m_displayViewport->isHardwareAccelerated()
+                               ? QStringLiteral("GL")
+                               : QStringLiteral("SW")));
+            }
+            if (m_detachedDisplayWindow && m_displayViewport) {
+              m_detachedDisplayWindow->updateTelemetry(
+                  fps, m_displayViewport->framebufferSize(),
+                  m_displayViewport->isHardwareAccelerated());
+            }
+          });
+
+  m_notificationBridge = new WindowsNotificationBridge(this);
+  {
+    QSettings s(launcherSettingsOrganization(), "Launcher");
+    m_notificationBridge->setEnabled(
+        s.value("windowsNotificationBridgeEnabled", true).toBool());
+  }
+  connect(m_notificationBridge, &WindowsNotificationBridge::notificationReceived,
+          this, [this](const WindowsNotificationBridge::GuestNotification &n) {
+            if (m_trayIcon && m_trayIcon->isVisible()) {
+              const QString title = n.title.isEmpty() ? n.packageName : n.title;
+              const QString body = n.text.isEmpty() ? n.packageName : n.text;
+              m_trayIcon->showMessage(title, body, QSystemTrayIcon::Information, 4000);
+            }
+          });
+
+  m_navPathRunner = new NavigationPathRunner(m_vmManager, this);
+  connect(m_navPathRunner, &NavigationPathRunner::pathFinished, this,
+          [this](bool, const QString &summary) {
+            if (m_statusLabel) m_statusLabel->setText("Status: " + summary);
+          });
+
+  connect(m_vmManager, &VmManager::guestBootReady, this, [this]() {
+    if (m_notificationBridge && m_notificationBridge->isEnabled()) {
+      m_notificationBridge->deployAndStartGuestAgent(m_vmManager->guestAdbSerial());
+      m_notificationBridge->start(QStringLiteral("127.0.0.1"), 7779);
+    }
+    triggerNavigationPathsForEvent(QStringLiteral("after_boot"));
+  });
 
   setupUi();
   setupSystemTray();
@@ -243,6 +299,15 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
 }
 
 MainWindow::~MainWindow() {
+  if (m_navPathRunner) {
+    m_navPathRunner->stop();
+  }
+  if (m_notificationBridge) {
+    m_notificationBridge->stop();
+  }
+  if (m_detachedDisplayWindow) {
+    reDockDisplayViewport();
+  }
   if (m_photosMonitor) {
     m_photosMonitor->stop();
   }
@@ -365,6 +430,8 @@ void MainWindow::setupUi() {
   m_sidebarList->addItem("Overlays");
   m_sidebarList->addItem("Settings");
   m_sidebarList->addItem("Logs");
+  m_sidebarList->addItem("Shells & DB");
+  m_sidebarList->addItem("Task Manager");
 
   connect(m_sidebarList, &QListWidget::currentItemChanged, this,
           &MainWindow::onSidebarSelectionChanged);
@@ -380,6 +447,8 @@ void MainWindow::setupUi() {
   setupOverlaysPage();
   setupSettingsPage();
   setupLogsPage();
+  setupShellsPage();
+  setupTaskManagerPage();
 
   m_statusLabel = new QLabel("Status: Ready", this);
   statusBar()->addWidget(m_statusLabel);
@@ -411,6 +480,10 @@ void MainWindow::onSidebarSelectionChanged(QListWidgetItem *current,
   } else if (text == "Logs") {
     m_stackedWidget->setCurrentIndex(6);
     refreshLogPanel();
+  } else if (text == "Shells & DB") {
+    m_stackedWidget->setCurrentIndex(7);
+  } else if (text == "Task Manager") {
+    m_stackedWidget->setCurrentIndex(8);
   }
 }
 
@@ -457,34 +530,62 @@ void MainWindow::setupDisplayPage() {
           &MainWindow::onAotOptimizeClicked);
   headerLayout->addWidget(m_aotBtn);
 
+  m_displayFpsLabel = new QLabel("0.0 FPS", this);
+  m_displayFpsLabel->setObjectName("romCountBadge");
+  headerLayout->addWidget(m_displayFpsLabel);
+
+  m_detachDisplayBtn = new QPushButton("Detach Display", this);
+  m_detachDisplayBtn->setToolTip("Detach Android Display Port into a floating window");
+  connect(m_detachDisplayBtn, &QPushButton::clicked, this, [this]() {
+    if (m_detachedDisplayWindow) {
+      reDockDisplayViewport();
+    } else {
+      detachDisplayViewport();
+    }
+  });
+  headerLayout->addWidget(m_detachDisplayBtn);
+
+  auto *navPathsBtn = new QPushButton("Nav Paths", this);
+  navPathsBtn->setToolTip("Configure & run headless navigation paths");
+  connect(navPathsBtn, &QPushButton::clicked, this,
+          &MainWindow::openNavigationPathsDialog);
+  headerLayout->addWidget(navPathsBtn);
+
   auto *adbShellBtn = new QPushButton("ADB Shell", this);
-  adbShellBtn->setToolTip("Open an interactive ADB shell for the active guest");
+  adbShellBtn->setToolTip("Open the integrated ADB Shell & Command Database");
   connect(adbShellBtn, &QPushButton::clicked, this, [this]() {
-#ifdef Q_OS_WIN
-    const QString serial = m_vmManager ? m_vmManager->guestAdbSerial()
-                                       : QStringLiteral("127.0.0.1:5555");
-    const QString cmd = QString("adb connect %1 && adb -s %1 shell").arg(serial);
-    QProcess::startDetached("cmd.exe", {"/c", "start", "cmd.exe", "/k", cmd});
-#endif
+    if (m_sidebarList && m_sidebarList->count() > 7) {
+      m_sidebarList->setCurrentRow(7);
+    }
+    if (m_shellPanel && m_vmManager && m_vmManager->isVmRunning()) {
+      m_shellPanel->reconnectAdbShell();
+    }
   });
   headerLayout->addWidget(adbShellBtn);
 
   layout->addLayout(headerLayout);
 
-  auto *displayContainer = new QHBoxLayout();
-  displayContainer->addWidget(m_displayViewport, 1);
+  m_displayContainerLayout = new QHBoxLayout();
+  m_displayContainerLayout->addWidget(m_displayViewport, 1);
 
   m_hardwareButtonWidget = new HardwareButtonWidget(this);
   static int s_irqCounter = 0;
   auto handleKey = [this](HardwareKey key, bool pressed) {
     if (pressed)
       s_irqCounter++;
-    QString keyName = (key == HardwareKey::VolumeUp)     ? "VolumeUp"
-                      : (key == HardwareKey::VolumeDown) ? "VolumeDown"
-                                                         : "Power";
-    int linuxCode = (key == HardwareKey::VolumeUp)     ? 115
-                    : (key == HardwareKey::VolumeDown) ? 114
-                                                       : 116;
+    QString keyName = "Key";
+    int linuxCode = 0;
+    switch (key) {
+      case HardwareKey::VolumeUp: keyName = "VolumeUp"; linuxCode = 115; break;
+      case HardwareKey::VolumeDown: keyName = "VolumeDown"; linuxCode = 114; break;
+      case HardwareKey::Power: keyName = "Power"; linuxCode = 116; break;
+      case HardwareKey::Back: keyName = "Back"; linuxCode = 158; break;
+      case HardwareKey::Home: keyName = "Home"; linuxCode = 172; break;
+      case HardwareKey::Recents: keyName = "Recents"; linuxCode = 580; break;
+      case HardwareKey::RotateScreen: keyName = "Rotate"; linuxCode = 0; break;
+      case HardwareKey::Screenshot: keyName = "Screenshot"; linuxCode = 0; break;
+      case HardwareKey::NotificationShade: keyName = "NotifShade"; linuxCode = 0; break;
+    }
     m_hardwareButtonWidget->updateHardwareState(
         keyName, linuxCode, s_irqCounter, pressed ? "DOWN" : "UP");
     m_vmManager->sendHardwareKey(key, pressed);
@@ -494,12 +595,14 @@ void MainWindow::setupDisplayPage() {
           [handleKey](HardwareKey key) { handleKey(key, true); });
   connect(m_hardwareButtonWidget, &HardwareButtonWidget::keyReleased, this,
           [handleKey](HardwareKey key) { handleKey(key, false); });
+  connect(m_hardwareButtonWidget, &HardwareButtonWidget::screenshotRequested, this,
+          &MainWindow::captureDisplayScreenshot);
   connect(
       m_displayViewport, &DisplayViewport::hardwareKeyEvent, this,
       [handleKey](HardwareKey key, bool pressed) { handleKey(key, pressed); });
 
-  displayContainer->addWidget(m_hardwareButtonWidget, 0, Qt::AlignVCenter);
-  layout->addLayout(displayContainer, 1);
+  m_displayContainerLayout->addWidget(m_hardwareButtonWidget, 0, Qt::AlignVCenter);
+  layout->addLayout(m_displayContainerLayout, 1);
 
   m_stackedWidget->addWidget(page);
 }
@@ -653,6 +756,12 @@ void MainWindow::setupRomsPage() {
   connect(m_infoBtn, &QPushButton::clicked, this,
           &MainWindow::onRomInfoClicked);
   actionLayout->addWidget(m_infoBtn);
+
+  auto *ramdiskEditBtn = new QPushButton("Pre-Init / Ramdisk...", this);
+  ramdiskEditBtn->setToolTip("Edit declarative pre_init rules and CPIO ramdisk files");
+  connect(ramdiskEditBtn, &QPushButton::clicked, this,
+          &MainWindow::openRamdiskPreInitDialog);
+  actionLayout->addWidget(ramdiskEditBtn);
 
   auto *refreshBtn = new QPushButton("Refresh", this);
   connect(refreshBtn, &QPushButton::clicked, this,
@@ -1396,6 +1505,12 @@ void MainWindow::onVmStateChanged(bool running) {
                         syncError.toStdString());
     }
   }
+  if (!running && m_notificationBridge) {
+    m_notificationBridge->stop();
+  }
+  if (!running && m_navPathRunner) {
+    m_navPathRunner->stop();
+  }
   if (running) {
     if (m_refreshLiveFuseBtn)
       m_refreshLiveFuseBtn->setEnabled(
@@ -1873,6 +1988,29 @@ void MainWindow::setupSettingsPage() {
             }
           });
   formLayout->addRow("Tray Power Saving:", m_lowResourceTrayCheckBox);
+
+  m_windowsNotifBridgeCheckBox = new QCheckBox(
+      "Link Android notifications to Windows tray toasts (event-driven, zero polling)", this);
+  m_windowsNotifBridgeCheckBox->setChecked(
+      settings.value("windowsNotificationBridgeEnabled", true).toBool());
+  connect(m_windowsNotifBridgeCheckBox, &QCheckBox::toggled, this,
+          [this](bool enabled) {
+            QSettings s(launcherSettingsOrganization(), "Launcher");
+            s.setValue("windowsNotificationBridgeEnabled", enabled);
+            if (m_notificationBridge) {
+              m_notificationBridge->setEnabled(enabled);
+              if (enabled && m_vmManager && m_vmManager->isVmRunning()) {
+                m_notificationBridge->deployAndStartGuestAgent(m_vmManager->guestAdbSerial());
+                m_notificationBridge->start(QStringLiteral("127.0.0.1"), 7779);
+              }
+            }
+          });
+  formLayout->addRow("Windows Notifications:", m_windowsNotifBridgeCheckBox);
+
+  auto *navPathsSettingsBtn = new QPushButton("Configure Headless Navigation Paths...", this);
+  connect(navPathsSettingsBtn, &QPushButton::clicked, this,
+          &MainWindow::openNavigationPathsDialog);
+  formLayout->addRow("Headless Automation:", navPathsSettingsBtn);
 
   m_nativeSdSharingCheckBox = new QCheckBox(
       "Share folder on an offline, read-only 32 GiB FAT32 SD card", this);
@@ -2498,6 +2636,10 @@ void MainWindow::setupOverlaysPage() {
   connect(refreshBtn, &QPushButton::clicked, this,
           &MainWindow::refreshOverlayInventory);
   inventoryButtons->addWidget(refreshBtn);
+  auto *healthBtn = new QPushButton("Storage Health && Repair...", page);
+  connect(healthBtn, &QPushButton::clicked, this,
+          &MainWindow::openStorageHealthDialog);
+  inventoryButtons->addWidget(healthBtn);
   inventoryButtons->addStretch();
   layout->addLayout(inventoryButtons);
 
@@ -3190,6 +3332,13 @@ void MainWindow::setupLogsPage() {
   statsLayout->addWidget(m_bootStatsLabel);
 
   leftVLayout->addWidget(statsGroup);
+
+  auto *bootDoctorBtn = new QPushButton("Run Boot Doctor", leftWidget);
+  bootDoctorBtn->setToolTip("Inspect serial/log errors and suggest Pre-Init HAL fixes");
+  connect(bootDoctorBtn, &QPushButton::clicked, this,
+          &MainWindow::runBootDoctorAnalysis);
+  leftVLayout->addWidget(bootDoctorBtn);
+
   leftVLayout->addStretch();
 
   mainHLayout->addWidget(leftWidget);
@@ -3320,6 +3469,9 @@ void MainWindow::hideToTray() {
       (!m_lowResourceTrayCheckBox || m_lowResourceTrayCheckBox->isChecked())) {
     m_vmManager->setLowResourceTrayMode(true);
   }
+  if (m_vmManager && m_vmManager->isVmRunning()) {
+    triggerNavigationPathsForEvent(QStringLiteral("on_tray_enter"));
+  }
   if (m_photosMonitor && m_vmManager && m_vmManager->isVmRunning()) {
     m_photosMonitor->pollNow();
   }
@@ -3359,8 +3511,26 @@ void MainWindow::changeEvent(QEvent *event) {
 }
 
 void MainWindow::closeEvent(QCloseEvent *event) {
+  if (m_detachedDisplayWindow) {
+    reDockDisplayViewport();
+  }
+  if (m_navPathRunner) {
+    m_navPathRunner->stop();
+  }
+  if (m_notificationBridge) {
+    m_notificationBridge->stop();
+  }
   if (m_vmManager && m_vmManager->isLowResourceTrayMode()) {
     m_vmManager->setLowResourceTrayMode(false);
+  }
+  if (m_navPathRunner) {
+    m_navPathRunner->stop();
+  }
+  if (m_notificationBridge) {
+    m_notificationBridge->stop();
+  }
+  if (m_detachedDisplayWindow) {
+    reDockDisplayViewport();
   }
   if (m_photosMonitor) {
     m_photosMonitor->stop();
@@ -3467,4 +3637,150 @@ void MainWindow::autoLaunchRom(const QString &romName) {
 
   LOG_LAUNCHER_INFO("Auto-launching ROM: {}", romName.toStdString());
   requestRomLaunch(romName, romDir, false);
+}
+
+void MainWindow::setupShellsPage() {
+  m_shellPanel = new IntegratedShellPanel(m_vmManager, this);
+  m_stackedWidget->addWidget(m_shellPanel);
+}
+
+void MainWindow::setupTaskManagerPage() {
+  m_taskManager = new AndroidTaskManager(m_vmManager, this);
+  connect(m_taskManager, &AndroidTaskManager::inspectPackageRequested, this,
+          [this](const QString &packageName) {
+            if (m_shellPanel) m_shellPanel->setSuggestedPackage(packageName);
+            if (m_sidebarList && m_sidebarList->count() > 7) {
+              m_sidebarList->setCurrentRow(7);
+            }
+          });
+  connect(m_taskManager, &AndroidTaskManager::logcatRequested, this,
+          [this](int pid, const QString &) {
+            if (m_shellPanel) {
+              m_shellPanel->runAdbCommandInShell(
+                  QStringLiteral("logcat -d --pid=%1 | tail -n 120").arg(pid));
+            }
+            if (m_sidebarList && m_sidebarList->count() > 7) {
+              m_sidebarList->setCurrentRow(7);
+            }
+          });
+  m_stackedWidget->addWidget(m_taskManager);
+}
+
+void MainWindow::detachDisplayViewport() {
+  if (!m_displayViewport || m_detachedDisplayWindow) return;
+  if (m_displayContainerLayout) {
+    m_displayContainerLayout->removeWidget(m_displayViewport);
+  }
+  m_detachedDisplayWindow = new DetachedDisplayWindow(nullptr);
+  connect(m_detachedDisplayWindow, &DetachedDisplayWindow::reDockRequested, this,
+          &MainWindow::reDockDisplayViewport);
+  connect(m_detachedDisplayWindow, &DetachedDisplayWindow::hardwareKeyTriggered,
+          this, [this](HardwareKey key, bool pressed) {
+            if (m_vmManager) m_vmManager->sendHardwareKey(key, pressed);
+          });
+  connect(m_detachedDisplayWindow, &DetachedDisplayWindow::screenshotRequested,
+          this, &MainWindow::captureDisplayScreenshot);
+  m_detachedDisplayWindow->attachViewport(m_displayViewport);
+  m_detachedDisplayWindow->show();
+  if (m_detachDisplayBtn) m_detachDisplayBtn->setText("Re-dock Display");
+}
+
+void MainWindow::reDockDisplayViewport() {
+  if (!m_detachedDisplayWindow) return;
+  DisplayViewport *vp = m_detachedDisplayWindow->takeViewport();
+  DetachedDisplayWindow *win = m_detachedDisplayWindow;
+  m_detachedDisplayWindow = nullptr;
+  win->deleteLater();
+  if (vp && m_displayContainerLayout) {
+    m_displayContainerLayout->insertWidget(0, vp, 1);
+    vp->show();
+    vp->setFocus();
+  }
+  if (m_detachDisplayBtn) m_detachDisplayBtn->setText("Detach Display");
+}
+
+void MainWindow::captureDisplayScreenshot() {
+  if (!m_displayViewport) return;
+  QString outDir =
+      QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
+  if (outDir.isEmpty()) {
+    outDir = core::RuntimeAssetManifest::runtimeDirectory() + "/screenshots";
+  }
+  QDir().mkpath(outDir);
+  const QString outPath = QDir(outDir).filePath(
+      QStringLiteral("android_%1.png")
+          .arg(QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss")));
+  if (m_displayViewport->saveScreenshot(outPath)) {
+    m_statusLabel->setText("Status: Screenshot saved to " + outPath);
+  } else {
+    m_statusLabel->setText("Status: No framebuffer available to screenshot.");
+  }
+}
+
+void MainWindow::openStorageHealthDialog() {
+  const QString qemuImg = resolvedQemuImgPath();
+  const QString sdImg = m_vmManager ? m_vmManager->nativeSdImagePath() : QString();
+  const QString shared =
+      m_sharedFolderLineEdit ? m_sharedFolderLineEdit->text().trimmed() : QString();
+  const QString mdirExe =
+      core::RuntimeAssetManifest::runtimeDirectory() + "/native_sd_tools/mdir.exe";
+  StorageHealthDialog dlg(qemuImg, sdImg, shared, mdirExe, {}, this);
+  dlg.exec();
+  refreshOverlayInventory();
+  refreshSnapshotsList();
+}
+
+void MainWindow::openRamdiskPreInitDialog() {
+  QString romDir = m_activeRomDir;
+  if (romDir.isEmpty() && m_romsTable && m_romsTable->currentRow() >= 0) {
+    const QString romName = m_romsTable->item(m_romsTable->currentRow(), 0)->text();
+    romDir = core::RuntimeAssetManifest::runtimeDirectory() + "/roms/" + romName;
+  }
+  RamdiskPreInitDialog dlg(QString(), romDir, this);
+  dlg.exec();
+}
+
+void MainWindow::openNavigationPathsDialog() {
+  NavigationPathDialog dlg(m_navPathRunner, this);
+  dlg.exec();
+}
+
+void MainWindow::runBootDoctorAnalysis() {
+  QStringList findings;
+  const QString text = m_logsTextEdit ? m_logsTextEdit->toPlainText() : QString();
+  const QStringList lines = text.split('\n', Qt::SkipEmptyParts);
+  QStringList candidateRcs;
+  for (const QString &line : lines) {
+    if (line.contains("Kernel panic", Qt::CaseInsensitive) ||
+        line.contains("Watchdog", Qt::CaseInsensitive) ||
+        line.contains("critical process", Qt::CaseInsensitive) ||
+        line.contains("avc: denied", Qt::CaseInsensitive)) {
+      findings.append(line.trimmed());
+    }
+    if (line.contains("vendor.qti.", Qt::CaseInsensitive) &&
+        line.contains("exited", Qt::CaseInsensitive)) {
+      candidateRcs.append("/vendor/etc/init/" + line.section("vendor.qti.", 1, 1).section(' ', 0, 0) + ".rc");
+    }
+  }
+  QString summary = findings.isEmpty()
+      ? QStringLiteral("No critical panics or watchdog loops detected in current session logs.")
+      : QStringLiteral("Boot Doctor found %1 blocker line(s):\n\n%2")
+            .arg(findings.size())
+            .arg(findings.mid(0, 12).join('\n'));
+  if (!candidateRcs.isEmpty()) {
+    summary += QStringLiteral("\n\nSuggested Pre-Init disable candidates:\n") +
+               candidateRcs.join('\n');
+  }
+  QMessageBox::information(this, QStringLiteral("Boot Doctor Analysis"), summary);
+}
+
+void MainWindow::triggerNavigationPathsForEvent(const QString &triggerName) {
+  if (!m_navPathRunner || !m_vmManager || !m_vmManager->isVmRunning()) return;
+  const auto allPaths = NavigationPathRunner::loadAllPaths();
+  for (const auto &p : allPaths) {
+    if (p.trigger == triggerName && !p.steps.isEmpty()) {
+      m_navPathRunner->startPath(p);
+      break;
+    }
+  }
 }

@@ -23,6 +23,7 @@
 #include "src/runtime/qmp_session.h"
 #include "virtual_machine/vm_configuration_builder.h"
 #include "virtual_machine/android_storage_manager.h"
+#include "virtual_machine/gpt_disk_builder.h"
 #include "virtual_machine/vm_profile.h"
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -530,6 +531,34 @@ bool VmManager::startVm(const std::string &romName,
   }
   m_activeGraphicsMode = params.graphicsMode;
   m_activeCpuCores = std::stoi(params.smp.empty() ? "1" : params.smp);
+
+  // For Option B (virtio_universal) ROMs with unpacked partitions, materialize per-ROM GPT base disk
+  if (params.executionMode == "virtio_universal" &&
+      !std::filesystem::exists(romDir / "base_emmc.img") &&
+      std::filesystem::exists(romDir / "system.img")) {
+    const std::filesystem::path perRomBase = romDir / "base_emmc.img";
+    std::vector<GptDiskBuilder::PartitionSpec> specs;
+    auto addPart = [&](const char *partName, const char *imgName, uint64_t minMb) {
+      const std::filesystem::path p = romDir / imgName;
+      if (std::filesystem::exists(p)) specs.push_back({partName, p, minMb});
+    };
+    addPart("system", "system.img", 256);
+    addPart("vendor", "vendor.img", 128);
+    addPart("product", "product.img", 64);
+    addPart("system_ext", "system_ext.img", 64);
+    addPart("odm", "odm.img", 32);
+    specs.push_back({"metadata", {}, 16});
+    specs.push_back({"cache", {}, 64});
+    specs.push_back({"userdata", {}, 2048});
+    std::string gptErr;
+    if (GptDiskBuilder::buildRawGptDisk(perRomBase, specs, &gptErr)) {
+      params.baseDiskPath = perRomBase.string();
+      params.useVirtioBlk = true;
+      LOG_QEMU_INFO("VmManager: Built per-ROM VirtIO GPT base disk: {}", params.baseDiskPath);
+    } else {
+      LOG_QEMU_WARN("VmManager: Failed building per-ROM GPT base disk: {}", gptErr);
+    }
+  }
 
   // Protect master images with per-ROM persistent QCOW2 overlays (or ephemeral overlays)
   m_ephemeralOverlayPath.clear();
@@ -1294,6 +1323,7 @@ bool VmManager::startVm(const std::string &romName,
     if (m_lowResourceTrayMode && !m_guestDisplayOff) {
       applyGuestScreenPowerState(true);
     }
+    emit guestBootReady();
   }
 
   void VmManager::continueBootAfterInitialLiveFuse() {
@@ -3063,23 +3093,73 @@ bool VmManager::startVm(const std::string &romName,
     int linuxCode = 0;
     uint32_t vncKeysym = 0;
     const char *keyName = "UNKNOWN";
+    int fallbackAndroidKeycode = -1;
 
     switch (key) {
     case HardwareKey::VolumeUp:
       linuxCode = 115;    // KEY_VOLUMEUP
       vncKeysym = 0xff52; // XK_Up -> Q_KEY_CODE_UP / VOLUMEUP
       keyName = "VolumeUp";
+      fallbackAndroidKeycode = 24;
       break;
     case HardwareKey::VolumeDown:
       linuxCode = 114;    // KEY_VOLUMEDOWN
       vncKeysym = 0xff54; // XK_Down -> Q_KEY_CODE_DOWN / VOLUMEDOWN
       keyName = "VolumeDown";
+      fallbackAndroidKeycode = 25;
       break;
     case HardwareKey::Power:
       linuxCode = 116;    // KEY_POWER
       vncKeysym = 0xff0d; // XK_Return -> Q_KEY_CODE_RET / POWER
       keyName = "Power";
+      fallbackAndroidKeycode = 26;
       break;
+    case HardwareKey::Back:
+      linuxCode = 158;    // KEY_BACK
+      vncKeysym = 0xff1b; // XK_Escape -> KEY_BACK
+      keyName = "Back";
+      fallbackAndroidKeycode = 4;
+      break;
+    case HardwareKey::Home:
+      linuxCode = 172;    // KEY_HOMEPAGE
+      vncKeysym = 0xff50; // XK_Home
+      keyName = "Home";
+      fallbackAndroidKeycode = 3;
+      break;
+    case HardwareKey::Recents:
+      linuxCode = 580;    // KEY_APPSELECT
+      keyName = "Recents";
+      fallbackAndroidKeycode = 187;
+      break;
+    case HardwareKey::NotificationShade:
+      keyName = "NotificationShade";
+      if (pressed) {
+        if (m_inputSocket &&
+            m_inputSocket->state() == QAbstractSocket::ConnectedState) {
+          m_inputSocket->write("NAV_NOTIF\n");
+          m_inputSocket->flush();
+        } else if (m_launcher) {
+          m_launcher->writeData("cmd statusbar expand-notifications\n");
+        }
+      }
+      return;
+    case HardwareKey::RotateScreen:
+      keyName = "RotateScreen";
+      if (pressed) {
+        const QString adb = findAdbExecutable();
+        if (!adb.isEmpty()) {
+          const QString serial = guestAdbSerial();
+          QProcess::startDetached(adb, {
+              QStringLiteral("-s"), serial, QStringLiteral("shell"),
+              QStringLiteral("settings put system accelerometer_rotation 0 && "
+                             "r=$(settings get system user_rotation | tr -d '\\r'); "
+                             "if [ \"$r\" = \"1\" ]; then settings put system user_rotation 0; "
+                             "else settings put system user_rotation 1; fi")});
+        }
+      }
+      return;
+    case HardwareKey::Screenshot:
+      return;
     }
 
     if (vncKeysym != 0 && m_vncReceiver) {
@@ -3103,6 +3183,12 @@ bool VmManager::startVm(const std::string &romName,
             m_inputSocket->write("D\n");
           else if (key == HardwareKey::Power)
             m_inputSocket->write("P\n");
+          else if (key == HardwareKey::Back)
+            m_inputSocket->write("B\n");
+          else if (key == HardwareKey::Home)
+            m_inputSocket->write("EV_KEY 172 1\n");
+          else if (key == HardwareKey::Recents)
+            m_inputSocket->write("EV_KEY 580 1\n");
         } else {
           // Release: send EV_KEY <code> 0 so input_bridge can generate the
           // release event
@@ -3115,26 +3201,31 @@ bool VmManager::startVm(const std::string &romName,
 
       // Fallback path: write shell keyevent on serial console in DRM modes, or
       // input_bridge char in RAMFB mode.
-      if (m_launcher) {
-        if (pressed) {
-          const bool isDrmMode = (m_activeGraphicsMode == "angle_d3d11" ||
-                                  m_activeGraphicsMode == "swiftshader" ||
-                                  m_activeGraphicsMode == "adreno");
-          if (isDrmMode) {
-            int androidKc = emulator::runtime::GuestInputTranslator::
-                MapLinuxKeyToAndroidKeyCode(static_cast<uint16_t>(linuxCode));
-            if (androidKc >= 0) {
-              m_launcher->writeData(
-                  QString("input keyevent %1\n").arg(androidKc).toUtf8());
-            }
-          } else {
-            if (key == HardwareKey::VolumeUp)
-              m_launcher->writeData("U\n");
-            else if (key == HardwareKey::VolumeDown)
-              m_launcher->writeData("D\n");
-            else if (key == HardwareKey::Power)
-              m_launcher->writeData("P\n");
+      if (!sentViaTcp && m_launcher && pressed) {
+        const bool isDrmMode = (m_activeGraphicsMode == "angle_d3d11" ||
+                                m_activeGraphicsMode == "swiftshader" ||
+                                m_activeGraphicsMode == "adreno");
+        if (isDrmMode) {
+          int androidKc = emulator::runtime::GuestInputTranslator::
+              MapLinuxKeyToAndroidKeyCode(static_cast<uint16_t>(linuxCode));
+          if (androidKc < 0) androidKc = fallbackAndroidKeycode;
+          if (androidKc >= 0) {
+            m_launcher->writeData(
+                QString("input keyevent %1\n").arg(androidKc).toUtf8());
           }
+        } else {
+          if (key == HardwareKey::VolumeUp)
+            m_launcher->writeData("U\n");
+          else if (key == HardwareKey::VolumeDown)
+            m_launcher->writeData("D\n");
+          else if (key == HardwareKey::Power)
+            m_launcher->writeData("P\n");
+          else if (key == HardwareKey::Back)
+            m_launcher->writeData("B\n");
+          else if (key == HardwareKey::Home)
+            m_launcher->writeData("H\n");
+          else if (key == HardwareKey::Recents)
+            m_launcher->writeData("R\n");
         }
       }
 
@@ -3142,6 +3233,84 @@ bool VmManager::startVm(const std::string &romName,
           "VmManager: HardwareKey [{}] -> Linux EV_KEY {} {} (tcp={})", keyName,
           linuxCode, pressed ? "PRESS" : "RELEASE", sentViaTcp);
     }
+  }
+
+  void VmManager::sendSerialCommand(const QByteArray& data) {
+    if (m_launcher && m_launcher->isRunning() && !data.isEmpty()) {
+      m_launcher->writeData(data);
+    }
+  }
+
+  bool VmManager::executeQmpCommand(const QString& qmpCommandJson, QString* replyOut, int timeoutMs) {
+    if (!m_activeQmpEnabled || !isVmRunning()) {
+      if (replyOut) *replyOut = QStringLiteral("QMP is not active.");
+      return false;
+    }
+    QTcpSocket sock;
+    sock.connectToHost(QStringLiteral("127.0.0.1"), m_activeQmpPort);
+    if (!sock.waitForConnected(timeoutMs)) {
+      if (replyOut) *replyOut = sock.errorString();
+      return false;
+    }
+    if (!sock.waitForReadyRead(timeoutMs)) {
+      if (replyOut) *replyOut = QStringLiteral("Timed out waiting for QMP greeting.");
+      return false;
+    }
+    sock.readAll();
+    sock.write("{\"execute\":\"qmp_capabilities\"}\n");
+    sock.flush();
+    if (sock.waitForReadyRead(timeoutMs)) {
+      sock.readAll();
+    }
+    const QByteArray payload = qmpCommandJson.trimmed().toUtf8() + "\n";
+    sock.write(payload);
+    sock.flush();
+    QByteArray resp;
+    if (sock.waitForReadyRead(timeoutMs)) {
+      resp = sock.readAll();
+    }
+    sock.disconnectFromHost();
+    if (replyOut) *replyOut = QString::fromUtf8(resp).trimmed();
+    return !resp.isEmpty();
+  }
+
+  void VmManager::requestGuestProcessSnapshot() {
+    if (!isVmRunning()) {
+      emit guestProcessSnapshotReady(QString());
+      return;
+    }
+    const QString controlHost = m_guestControlHost;
+    const quint16 inputPort = m_guestInputPort;
+    QPointer<VmManager> guard(this);
+    std::thread([guard, controlHost, inputPort]() {
+      QTcpSocket sock;
+      sock.connectToHost(controlHost, inputPort);
+      QString collected;
+      if (sock.waitForConnected(2000)) {
+        sock.write("STAT_PROC\n");
+        sock.flush();
+        QElapsedTimer timer;
+        timer.start();
+        while (timer.elapsed() < 3000) {
+          if (sock.waitForReadyRead(300)) {
+            collected += QString::fromUtf8(sock.readAll());
+            if (collected.contains(QStringLiteral("PROC_STAT_END"))) {
+              break;
+            }
+          } else if (sock.state() != QAbstractSocket::ConnectedState) {
+            break;
+          }
+        }
+        sock.disconnectFromHost();
+      }
+      if (guard) {
+        QMetaObject::invokeMethod(guard, [guard, collected]() {
+          if (guard) {
+            emit guard->guestProcessSnapshotReady(collected);
+          }
+        }, Qt::QueuedConnection);
+      }
+    }).detach();
   }
 
   static int keysymToLinuxEvKey(uint32_t keysym) {
@@ -3222,6 +3391,7 @@ bool VmManager::startVm(const std::string &romName,
 
     std::string annotated = m_pipelineManager->processLogLine(lineStr, elapsed);
     m_fullLogText += QString::fromStdString(annotated) + "\n";
+    emit serialLineReceived(line);
   }
 
   void VmManager::onLauncherStateChanged(bool running) {

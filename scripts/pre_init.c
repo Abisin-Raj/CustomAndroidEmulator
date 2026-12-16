@@ -474,6 +474,39 @@ int main(int argc, char **argv, char **envp) {
     expose_compressed_google_apks();
 #endif
 
+    /* Runtime overrides injected via Editable Pre-Init (/pre_init.conf & /pre_init_hook.sh) */
+    {
+        FILE *pcf = fopen("/pre_init.conf", "r");
+        if (pcf) {
+            char line[512];
+            while (fgets(line, sizeof(line), pcf)) {
+                size_t len = strlen(line);
+                while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
+                    line[--len] = '\0';
+                }
+                if (len == 0 || line[0] == '#') continue;
+                if (strncmp(line, "disable_rc=", 11) == 0 && line[11] != '\0') {
+                    bind_override("/rc_disabled.rc", line + 11);
+                } else if (strncmp(line, "hide_apk=", 9) == 0 && line[9] != '\0') {
+                    bind_override("/empty_dir", line + 9);
+                }
+            }
+            fclose(pcf);
+            kmsg("<6>[PRE_INIT] Applied runtime overrides from /pre_init.conf\n");
+        }
+        if (access("/pre_init_hook.sh", X_OK) == 0) {
+            pid_t hpid = fork();
+            if (hpid == 0) {
+                char *h_argv[] = { "/system/bin/sh", "/pre_init_hook.sh", NULL };
+                execve("/system/bin/sh", h_argv, envp);
+                _exit(127);
+            } else if (hpid > 0) {
+                int hwst = 0;
+                while (waitpid(hpid, &hwst, 0) < 0 && errno == EINTR) {}
+            }
+        }
+    }
+
     /* Spawn /input_bridge in background cleanly after synchronous mounts */
     pid_t pid = fork();
     if (pid == 0) {

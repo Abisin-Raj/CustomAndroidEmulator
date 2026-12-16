@@ -1,11 +1,37 @@
 #include "display_viewport.h"
 #include "core/logger.h"
-#include <QPaintEvent>
-#include <QMouseEvent>
-#include <QWheelEvent>
+#include <QGuiApplication>
 #include <QKeyEvent>
+#include <QMouseEvent>
+#include <QOpenGLWidget>
+#include <QPaintEvent>
+#include <QResizeEvent>
 #include <QThread>
+#include <QWheelEvent>
 #include <algorithm>
+#include <cstring>
+
+class DisplayGlCanvas : public QOpenGLWidget {
+public:
+    explicit DisplayGlCanvas(DisplayViewport* owner)
+        : QOpenGLWidget(owner), m_owner(owner) {
+        setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        setAttribute(Qt::WA_NoSystemBackground, true);
+        setUpdateBehavior(QOpenGLWidget::PartialUpdate);
+    }
+
+protected:
+    void paintEvent(QPaintEvent* event) override {
+        Q_UNUSED(event);
+        QPainter painter(this);
+        if (m_owner) {
+            m_owner->paintSurface(painter, size());
+        }
+    }
+
+private:
+    DisplayViewport* m_owner = nullptr;
+};
 
 static uint32_t qtKeyToKeysym(int key) {
     switch (key) {
@@ -42,6 +68,17 @@ DisplayViewport::DisplayViewport(QWidget* parent)
     setStyleSheet("background-color: #181818; border: 1px solid #3A3A3A; border-radius: 4px;");
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
+    m_fpsClock.start();
+
+    const bool useGl =
+        QGuiApplication::platformName() != QStringLiteral("offscreen") &&
+        qEnvironmentVariable("CUSTOM_ANDROID_DISABLE_GL") != QStringLiteral("1");
+    if (useGl) {
+        m_glCanvas = new DisplayGlCanvas(this);
+        m_glCanvas->setGeometry(rect());
+        m_glCanvas->show();
+    }
+
     m_scrollTimer = new QTimer(this);
     m_scrollTimer->setInterval(16);
     connect(m_scrollTimer, &QTimer::timeout, this, &DisplayViewport::onWheelScrollTick);
@@ -50,27 +87,40 @@ DisplayViewport::DisplayViewport(QWidget* parent)
 void DisplayViewport::updateFramebuffer(int width, int height, int stride, const uint8_t* pixels) {
     if (!pixels || width <= 0 || height <= 0) return;
 
-    QMutexLocker locker(&m_frameMutex);
-    m_lastUpdateOnWidgetThread = QThread::currentThread() == thread();
-    const bool resolutionChanged = m_fbWidth != width || m_fbHeight != height;
-    m_fbWidth = width;
-    m_fbHeight = height;
-    if (m_currentFrame.width() == width && m_currentFrame.height() == height &&
-        m_currentFrame.format() == QImage::Format_RGBX8888) {
-        const int copyBytes = std::min(stride, static_cast<int>(m_currentFrame.bytesPerLine()));
-        for (int y = 0; y < height; ++y) {
-            std::memcpy(m_currentFrame.scanLine(y), pixels + (y * stride), copyBytes);
+    int totalFrames = 0;
+    {
+        QMutexLocker locker(&m_frameMutex);
+        m_lastUpdateOnWidgetThread = QThread::currentThread() == thread();
+        const bool resolutionChanged = m_fbWidth != width || m_fbHeight != height;
+        m_fbWidth = width;
+        m_fbHeight = height;
+        if (m_currentFrame.width() == width && m_currentFrame.height() == height &&
+            m_currentFrame.format() == QImage::Format_RGBX8888) {
+            const int copyBytes = std::min(stride, static_cast<int>(m_currentFrame.bytesPerLine()));
+            for (int y = 0; y < height; ++y) {
+                std::memcpy(m_currentFrame.scanLine(y), pixels + (y * stride), copyBytes);
+            }
+        } else {
+            m_currentFrame = QImage(pixels, width, height, stride, QImage::Format_RGBX8888).copy();
         }
-    } else {
-        m_currentFrame = QImage(pixels, width, height, stride, QImage::Format_RGBX8888).copy();
-    }
-    m_frameCount++;
+        m_frameCount++;
+        totalFrames = m_frameCount;
 
-    if (resolutionChanged || m_frameCount % 60 == 0 || m_frameCount == 1) {
-        LOG_LAUNCHER_INFO("DisplayViewport: Frame #{} rendered [{}x{} RGBX_8888]", m_frameCount, width, height);
+        if (resolutionChanged || m_frameCount % 60 == 0 || m_frameCount == 1) {
+            LOG_LAUNCHER_INFO("DisplayViewport: Frame #{} rendered [{}x{} RGBX_8888]", m_frameCount, width, height);
+        }
     }
 
-    update(); // Trigger repaint
+    recordFpsSample();
+    emit fpsUpdated(m_currentFps, totalFrames);
+
+    if (!m_renderPaused) {
+        if (m_glCanvas) {
+            m_glCanvas->update();
+        } else {
+            update();
+        }
+    }
 }
 
 void DisplayViewport::updateFramebufferBytes(int width, int height, int stride, const QByteArray& pixels) {
@@ -78,9 +128,24 @@ void DisplayViewport::updateFramebufferBytes(int width, int height, int stride, 
     updateFramebuffer(width, height, stride, reinterpret_cast<const uint8_t*>(pixels.constData()));
 }
 
+void DisplayViewport::recordFpsSample() {
+    m_fpsWindowFrames++;
+    const qint64 elapsedMs = m_fpsClock.elapsed();
+    if (elapsedMs >= 500) {
+        m_currentFps = (static_cast<double>(m_fpsWindowFrames) * 1000.0) /
+                       static_cast<double>(elapsedMs);
+        m_fpsWindowFrames = 0;
+        m_fpsClock.restart();
+    }
+}
+
 int DisplayViewport::displayedFrameCount() const {
     QMutexLocker locker(&m_frameMutex);
     return m_frameCount;
+}
+
+double DisplayViewport::currentFps() const {
+    return m_currentFps;
 }
 
 QSize DisplayViewport::framebufferSize() const {
@@ -96,6 +161,22 @@ QImage DisplayViewport::currentFrameSnapshot() const {
 bool DisplayViewport::lastUpdateRanOnWidgetThread() const {
     QMutexLocker locker(&m_frameMutex);
     return m_lastUpdateOnWidgetThread;
+}
+
+void DisplayViewport::setRenderPaused(bool paused) {
+    m_renderPaused = paused;
+    if (!paused) {
+        if (m_glCanvas) m_glCanvas->update();
+        else update();
+    }
+}
+
+bool DisplayViewport::saveScreenshot(const QString& filePath) const {
+    const QImage snap = currentFrameSnapshot();
+    if (snap.isNull() || filePath.trimmed().isEmpty()) {
+        return false;
+    }
+    return snap.save(filePath);
 }
 
 QPoint DisplayViewport::mapToFramebuffer(const QPoint& pos) const {
@@ -119,6 +200,13 @@ QPoint DisplayViewport::mapToFramebuffer(const QPoint& pos) const {
     fbY = std::clamp(fbY, 0, m_fbHeight - 1);
 
     return QPoint(fbX, fbY);
+}
+
+void DisplayViewport::resizeEvent(QResizeEvent* event) {
+    QWidget::resizeEvent(event);
+    if (m_glCanvas) {
+        m_glCanvas->setGeometry(rect());
+    }
 }
 
 void DisplayViewport::mousePressEvent(QMouseEvent* event) {
@@ -155,10 +243,8 @@ void DisplayViewport::wheelEvent(QWheelEvent* event) {
     const QPoint pixelDelta = event->pixelDelta();
     const QPoint angleDelta = event->angleDelta();
     if (!pixelDelta.isNull() && pixelDelta.y() != 0) {
-        // High-precision touchpad scroll: scale gently into framebuffer pixels.
         fbDeltaY = pixelDelta.y() * 2;
     } else if (!angleDelta.isNull() && angleDelta.y() != 0) {
-        // Standard mouse wheel: 120 units per notch -> ~16% of screen height.
         const int pixelsPerNotch = std::max(40, (m_fbHeight * 16) / 100);
         fbDeltaY = (angleDelta.y() * pixelsPerNotch) / 120;
     }
@@ -175,7 +261,6 @@ void DisplayViewport::wheelEvent(QWheelEvent* event) {
     if (!m_scrollActive && m_scrollPendingY == 0) {
         const QPoint p = mapToFramebuffer(event->position().toPoint());
         m_scrollAnchorX = std::clamp(p.x(), minX, maxX);
-        // Leave enough drag runway in the requested scroll direction.
         int startY = std::clamp(p.y(), minY, maxY);
         const int minRunway = std::max(24, m_fbHeight / 4);
         if ((fbDeltaY < 0 && startY - minY < minRunway) ||
@@ -208,7 +293,6 @@ void DisplayViewport::onWheelScrollTick() {
             if (m_scrollTimer) m_scrollTimer->stop();
             return;
         }
-        // Keep the finger briefly down so rapid wheel clicks merge into one drag.
         if (++m_scrollIdleTicks >= 8) {
             m_scrollActive = false;
             m_scrollIdleTicks = 0;
@@ -235,7 +319,6 @@ void DisplayViewport::onWheelScrollTick() {
             m_scrollPendingY -= consumed;
             emit pointerEvent(m_scrollAnchorX, m_scrollCurY, 1);
         }
-        // Lift finger and continue remaining scroll on a fresh stroke from center.
         m_scrollActive = false;
         emit pointerEvent(m_scrollAnchorX, m_scrollCurY, 0);
         m_scrollCurY = m_fbHeight / 2;
@@ -314,7 +397,6 @@ void DisplayViewport::keyReleaseEvent(QKeyEvent* event) {
 }
 
 void DisplayViewport::focusOutEvent(QFocusEvent* event) {
-    // Release active wheel drag and Shift if focus is lost so guest input never gets stuck
     cancelWheelScroll();
     m_leftMouseDown = false;
     emit keyEvent(0xffe1, false);
@@ -323,33 +405,35 @@ void DisplayViewport::focusOutEvent(QFocusEvent* event) {
 
 void DisplayViewport::paintEvent(QPaintEvent* event) {
     Q_UNUSED(event);
+    if (m_glCanvas) {
+        return;
+    }
     QPainter painter(this);
+    paintSurface(painter, size());
+}
+
+void DisplayViewport::paintSurface(QPainter& painter, const QSize& widgetSize) {
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setRenderHint(QPainter::SmoothPixmapTransform);
 
-    // Background
-    painter.fillRect(rect(), QColor("#0d1117"));
+    painter.fillRect(QRect(QPoint(0, 0), widgetSize), QColor("#0d1117"));
 
     QMutexLocker locker(&m_frameMutex);
-    QSize widgetSize = size();
-
     if (!m_currentFrame.isNull()) {
         QSize scaled = m_currentFrame.size().scaled(widgetSize - QSize(20, 20), Qt::KeepAspectRatio);
         int x = (widgetSize.width() - scaled.width()) / 2;
         int y = (widgetSize.height() - scaled.height()) / 2;
 
-        // Draw phone bezel
         QRect phoneRect(x - 4, y - 4, scaled.width() + 8, scaled.height() + 8);
         painter.setPen(QPen(QColor("#30363d"), 2));
         painter.setBrush(QColor("#161b22"));
         painter.drawRoundedRect(phoneRect, 6, 6);
 
-        // Draw active framebuffer
         painter.drawImage(QRect(x, y, scaled.width(), scaled.height()), m_currentFrame);
     } else {
-        // Draw placeholder offline screen
         painter.setPen(QColor("#8b949e"));
         painter.setFont(QFont("Segoe UI", 12, QFont::Bold));
-        painter.drawText(rect(), Qt::AlignCenter, "Custom Android Emulator\n[Waiting for QEMU Display Scanout...]");
+        painter.drawText(QRect(QPoint(0, 0), widgetSize), Qt::AlignCenter,
+                         "Custom Android Emulator\n[Waiting for QEMU Display Scanout...]");
     }
 }

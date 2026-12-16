@@ -23,6 +23,7 @@ struct VmLaunchOptions {
     std::string mainStorageOverlayPath;
     std::string snapshotOverlayPath = "auto"; // "auto", "__cold_boot__", or explicit .qcow2 path
     std::string snapshotName;                 // Snapshot tag for -loadvm
+    std::string executionMode = "auto";       // "auto", "soc_emulated", "virtio_universal"
     core::LoggingSettings logging;            // Stage 5 runtime logging configuration
 
     static VmLaunchOptions fromSettings();

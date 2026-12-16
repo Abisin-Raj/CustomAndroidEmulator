@@ -69,6 +69,7 @@ target_link_libraries(test_vnc_display_pipeline PRIVATE
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
+    Qt6::OpenGLWidgets
     Qt6::Network
 )
 add_test(NAME test_vnc_display_pipeline COMMAND test_vnc_display_pipeline)
@@ -151,3 +152,33 @@ target_link_libraries(test_shared_folder_server PRIVATE
     Qt6::Network
 )
 add_test(NAME test_shared_folder_server COMMAND test_shared_folder_server)
+
+add_executable(test_nextgen_features
+    test_nextgen_features.cpp
+    ../launcher/src/display_viewport.cpp
+    ../launcher/src/detached_display_window.cpp
+    ../launcher/src/android_task_manager.cpp
+    ../launcher/src/windows_notification_bridge.cpp
+)
+target_include_directories(test_nextgen_features PRIVATE
+    ../launcher/include
+    ../launcher/src
+)
+target_link_libraries(test_nextgen_features PRIVATE
+    core
+    boot_assets
+    image_converter
+    qemu_backend
+    virtual_machine
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Widgets
+    Qt6::OpenGLWidgets
+    Qt6::Network
+    Qt6::Sql
+)
+add_test(NAME test_nextgen_features COMMAND test_nextgen_features)
+set_tests_properties(test_nextgen_features PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    TIMEOUT 60
+)

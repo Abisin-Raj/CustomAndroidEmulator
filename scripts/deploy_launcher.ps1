@@ -19,7 +19,7 @@ $romSource = Join-Path $repo 'build/launcher/roms/PixelExperience_violet-13.0-20
 $bootAssets = 'Z:/Projects/qemu_work/boot_assets/phase813_optimized'
 $bootAssetHashes = @{
     'kernel_virtio_gpu.img' = '10C387ACE98FC7AE734A6C1A1FFBB8D991C2E4263EA98A8698818F4776477052'
-    'boot_ramdisk_phase813_optimized.gz' = '555A97CEF533CA725F2CD5CF6D88D5D3FF2090B76766AD59DE8C83EFCA05DAC3'
+    'boot_ramdisk_phase813_optimized.gz' = 'CF78DDCF21379D11554A4466ADA7C0AFC8DCF61B24B5CC13FB79DF619011B975'
     'virt_virtio_gpu_4core.dtb' = '9B3D08A415D82B793E9CF459143EE245A559D9DDF2F1F0134E970FB243604987'
 }
 $objdump = 'C:/msys64/mingw64/bin/objdump.exe'
@@ -162,6 +162,9 @@ try {
     Copy-Item -LiteralPath (Join-Path $repo 'build/launcher/native_sd_tools') -Destination $candidate -Recurse
     Copy-Item -LiteralPath (Join-Path $repo 'build/launcher/shared_folder') -Destination $candidate -Recurse
     Copy-Item -LiteralPath (Join-Path $repo 'build/launcher/display_power') -Destination $candidate -Recurse
+    if (Test-Path -LiteralPath (Join-Path $repo 'build/launcher/notification_bridge')) {
+        Copy-Item -LiteralPath (Join-Path $repo 'build/launcher/notification_bridge') -Destination $candidate -Recurse
+    }
     foreach ($name in @('kernel_virtio_gpu.img','virt_virtio_gpu_4core.dtb','boot_ramdisk_phase813_optimized.gz')) {
         if (-not (Test-Path -LiteralPath (Join-Path $bootAssets $name))) { throw "Missing stable boot asset: $name" }
     }

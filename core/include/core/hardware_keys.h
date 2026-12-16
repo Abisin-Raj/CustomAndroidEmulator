@@ -8,5 +8,11 @@
 enum class HardwareKey {
     VolumeUp,
     VolumeDown,
-    Power
+    Power,
+    Back,
+    Home,
+    Recents,
+    RotateScreen,
+    Screenshot,
+    NotificationShade
 };

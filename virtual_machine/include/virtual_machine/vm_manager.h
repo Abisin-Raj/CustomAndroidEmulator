@@ -92,6 +92,18 @@ public:
      * @brief Dispatches key events to the running guest VM.
      */
     void sendKeyEvent(uint32_t keysym, bool down);
+    void sendSerialCommand(const QByteArray& data);
+    bool executeQmpCommand(const QString& qmpCommandJson, QString* replyOut = nullptr, int timeoutMs = 3000);
+    void requestGuestProcessSnapshot();
+
+    QString guestControlHost() const { return m_guestControlHost; }
+    quint16 guestInputPort() const { return m_guestInputPort; }
+    quint16 guestQmpPort() const { return m_activeQmpPort; }
+    bool isQmpEnabled() const { return m_activeQmpEnabled; }
+    int guestDisplayWidth() const { return m_guestDisplayWidth; }
+    int guestDisplayHeight() const { return m_guestDisplayHeight; }
+    std::filesystem::path activeRomDir() const { return m_activeRomDir; }
+    std::string activeRomName() const { return m_activeRomName; }
 
 signals:
     void vmStateChanged(bool running);
@@ -100,6 +112,9 @@ signals:
     void liveFuseStatusChanged(const QString& status);
     void frameReady(int width, int height, int stride, const uint8_t* pixels);
     void frameBufferReady(int width, int height, int stride, const QByteArray& pixels);
+    void serialLineReceived(const QString& line);
+    void guestBootReady();
+    void guestProcessSnapshotReady(const QString& rawOutput);
 
 private slots:
     void onLauncherStateChanged(bool running);

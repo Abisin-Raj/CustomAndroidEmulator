@@ -142,7 +142,38 @@ QemuConfigParameters VmConfigurationBuilder::build(
     const std::string mode = core::ConfigManager::normalizeGraphicsMode(options.graphicsMode);
     const int cores = core::ConfigManager::normalizeCpuCores(options.cpuCores);
 
+    // Inspect per-ROM boot_config.json for dual-mode routing and explicit asset overrides
+    std::string romExecMode = options.executionMode;
+    std::string romKernelOverride;
+    std::string romRamdiskOverride;
+    std::string romDtbOverride;
+    std::string romBaseDiskOverride;
+    {
+        const std::filesystem::path bootCfgPath = romDir / "boot_config.json";
+        if (std::filesystem::exists(bootCfgPath)) {
+            std::ifstream bcin(bootCfgPath);
+            if (bcin) {
+                try {
+                    nlohmann::json bcj;
+                    bcin >> bcj;
+                    if (romExecMode == "auto") {
+                        romExecMode = bcj.value("execution_mode", std::string("auto"));
+                    }
+                    romKernelOverride = bcj.value("kernel_override", std::string());
+                    romRamdiskOverride = bcj.value("ramdisk_override", std::string());
+                    romDtbOverride = bcj.value("dtb_override", std::string());
+                    romBaseDiskOverride = bcj.value("base_disk_override", std::string());
+                } catch (...) {}
+            }
+        }
+    }
+    if (romExecMode == "auto") {
+        romExecMode = (profile.name == "generic_arm64") ? "virtio_universal" : "soc_emulated";
+    }
+
     QemuConfigParameters params;
+    params.executionMode = romExecMode;
+    params.notificationHostPort = environmentPort("CUSTOM_ANDROID_NOTIFICATION_PORT", 7779);
     params.cpu = "cortex-a55";
     params.machine = "virt,gic-version=3";
     params.smp = std::to_string(cores);
@@ -319,8 +350,26 @@ QemuConfigParameters VmConfigurationBuilder::build(
     }
 
     // Storage & Snapshot selection (master images remain read-only; VmManager creates ephemeral overlays)
-    if (std::filesystem::exists("Z:/Projects/qemu_work/emmc.img")) {
+    const std::filesystem::path perRomBaseDisk = romDir / "base_emmc.img";
+    if (!romBaseDiskOverride.empty() && std::filesystem::exists(romBaseDiskOverride)) {
+        params.baseDiskPath = romBaseDiskOverride;
+    } else if (std::filesystem::exists(perRomBaseDisk)) {
+        params.baseDiskPath = perRomBaseDisk.string();
+    } else if (std::filesystem::exists("Z:/Projects/qemu_work/emmc.img")) {
         params.baseDiskPath = "Z:/Projects/qemu_work/emmc.img";
+    }
+    if (romExecMode == "virtio_universal" && std::filesystem::exists(perRomBaseDisk)) {
+        params.useVirtioBlk = true;
+    }
+
+    if (!romKernelOverride.empty() && std::filesystem::exists(romKernelOverride)) {
+        params.kernelPath = romKernelOverride;
+    }
+    if (!romRamdiskOverride.empty() && std::filesystem::exists(romRamdiskOverride)) {
+        params.ramdiskPath = romRamdiskOverride;
+    }
+    if (!romDtbOverride.empty() && std::filesystem::exists(romDtbOverride)) {
+        params.dtbPath = romDtbOverride;
     }
 
     if (!options.mainStorageOverlayPath.empty()) {

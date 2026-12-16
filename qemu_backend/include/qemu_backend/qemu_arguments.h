@@ -41,6 +41,9 @@ struct QemuConfigParameters {
     bool enableInputBridge  = true;
     int  inputBridgeHostPort = 7777;
     int inputSyncHostPort = 7778;
+    int notificationHostPort = 7779;
+    std::string executionMode = "auto"; // "auto", "soc_emulated", "virtio_universal"
+    bool useVirtioBlk = false;
     // Block drives for Android partitions (Phase 11.2)
     std::string systemImagePath;
     std::string vendorImagePath;

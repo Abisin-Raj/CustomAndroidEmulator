@@ -113,6 +113,10 @@ bool VncFrameReceiver::takeLatestFrame(int& width, int& height, int& stride,
 
 void VncFrameReceiver::onSocketConnected() {
     m_retryTimer->stop();
+    if (m_socket) {
+        m_socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
+        m_socket->setReadBufferSize(0);
+    }
     m_state = VncState::WaitingProtocolVersion;
     m_connectionClock.start();
     LOG_QEMU_INFO("VncFrameReceiver: Connected to QEMU display server at {}:{}", m_host.toStdString(), m_port);
@@ -335,6 +339,7 @@ void VncFrameReceiver::requestFramebufferUpdate(bool incremental) {
 
     m_updatePending = true;
     m_socket->write(reinterpret_cast<const char*>(msg), 10);
+    m_socket->flush();
 }
 
 void VncFrameReceiver::processServerMessages() {
@@ -397,9 +402,14 @@ void VncFrameReceiver::processServerMessages() {
                             m_latestFrameWidth = m_fbWidth;
                             m_latestFrameHeight = m_fbHeight;
                             m_latestFrameStride = m_stride;
-                            m_latestFrame = QByteArray(
-                                reinterpret_cast<const char*>(m_framebuffer.data()),
-                                static_cast<qsizetype>(m_framebuffer.size()));
+                            const qsizetype frameBytes = static_cast<qsizetype>(m_framebuffer.size());
+                            if (m_latestFrame.size() != frameBytes) {
+                                m_latestFrame.resize(frameBytes);
+                            }
+                            if (frameBytes > 0) {
+                                std::memcpy(m_latestFrame.data(), m_framebuffer.data(),
+                                            static_cast<size_t>(frameBytes));
+                            }
                             if (!m_frameNotificationPending) {
                                 m_frameNotificationPending = true;
                                 notify = true;
