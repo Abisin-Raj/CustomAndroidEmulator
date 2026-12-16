@@ -29,7 +29,7 @@ void expectEq(const QString& actual, const QString& expected,
 int main(int argc, char* argv[]) {
     QCoreApplication app(argc, argv);
 
-    // Valid active count
+    // Valid active upload count (2-field legacy format)
     {
         const auto s = PhotosUploadMonitor::parseQueryOutput(
             0, QStringLiteral("OK:31|100\r\n"), QString());
@@ -37,23 +37,47 @@ int main(int argc, char* argv[]) {
                "OK:31|100 should parse as Available");
         expect(s.remaining == 31 && s.total == 100 && !s.stale,
                "OK:31|100 values mismatch");
-        expectEq(s.formatSummary(), QStringLiteral("Photos: 31 / 100 remaining"),
-                 "summary format for 31 / 100");
+        expectEq(s.formatSummary(), QStringLiteral("Photos: Uploading 69 of 100 photos"),
+                 "summary format for 31 remaining / 100");
         const QString tip = s.formatTrayTooltip();
         expectEq(tip,
-                 QStringLiteral("Custom Android Emulator\nPhotos: 31 / 100 remaining"),
-                 "tooltip format for 31 / 100");
+                 QStringLiteral("Custom Android Emulator\nPhotos: Uploading 69 of 100 photos"),
+                 "tooltip format for 31 remaining / 100");
         expect(tip.size() <= 127, "tooltip fits Windows 127-char limit");
+    }
+
+    // Hashing phase (5-field format with unhashed items and 0 in-flight uploads)
+    {
+        const auto s = PhotosUploadMonitor::parseQueryOutput(
+            0, QStringLiteral("OK:40|100|28|0|1\n"), QString());
+        expect(s.state == PhotosUploadMonitor::Status::State::Available,
+               "5-field hashing payload should parse as Available");
+        expect(s.unhashed == 28 && s.inFlight == 0 && s.photosRunning,
+               "5-field hashing counts mismatch");
+        expectEq(s.formatSummary(),
+                 QStringLiteral("Photos: Hashing 72 of 100 photos"),
+                 "hashing phase summary format");
+    }
+
+    // In-flight uploading overrides hashing when uploads are active
+    {
+        const auto s = PhotosUploadMonitor::parseQueryOutput(
+            0, QStringLiteral("OK:25|100|10|3|1\n"), QString());
+        expect(s.state == PhotosUploadMonitor::Status::State::Available,
+               "5-field active upload should parse as Available");
+        expectEq(s.formatSummary(),
+                 QStringLiteral("Photos: Uploading 75 of 100 photos"),
+                 "active upload summary format");
     }
 
     // Done (0 / N)
     {
         const auto s = PhotosUploadMonitor::parseQueryOutput(
-            0, QStringLiteral("OK:0|100\n"), QString());
+            0, QStringLiteral("OK:0|100|0|0|1\n"), QString());
         expect(s.state == PhotosUploadMonitor::Status::State::Available,
                "OK:0|100 should parse as Available");
         expectEq(s.formatSummary(),
-                 QStringLiteral("Photos: 0 / 100 remaining (done)"),
+                 QStringLiteral("Photos: Synced (100 of 100 photos)"),
                  "done summary format");
     }
 
@@ -63,7 +87,7 @@ int main(int argc, char* argv[]) {
             0, QStringLiteral("OK:0|0\n"), QString());
         expect(s.state == PhotosUploadMonitor::Status::State::Available,
                "OK:0|0 should parse as Available");
-        expectEq(s.formatSummary(), QStringLiteral("Photos: 0 / 0 remaining"),
+        expectEq(s.formatSummary(), QStringLiteral("Photos: 0 of 0 photos"),
                  "empty library summary format");
     }
 
@@ -94,7 +118,7 @@ int main(int argc, char* argv[]) {
         stale.total = 100;
         stale.stale = true;
         expectEq(stale.formatSummary(),
-                 QStringLiteral("Photos: 31 / 100 remaining (offline)"),
+                 QStringLiteral("Photos: Uploading 69 of 100 photos (offline)"),
                  "stale offline summary format");
     }
 

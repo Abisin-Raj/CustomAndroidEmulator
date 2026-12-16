@@ -31,6 +31,8 @@ private slots:
     void onMatchAspectClicked();
 
 private:
+    void fitToPhoneSize();
+
     QVBoxLayout* m_viewportHostLayout = nullptr;
     DisplayViewport* m_viewport = nullptr;
     QLabel* m_telemetryLabel = nullptr;

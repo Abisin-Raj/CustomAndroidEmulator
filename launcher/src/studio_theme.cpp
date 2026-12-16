@@ -265,6 +265,38 @@ QString masterStyleSheet() {
     QPushButton#studioStatPink:hover {
         border-color: #846072;
     }
+    QMenu {
+        background-color: #181B21;
+        color: #F2F4F8;
+        border: 1px solid #30343E;
+        border-radius: 10px;
+        padding: 6px;
+    }
+    QMenu::item {
+        background-color: transparent;
+        color: #F2F4F8;
+        padding: 7px 18px 7px 10px;
+        border-radius: 7px;
+        margin: 1px 0;
+        font-size: 13px;
+        font-weight: 500;
+    }
+    QMenu::item:selected {
+        background-color: #27354A;
+        color: #F2F4F8;
+    }
+    QMenu::item:disabled {
+        background-color: transparent;
+        color: #7D8593;
+    }
+    QMenu::separator {
+        height: 1px;
+        background: #2D323C;
+        margin: 5px 8px;
+    }
+    QMenu::icon {
+        padding-left: 4px;
+    }
     QComboBox, QLineEdit, QSpinBox, QDoubleSpinBox {
         background-color: #1D2026;
         color: #F2F4F8;
@@ -626,6 +658,22 @@ QIcon icon(const QString& name, const QColor& color, int pxSize) {
         p.drawLine(18, 20, 4, 20);
         p.drawLine(4, 20, 4, 6);
         p.drawLine(4, 6, 10, 6);
+    } else if (name == QLatin1String("dock")) {
+        p.drawRoundedRect(4, 4, 16, 16, 2.2, 2.2);
+        p.drawLine(15, 9, 9, 15);
+        p.drawLine(9, 15, 14, 15);
+        p.drawLine(9, 15, 9, 10);
+    } else if (name == QLatin1String("monitor")) {
+        p.drawRoundedRect(3, 4, 18, 13, 2.2, 2.2);
+        p.drawLine(9, 20, 15, 20);
+        p.drawLine(12, 17, 12, 20);
+    } else if (name == QLatin1String("logout")) {
+        p.drawLine(10, 4, 5, 4);
+        p.drawLine(5, 4, 5, 20);
+        p.drawLine(5, 20, 10, 20);
+        p.drawLine(10, 12, 20, 12);
+        p.drawLine(16, 8, 20, 12);
+        p.drawLine(20, 12, 16, 16);
     } else if (name == QLatin1String("download")) {
         p.drawLine(12, 3, 12, 15);
         p.drawLine(7, 10, 12, 15);

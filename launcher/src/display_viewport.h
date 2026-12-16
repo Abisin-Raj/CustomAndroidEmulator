@@ -26,6 +26,9 @@ public:
     int displayedFrameCount() const;
     double currentFps() const;
     QSize framebufferSize() const;
+    void setTargetResolution(const QSize& size);
+    QSize targetResolution() const;
+    QSize effectivePhoneSize() const;
     QImage currentFrameSnapshot() const;
     bool lastUpdateRanOnWidgetThread() const;
     bool isHardwareAccelerated() const { return m_glCanvas != nullptr; }
@@ -52,6 +55,7 @@ protected:
 
 private:
     friend class DisplayGlCanvas;
+    QSize effectivePhoneSizeLocked() const;
     void paintSurface(QPainter& painter, const QSize& widgetSize);
     QPoint mapToFramebuffer(const QPoint& pos) const;
     void onWheelScrollTick();
@@ -62,8 +66,9 @@ private:
     mutable QMutex m_frameMutex;
     int m_frameCount = 0;
     bool m_lastUpdateOnWidgetThread = false;
-    int m_fbWidth = 1080;
-    int m_fbHeight = 1920;
+    int m_fbWidth = 0;
+    int m_fbHeight = 0;
+    QSize m_targetSize = QSize(720, 1560);
     bool m_renderPaused = false;
     QOpenGLWidget* m_glCanvas = nullptr;
     QElapsedTimer m_fpsClock;

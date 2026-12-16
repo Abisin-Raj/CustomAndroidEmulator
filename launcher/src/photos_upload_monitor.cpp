@@ -10,6 +10,7 @@
 namespace {
 
 constexpr int kDefaultPollIntervalMs = 20000;
+constexpr int kActivePollIntervalMs = 8000;
 constexpr int kMaxTrayTooltipLength = 127;
 
 bool isTransientAdbError(const QString& text) {
@@ -26,37 +27,43 @@ bool isTransientAdbError(const QString& text) {
 
 } // namespace
 
+QString PhotosUploadMonitor::Status::formatActivityText() const {
+    if (total <= 0) {
+        return QStringLiteral("Photos: 0 of 0 photos");
+    }
+    if (remaining <= 0) {
+        return QStringLiteral("Photos: Synced (%1 of %1 photos)").arg(total);
+    }
+    if (unhashed > 0 && inFlight == 0) {
+        const int hashed = qBound(0, total - unhashed, total);
+        return QStringLiteral("Photos: Hashing %1 of %2 photos")
+            .arg(hashed)
+            .arg(total);
+    }
+    const int uploaded = qBound(0, total - remaining, total);
+    return QStringLiteral("Photos: Uploading %1 of %2 photos")
+        .arg(uploaded)
+        .arg(total);
+}
+
 QString PhotosUploadMonitor::Status::formatSummary() const {
     switch (state) {
     case State::VmStopped:
         return QStringLiteral("Photos: VM stopped");
     case State::Checking:
-        return QStringLiteral("Photos: checking...");
-    case State::Available:
-        if (stale) {
-            return QStringLiteral("Photos: %1 / %2 remaining (stale)")
-                .arg(remaining)
-                .arg(total);
-        }
-        if (total > 0 && remaining == 0) {
-            return QStringLiteral("Photos: 0 / %1 remaining (done)")
-                .arg(total);
-        }
-        return QStringLiteral("Photos: %1 / %2 remaining")
-            .arg(remaining)
-            .arg(total);
+        return QStringLiteral("Photos: Checking library...");
+    case State::Available: {
+        const QString base = formatActivityText();
+        return stale ? QStringLiteral("%1 (stale)").arg(base) : base;
+    }
     case State::WaitingForAdb:
         if (stale) {
-            return QStringLiteral("Photos: %1 / %2 remaining (offline)")
-                .arg(remaining)
-                .arg(total);
+            return QStringLiteral("%1 (offline)").arg(formatActivityText());
         }
-        return QStringLiteral("Photos: waiting for ADB...");
+        return QStringLiteral("Photos: Waiting for ADB...");
     case State::Unavailable:
         if (stale) {
-            return QStringLiteral("Photos: %1 / %2 remaining (stale)")
-                .arg(remaining)
-                .arg(total);
+            return QStringLiteral("%1 (stale)").arg(formatActivityText());
         }
         if (!detail.isEmpty()) {
             return QStringLiteral("Photos: unavailable (%1)").arg(detail);
@@ -115,6 +122,9 @@ void PhotosUploadMonitor::start(const QString& adbSerial) {
         m_hasValidCount = false;
         m_lastRemaining = 0;
         m_lastTotal = 0;
+        m_lastUnhashed = 0;
+        m_lastInFlight = 0;
+        m_lastPhotosRunning = false;
 
         Status initial;
         initial.state = Status::State::Checking;
@@ -134,8 +144,12 @@ void PhotosUploadMonitor::stop() {
     m_hasValidCount = false;
     m_lastRemaining = 0;
     m_lastTotal = 0;
+    m_lastUnhashed = 0;
+    m_lastInFlight = 0;
+    m_lastPhotosRunning = false;
     if (m_pollTimer) {
         m_pollTimer->stop();
+        m_pollTimer->setInterval(kDefaultPollIntervalMs);
     }
     cancelActiveProcess();
 
@@ -233,7 +247,14 @@ QByteArray PhotosUploadMonitor::buildGuestQueryScript() {
         "      AND r.partial_backup = 0\n"
         "      AND r.upload_status = 100\n"
         "  ) THEN 1 ELSE 0 END), 0),\n"
-        "  COUNT(*)\n"
+        "  COUNT(*),\n"
+        "  COALESCE(SUM(CASE WHEN l.dedup_key IS NULL OR l.dedup_key = '' THEN 1 ELSE 0 END), 0),\n"
+        "  COALESCE(SUM(CASE WHEN l.dedup_key IS NOT NULL AND l.dedup_key != '' AND EXISTS (\n"
+        "    SELECT 1 FROM remote_media r\n"
+        "    WHERE r.dedup_key = l.dedup_key\n"
+        "      AND r.state = 0\n"
+        "      AND (r.partial_backup != 0 OR (r.upload_status > 0 AND r.upload_status < 100))\n"
+        "  ) THEN 1 ELSE 0 END), 0)\n"
         "FROM local_media l\n"
         "WHERE l.trash_timestamp IS NULL\n"
         "  AND (l.in_camera_folder = 1\n"
@@ -245,7 +266,11 @@ QByteArray PhotosUploadMonitor::buildGuestQueryScript() {
         "  echo 'ERR:QUERY_FAILED'\n"
         "  exit 0\n"
         "fi\n"
-        "echo \"OK:${out}\"\n");
+        "active=0\n"
+        "if ps -A 2>/dev/null | grep -q 'com\\.google\\.android\\.apps\\.photos'; then\n"
+        "  active=1\n"
+        "fi\n"
+        "echo \"OK:${out}|${active}\"\n");
 }
 
 PhotosUploadMonitor::Status PhotosUploadMonitor::parseQueryOutput(
@@ -262,7 +287,8 @@ PhotosUploadMonitor::Status PhotosUploadMonitor::parseQueryOutput(
         return result;
     }
 
-    static const QRegularExpression okRegex(QStringLiteral("^OK:([0-9]+)\\|([0-9]+)$"));
+    static const QRegularExpression okRegex(
+        QStringLiteral("^OK:([0-9]+)\\|([0-9]+)(?:\\|([0-9]+)\\|([0-9]+)\\|([01]))?$"));
     const QStringList lines = stdOut.split(QRegularExpression(QStringLiteral("\\r?\\n")),
                                            Qt::SkipEmptyParts);
     for (const QString& rawLine : lines) {
@@ -277,6 +303,13 @@ PhotosUploadMonitor::Status PhotosUploadMonitor::parseQueryOutput(
                 result.state = Status::State::Available;
                 result.remaining = remaining;
                 result.total = total;
+                if (!match.captured(3).isEmpty()) {
+                    result.unhashed = qBound(0, match.captured(3).toInt(), total);
+                    result.inFlight = qBound(0, match.captured(4).toInt(), remaining);
+                    result.photosRunning = (match.captured(5) == QLatin1String("1"));
+                } else {
+                    result.photosRunning = true;
+                }
                 return result;
             }
             result.state = Status::State::Unavailable;
@@ -376,9 +409,17 @@ void PhotosUploadMonitor::pollNow() {
                     m_hasValidCount = true;
                     m_lastRemaining = parsed.remaining;
                     m_lastTotal = parsed.total;
+                    m_lastUnhashed = parsed.unhashed;
+                    m_lastInFlight = parsed.inFlight;
+                    m_lastPhotosRunning = parsed.photosRunning;
+                    setPollIntervalMs(parsed.remaining > 0 ? kActivePollIntervalMs
+                                                           : kDefaultPollIntervalMs);
                 } else if (m_hasValidCount) {
                     parsed.remaining = m_lastRemaining;
                     parsed.total = m_lastTotal;
+                    parsed.unhashed = m_lastUnhashed;
+                    parsed.inFlight = m_lastInFlight;
+                    parsed.photosRunning = m_lastPhotosRunning;
                     parsed.stale = true;
                 }
                 setStatus(parsed);
@@ -404,6 +445,9 @@ void PhotosUploadMonitor::pollNow() {
                 if (m_hasValidCount) {
                     failed.remaining = m_lastRemaining;
                     failed.total = m_lastTotal;
+                    failed.unhashed = m_lastUnhashed;
+                    failed.inFlight = m_lastInFlight;
+                    failed.photosRunning = m_lastPhotosRunning;
                     failed.stale = true;
                 }
                 setStatus(failed);

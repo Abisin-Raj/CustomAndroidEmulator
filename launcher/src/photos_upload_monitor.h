@@ -23,6 +23,9 @@ public:
         State state = State::VmStopped;
         int remaining = 0;
         int total = 0;
+        int unhashed = 0;
+        int inFlight = 0;
+        bool photosRunning = false;
         bool stale = false;
         QString detail;
 
@@ -30,11 +33,15 @@ public:
             return state == other.state &&
                    remaining == other.remaining &&
                    total == other.total &&
+                   unhashed == other.unhashed &&
+                   inFlight == other.inFlight &&
+                   photosRunning == other.photosRunning &&
                    stale == other.stale &&
                    detail == other.detail;
         }
         bool operator!=(const Status& other) const { return !(*this == other); }
 
+        QString formatActivityText() const;
         QString formatSummary() const;
         QString formatTrayTooltip() const;
     };
@@ -70,6 +77,9 @@ private:
     bool m_hasValidCount = false;
     int m_lastRemaining = 0;
     int m_lastTotal = 0;
+    int m_lastUnhashed = 0;
+    int m_lastInFlight = 0;
+    bool m_lastPhotosRunning = false;
     uint64_t m_generation = 0;
     int m_timeoutMs = 15000;
 };

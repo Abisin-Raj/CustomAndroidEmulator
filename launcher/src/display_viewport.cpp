@@ -10,6 +10,7 @@
 #include <QThread>
 #include <QWheelEvent>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 class DisplayGlCanvas : public QOpenGLWidget {
@@ -154,6 +155,51 @@ QSize DisplayViewport::framebufferSize() const {
     return QSize(m_fbWidth, m_fbHeight);
 }
 
+void DisplayViewport::setTargetResolution(const QSize& size) {
+    if (size.width() <= 0 || size.height() <= 0) {
+        return;
+    }
+    {
+        QMutexLocker locker(&m_frameMutex);
+        if (m_targetSize == size) {
+            return;
+        }
+        m_targetSize = size;
+    }
+    if (m_glCanvas) {
+        m_glCanvas->update();
+    } else {
+        update();
+    }
+}
+
+QSize DisplayViewport::targetResolution() const {
+    QMutexLocker locker(&m_frameMutex);
+    return m_targetSize;
+}
+
+QSize DisplayViewport::effectivePhoneSizeLocked() const {
+    const QSize base = (m_targetSize.width() > 0 && m_targetSize.height() > 0)
+                           ? m_targetSize
+                           : QSize(720, 1560);
+    if (m_currentFrame.isNull() || m_fbWidth <= 0 || m_fbHeight <= 0) {
+        return base;
+    }
+    const double frameAspect = static_cast<double>(m_fbWidth) / static_cast<double>(m_fbHeight);
+    const double baseAspect = static_cast<double>(base.width()) / static_cast<double>(base.height());
+    const double rotAspect = static_cast<double>(base.height()) / static_cast<double>(base.width());
+    if ((std::abs(frameAspect - baseAspect) / baseAspect) <= 0.12 ||
+        (std::abs(frameAspect - rotAspect) / rotAspect) <= 0.12) {
+        return QSize(m_fbWidth, m_fbHeight);
+    }
+    return base;
+}
+
+QSize DisplayViewport::effectivePhoneSize() const {
+    QMutexLocker locker(&m_frameMutex);
+    return effectivePhoneSizeLocked();
+}
+
 QImage DisplayViewport::currentFrameSnapshot() const {
     QMutexLocker locker(&m_frameMutex);
     return m_currentFrame.copy();
@@ -181,16 +227,18 @@ bool DisplayViewport::saveScreenshot(const QString& filePath) const {
 }
 
 QPoint DisplayViewport::mapToFramebuffer(const QPoint& pos) const {
+    QMutexLocker locker(&m_frameMutex);
     if (m_fbWidth <= 0 || m_fbHeight <= 0) return QPoint(0, 0);
 
-    QSize widgetSize = size();
-    QSize scaledSize = QSize(m_fbWidth, m_fbHeight).scaled(widgetSize - QSize(20, 20), Qt::KeepAspectRatio);
-    
-    int offsetX = (widgetSize.width() - scaledSize.width()) / 2;
-    int offsetY = (widgetSize.height() - scaledSize.height()) / 2;
+    const QSize widgetSize = size();
+    const QSize phoneScaled = effectivePhoneSizeLocked().scaled(widgetSize - QSize(24, 24), Qt::KeepAspectRatio);
+    const QSize scaledSize = QSize(m_fbWidth, m_fbHeight).scaled(phoneScaled, Qt::KeepAspectRatio);
 
-    int relX = pos.x() - offsetX;
-    int relY = pos.y() - offsetY;
+    const int offsetX = (widgetSize.width() - scaledSize.width()) / 2;
+    const int offsetY = (widgetSize.height() - scaledSize.height()) / 2;
+
+    const int relX = pos.x() - offsetX;
+    const int relY = pos.y() - offsetY;
 
     if (scaledSize.width() <= 0 || scaledSize.height() <= 0) return QPoint(0, 0);
 
@@ -425,37 +473,32 @@ void DisplayViewport::paintSurface(QPainter& painter, const QSize& widgetSize) {
     painter.fillRect(QRect(QPoint(0, 0), widgetSize), stageGrad);
 
     QMutexLocker locker(&m_frameMutex);
+    const QSize phoneSize = effectivePhoneSizeLocked().scaled(widgetSize - QSize(24, 24), Qt::KeepAspectRatio);
+    const int x = (widgetSize.width() - phoneSize.width()) / 2;
+    const int y = (widgetSize.height() - phoneSize.height()) / 2;
+    const QRectF phoneRect(x, y, phoneSize.width(), phoneSize.height());
+
+    painter.setPen(QPen(QColor("#6D7F9A"), 3.0));
+    painter.setBrush(QColor("#07090E"));
+    painter.drawRoundedRect(phoneRect.adjusted(-4, -4, 4, 4), 24.0, 24.0);
+
+    QPainterPath clipPath;
+    clipPath.addRoundedRect(phoneRect, 20.0, 20.0);
+    painter.save();
+    painter.setClipPath(clipPath);
+    painter.fillRect(phoneRect, QColor("#07090E"));
+
     if (!m_currentFrame.isNull()) {
-        QSize scaled = m_currentFrame.size().scaled(widgetSize - QSize(20, 20), Qt::KeepAspectRatio);
-        int x = (widgetSize.width() - scaled.width()) / 2;
-        int y = (widgetSize.height() - scaled.height()) / 2;
-
-        QRectF bezelRect(x - 4, y - 4, scaled.width() + 8, scaled.height() + 8);
-        painter.setPen(QPen(QColor("#6D7F9A"), 3.0));
-        painter.setBrush(QColor("#07090E"));
-        painter.drawRoundedRect(bezelRect, 22.0, 22.0);
-
-        QPainterPath clipPath;
-        clipPath.addRoundedRect(QRectF(x, y, scaled.width(), scaled.height()), 18.0, 18.0);
-        painter.save();
-        painter.setClipPath(clipPath);
-        painter.drawImage(QRect(x, y, scaled.width(), scaled.height()), m_currentFrame);
-        painter.restore();
+        const QSize imgSize = m_currentFrame.size().scaled(phoneSize, Qt::KeepAspectRatio);
+        const int ix = (widgetSize.width() - imgSize.width()) / 2;
+        const int iy = (widgetSize.height() - imgSize.height()) / 2;
+        painter.drawImage(QRect(ix, iy, imgSize.width(), imgSize.height()), m_currentFrame);
     } else {
-        QSize idleSize = QSize(424, 917).scaled(widgetSize - QSize(32, 32), Qt::KeepAspectRatio);
-        int x = (widgetSize.width() - idleSize.width()) / 2;
-        int y = (widgetSize.height() - idleSize.height()) / 2;
-        QRectF phoneRect(x, y, idleSize.width(), idleSize.height());
-
-        painter.setPen(QPen(QColor("#6D7F9A"), 3.0));
-        painter.setBrush(QColor("#07090E"));
-        painter.drawRoundedRect(phoneRect, 26.0, 26.0);
-
         // Subtle speaker notch detail
         painter.setPen(Qt::NoPen);
         painter.setBrush(QColor("#1B1E24"));
-        painter.drawRoundedRect(QRectF(x + idleSize.width() * 0.38, y + 12,
-                                       idleSize.width() * 0.24, 5), 2.5, 2.5);
+        painter.drawRoundedRect(QRectF(x + phoneSize.width() * 0.38, y + 12,
+                                       phoneSize.width() * 0.24, 5), 2.5, 2.5);
 
         painter.setPen(QColor("#ADB4C0"));
         painter.setFont(QFont("Segoe UI", 11, QFont::DemiBold));
@@ -466,4 +509,5 @@ void DisplayViewport::paintSurface(QPainter& painter, const QSize& widgetSize) {
         painter.drawText(phoneRect.adjusted(12, 22, -12, 0), Qt::AlignCenter,
                          "Launch VM to stream framebuffer");
     }
+    painter.restore();
 }

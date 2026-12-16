@@ -186,8 +186,6 @@ private:
 
     // Chrome & Rail Shell
     QLabel* m_chromeStatePill = nullptr;
-    QLabel* m_footerDot = nullptr;
-    QLabel* m_footerIdentityLabel = nullptr;
     QButtonGroup* m_railGroup = nullptr;
     QList<QFrame*> m_railIndicators;
     QStackedWidget* m_stackedWidget = nullptr;
@@ -357,6 +355,8 @@ private:
     // System Tray & Google Photos Upload Monitor
     QSystemTrayIcon* m_trayIcon = nullptr;
     QAction* m_trayPhotosAction = nullptr;
+    QLabel* m_trayPhotosDot = nullptr;
+    QLabel* m_trayPhotosLabel = nullptr;
     QAction* m_trayStopVmAction = nullptr;
     PhotosUploadMonitor* m_photosMonitor = nullptr;
     bool m_shownTrayHint = false;

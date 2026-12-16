@@ -3,9 +3,11 @@
 #include "studio_theme.h"
 
 #include <QFrame>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QScreen>
 #include <QVBoxLayout>
 
 DetachedDisplayWindow::DetachedDisplayWindow(QWidget* parent)
@@ -45,7 +47,10 @@ DetachedDisplayWindow::DetachedDisplayWindow(QWidget* parent)
     connect(m_pinBtn, &QPushButton::toggled, this, &DetachedDisplayWindow::onAlwaysOnTopToggled);
     topBar->addWidget(m_pinBtn);
 
-    auto* reDockBtn = StudioTheme::makeStudioButton(QStringLiteral("back"), QStringLiteral("Main Display tab"), QStringLiteral("primary"), topChrome);
+    auto* reDockBtn = StudioTheme::makeIconButton(QStringLiteral("dock"), QStringLiteral("Re-dock to Display tab"), 34, topChrome);
+    reDockBtn->setObjectName(QStringLiteral("primaryActionButton"));
+    reDockBtn->setStyleSheet(QStringLiteral("QPushButton { padding: 0; border-radius: 9px; }"));
+    reDockBtn->setIcon(StudioTheme::icon(QStringLiteral("dock"), QColor(QStringLiteral("#14243B")), 17));
     reDockBtn->setFocusPolicy(Qt::NoFocus);
     connect(reDockBtn, &QPushButton::clicked, this, [this]() {
         m_reDockEmitted = true;
@@ -128,6 +133,7 @@ void DetachedDisplayWindow::attachViewport(DisplayViewport* viewport) {
     m_reDockEmitted = false;
     m_viewport = viewport;
     m_viewportHostLayout->addWidget(viewport, 1);
+    fitToPhoneSize();
     viewport->show();
     viewport->setFocus();
 }
@@ -143,10 +149,13 @@ DisplayViewport* DetachedDisplayWindow::takeViewport() {
 
 void DetachedDisplayWindow::updateTelemetry(double fps, const QSize& fbSize, bool hardwareAccel) {
     if (!m_telemetryLabel) return;
+    const QSize shown = (fbSize.width() > 0 && fbSize.height() > 0)
+                            ? fbSize
+                            : (m_viewport ? m_viewport->targetResolution() : QSize(720, 1560));
     m_telemetryLabel->setText(QStringLiteral("%1 FPS · %2×%3 · %4")
                                   .arg(fps, 0, 'f', 1)
-                                  .arg(fbSize.width())
-                                  .arg(fbSize.height())
+                                  .arg(shown.width())
+                                  .arg(shown.height())
                                   .arg(hardwareAccel ? QStringLiteral("GL") : QStringLiteral("SW")));
     StudioTheme::setPillTone(m_telemetryLabel, fps > 1.0 ? StudioTheme::PillTone::Green : StudioTheme::PillTone::Gray);
 }
@@ -161,14 +170,26 @@ void DetachedDisplayWindow::onAlwaysOnTopToggled(bool checked) {
     show();
 }
 
+void DetachedDisplayWindow::fitToPhoneSize() {
+    const QSize phone = m_viewport ? m_viewport->effectivePhoneSize() : QSize(720, 1560);
+    if (phone.width() <= 0 || phone.height() <= 0) return;
+
+    QRect avail(0, 0, 1280, 900);
+    if (QScreen* scr = QGuiApplication::primaryScreen()) {
+        avail = scr->availableGeometry();
+    }
+
+    constexpr int chromeAndMarginsH = 52 + 32 + 24 + 24;
+    constexpr int dockAndMarginsW = 32 + 24 + 10 + 48 + 24;
+    const int maxPhoneH = qMax(460, static_cast<int>(avail.height() * 0.78) - chromeAndMarginsH);
+    const int maxPhoneW = qMax(260, static_cast<int>(avail.width() * 0.75) - dockAndMarginsW);
+    const QSize fittedPhone = phone.scaled(QSize(maxPhoneW, maxPhoneH), Qt::KeepAspectRatio);
+
+    resize(fittedPhone.width() + dockAndMarginsW, fittedPhone.height() + chromeAndMarginsH);
+}
+
 void DetachedDisplayWindow::onMatchAspectClicked() {
-    if (!m_viewport) return;
-    const QSize fb = m_viewport->framebufferSize();
-    if (fb.width() <= 0 || fb.height() <= 0) return;
-    const int targetW = width();
-    const int chromeH = 96;
-    const int targetH = qMax(420, (targetW * fb.height()) / fb.width() + chromeH);
-    resize(targetW, targetH);
+    fitToPhoneSize();
 }
 
 void DetachedDisplayWindow::closeEvent(QCloseEvent* event) {

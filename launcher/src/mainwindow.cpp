@@ -68,6 +68,7 @@
 #include <QUuid>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <QWidgetAction>
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -237,6 +238,17 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
           &MainWindow::onBootStateChanged);
 
   m_displayViewport = new DisplayViewport(this);
+  {
+    const QString resStr = QString::fromStdString(core::ConfigManager::getDisplayResolution());
+    const QStringList parts = resStr.split(QLatin1Char('x'));
+    if (parts.size() == 2) {
+      const int rw = parts[0].toInt();
+      const int rh = parts[1].toInt();
+      if (rw > 0 && rh > 0) {
+        m_displayViewport->setTargetResolution(QSize(rw, rh));
+      }
+    }
+  }
   connect(m_vmManager, &VmManager::frameReady, m_displayViewport,
           &DisplayViewport::updateFramebuffer);
   connect(m_vmManager, &VmManager::frameBufferReady, m_displayViewport,
@@ -427,10 +439,6 @@ void MainWindow::setupUi() {
   chromeLay->addWidget(brandTitle);
   chromeLay->addStretch();
 
-  auto *studioSub = new QLabel(QStringLiteral("Modern Studio · Graphite"), chrome);
-  studioSub->setStyleSheet(QStringLiteral("QLabel { color: #ADB4C0; font-size: 12px; }"));
-  chromeLay->addWidget(studioSub);
-
   m_chromeStatePill = StudioTheme::makePill(QStringLiteral("Ready"), StudioTheme::PillTone::Green, chrome);
   chromeLay->addWidget(m_chromeStatePill);
   shellLayout->addWidget(chrome);
@@ -538,15 +546,6 @@ void MainWindow::setupUi() {
   auto *footLay = new QHBoxLayout(footer);
   footLay->setContentsMargins(20, 0, 20, 0);
   footLay->setSpacing(8);
-
-  m_footerDot = new QLabel(footer);
-  m_footerDot->setFixedSize(8, 8);
-  m_footerDot->setStyleSheet(QStringLiteral("QLabel { background-color: #A2D9C6; border-radius: 4px; }"));
-  footLay->addWidget(m_footerDot, 0, Qt::AlignVCenter);
-
-  m_footerIdentityLabel = new QLabel(QStringLiteral("No ROM selected · Windows x64"), footer);
-  m_footerIdentityLabel->setStyleSheet(QStringLiteral("QLabel { color: #ADB4C0; font-size: 11px; }"));
-  footLay->addWidget(m_footerIdentityLabel);
   footLay->addStretch();
 
   m_statusLabel = new QLabel(QStringLiteral("Status: Ready"), footer);
@@ -565,15 +564,6 @@ void MainWindow::setGlobalStateBadge(const QString &text, int toneIndex) {
   if (m_chromeStatePill) {
     m_chromeStatePill->setText(text);
     StudioTheme::setPillTone(m_chromeStatePill, tone);
-  }
-  if (m_footerDot) {
-    const QString dotColor =
-        tone == StudioTheme::PillTone::Pink ? QStringLiteral("#F5D0DF")
-        : tone == StudioTheme::PillTone::Amber ? QStringLiteral("#F0C38B")
-        : tone == StudioTheme::PillTone::Blue ? QStringLiteral("#8AB7FF")
-                                              : QStringLiteral("#A2D9C6");
-    m_footerDot->setStyleSheet(
-        QStringLiteral("QLabel { background-color: %1; border-radius: 4px; }").arg(dotColor));
   }
 }
 
@@ -637,9 +627,11 @@ void MainWindow::setupDisplayPage() {
   layout->setContentsMargins(28, 24, 28, 24);
   layout->setSpacing(14);
 
-  m_detachDisplayBtn = StudioTheme::makeStudioButton(
-      QStringLiteral("open"), QStringLiteral("Detach display"), QStringLiteral("primary"), page);
-  m_detachDisplayBtn->setToolTip(QStringLiteral("Detach Android Display Port into a floating window"));
+  m_detachDisplayBtn = StudioTheme::makeIconButton(
+      QStringLiteral("open"), QStringLiteral("Detach display"), 36, page);
+  m_detachDisplayBtn->setObjectName(QStringLiteral("primaryActionButton"));
+  m_detachDisplayBtn->setStyleSheet(QStringLiteral("QPushButton { padding: 0; border-radius: 9px; }"));
+  m_detachDisplayBtn->setIcon(StudioTheme::icon(QStringLiteral("open"), QColor(QStringLiteral("#14243B")), 18));
   connect(m_detachDisplayBtn, &QPushButton::clicked, this, [this]() {
     if (m_detachedDisplayWindow) {
       reDockDisplayViewport();
@@ -1386,11 +1378,6 @@ void MainWindow::updateDashboardStats() {
       m_dashRomSpecValues[6]->setText(graphicsDisplayName(core::ConfigManager::getGraphicsMode()));
       m_dashRomSpecValues[7]->setText(
           QString::fromStdString(core::ConfigManager::getDisplayResolution()).replace('x', QStringLiteral(" × ")));
-    }
-    if (m_footerIdentityLabel) {
-      m_footerIdentityLabel->setText(QStringLiteral("%1 · %2  /  Windows x64")
-                                         .arg(romTitle.section('_', 0, 0),
-                                              QString::fromStdString(meta.codename)));
     }
   }
 }
@@ -2264,7 +2251,11 @@ void MainWindow::onVmStateChanged(bool running) {
     if (m_refreshLiveFuseBtn)
       m_refreshLiveFuseBtn->setEnabled(
           m_liveFuseSharingCheckBox && m_liveFuseSharingCheckBox->isChecked());
-    if (m_trayStopVmAction) m_trayStopVmAction->setEnabled(true);
+    if (m_trayStopVmAction) {
+      m_trayStopVmAction->setEnabled(true);
+      m_trayStopVmAction->setIcon(
+          StudioTheme::icon(QStringLiteral("stop"), QColor(StudioTheme::kAccentPink), 16));
+    }
     if (m_photosMonitor && m_vmManager) {
       m_photosMonitor->start(m_vmManager->guestAdbSerial());
     }
@@ -2313,7 +2304,11 @@ void MainWindow::onVmStateChanged(bool running) {
         m_liveFuseSharingCheckBox->isChecked()) {
       m_liveFuseStatusLabel->setText("Will mount live at DCIM/Shared on next launch");
     }
-    if (m_trayStopVmAction) m_trayStopVmAction->setEnabled(false);
+    if (m_trayStopVmAction) {
+      m_trayStopVmAction->setEnabled(false);
+      m_trayStopVmAction->setIcon(
+          StudioTheme::icon(QStringLiteral("stop"), QColor(QStringLiteral("#7D8593")), 16));
+    }
     if (m_photosMonitor) {
       m_photosMonitor->stop();
     }
@@ -2342,6 +2337,12 @@ void MainWindow::onVmStateChanged(bool running) {
     m_displayResPill->setText(
         QString::fromStdString(core::ConfigManager::getDisplayResolution())
             .replace('x', QStringLiteral(" × ")));
+  }
+  if (m_displayViewport) {
+    const QStringList parts = QString::fromStdString(core::ConfigManager::getDisplayResolution()).split(QLatin1Char('x'));
+    if (parts.size() == 2 && parts[0].toInt() > 0 && parts[1].toInt() > 0) {
+      m_displayViewport->setTargetResolution(QSize(parts[0].toInt(), parts[1].toInt()));
+    }
   }
 
   updateLaunchSummary();
@@ -2928,6 +2929,12 @@ void MainWindow::setupSettingsPage() {
         QString::fromStdString(core::ConfigManager::getDisplayResolution())
             .replace('x', QStringLiteral(" × ")));
   }
+  if (m_displayViewport) {
+    const QStringList parts = QString::fromStdString(core::ConfigManager::getDisplayResolution()).split(QLatin1Char('x'));
+    if (parts.size() == 2 && parts[0].toInt() > 0 && parts[1].toInt() > 0) {
+      m_displayViewport->setTargetResolution(QSize(parts[0].toInt(), parts[1].toInt()));
+    }
+  }
 
   updateLaunchSummary();
   updateDashboardStats();
@@ -3299,6 +3306,12 @@ void MainWindow::onDisplayResolutionChanged(int index) {
         QString::fromStdString(core::ConfigManager::getDisplayResolution())
             .replace('x', QStringLiteral(" × ")));
   }
+  if (m_displayViewport) {
+    const QStringList parts = QString::fromStdString(core::ConfigManager::getDisplayResolution()).split(QLatin1Char('x'));
+    if (parts.size() == 2 && parts[0].toInt() > 0 && parts[1].toInt() > 0) {
+      m_displayViewport->setTargetResolution(QSize(parts[0].toInt(), parts[1].toInt()));
+    }
+  }
 
   updateLaunchSummary();
   updateDashboardStats();
@@ -3317,6 +3330,12 @@ void MainWindow::onMttcgToggled(bool checked) {
         QString::fromStdString(core::ConfigManager::getDisplayResolution())
             .replace('x', QStringLiteral(" × ")));
   }
+  if (m_displayViewport) {
+    const QStringList parts = QString::fromStdString(core::ConfigManager::getDisplayResolution()).split(QLatin1Char('x'));
+    if (parts.size() == 2 && parts[0].toInt() > 0 && parts[1].toInt() > 0) {
+      m_displayViewport->setTargetResolution(QSize(parts[0].toInt(), parts[1].toInt()));
+    }
+  }
 
   updateLaunchSummary();
   updateDashboardStats();
@@ -3332,6 +3351,12 @@ void MainWindow::onNetworkBackendChanged(int index) {
     m_displayResPill->setText(
         QString::fromStdString(core::ConfigManager::getDisplayResolution())
             .replace('x', QStringLiteral(" × ")));
+  }
+  if (m_displayViewport) {
+    const QStringList parts = QString::fromStdString(core::ConfigManager::getDisplayResolution()).split(QLatin1Char('x'));
+    if (parts.size() == 2 && parts[0].toInt() > 0 && parts[1].toInt() > 0) {
+      m_displayViewport->setTargetResolution(QSize(parts[0].toInt(), parts[1].toInt()));
+    }
   }
 
   updateLaunchSummary();
@@ -3356,6 +3381,12 @@ void MainWindow::onMemoryChanged(int index) {
     m_displayResPill->setText(
         QString::fromStdString(core::ConfigManager::getDisplayResolution())
             .replace('x', QStringLiteral(" × ")));
+  }
+  if (m_displayViewport) {
+    const QStringList parts = QString::fromStdString(core::ConfigManager::getDisplayResolution()).split(QLatin1Char('x'));
+    if (parts.size() == 2 && parts[0].toInt() > 0 && parts[1].toInt() > 0) {
+      m_displayViewport->setTargetResolution(QSize(parts[0].toInt(), parts[1].toInt()));
+    }
   }
 
   updateLaunchSummary();
@@ -4017,8 +4048,14 @@ void MainWindow::syncHardwareControlsFromConfig() {
   setComboByData(m_dashCoresCombo, cores);
   setComboByData(m_displayCoresCombo, cores);
   setComboByData(m_settingsCoresCombo, cores);
-  setComboByData(m_settingsResolutionCombo,
-                 QString::fromStdString(core::ConfigManager::getDisplayResolution()));
+  const QString resStr = QString::fromStdString(core::ConfigManager::getDisplayResolution());
+  setComboByData(m_settingsResolutionCombo, resStr);
+  if (m_displayViewport) {
+    const QStringList parts = resStr.split(QLatin1Char('x'));
+    if (parts.size() == 2 && parts[0].toInt() > 0 && parts[1].toInt() > 0) {
+      m_displayViewport->setTargetResolution(QSize(parts[0].toInt(), parts[1].toInt()));
+    }
+  }
   if (m_disableAnimationsCheckBox) {
     QSignalBlocker blocker(m_disableAnimationsCheckBox);
     m_disableAnimationsCheckBox->setChecked(
@@ -4067,6 +4104,12 @@ void MainWindow::syncHardwareControlsFromConfig() {
     m_displayResPill->setText(
         QString::fromStdString(core::ConfigManager::getDisplayResolution())
             .replace('x', QStringLiteral(" × ")));
+  }
+  if (m_displayViewport) {
+    const QStringList parts = QString::fromStdString(core::ConfigManager::getDisplayResolution()).split(QLatin1Char('x'));
+    if (parts.size() == 2 && parts[0].toInt() > 0 && parts[1].toInt() > 0) {
+      m_displayViewport->setTargetResolution(QSize(parts[0].toInt(), parts[1].toInt()));
+    }
   }
 
   updateLaunchSummary();
@@ -4623,17 +4666,47 @@ void MainWindow::setupSystemTray() {
 
   m_trayIcon = new QSystemTrayIcon(appIcon, this);
   auto *trayMenu = new QMenu(this);
+  trayMenu->setAttribute(Qt::WA_TranslucentBackground);
+  trayMenu->setWindowFlag(Qt::NoDropShadowWindowHint, true);
 
-  auto *showAction = trayMenu->addAction("Show Emulator");
+  auto *showAction = trayMenu->addAction(
+      StudioTheme::icon(QStringLiteral("monitor"), QColor(StudioTheme::kAccentBlue), 16),
+      QStringLiteral("Show emulator"));
   connect(showAction, &QAction::triggered, this, &MainWindow::restoreFromTray);
 
-  trayMenu->addSeparator();
-  m_trayPhotosAction = trayMenu->addAction("Photos: VM stopped");
-  m_trayPhotosAction->setEnabled(false);
+  auto *photosRow = new QWidget(trayMenu);
+  auto *photosLay = new QHBoxLayout(photosRow);
+  photosLay->setContentsMargins(12, 7, 18, 7);
+  photosLay->setSpacing(10);
+  auto *dotBox = new QWidget(photosRow);
+  dotBox->setFixedSize(16, 16);
+  auto *dotLay = new QHBoxLayout(dotBox);
+  dotLay->setContentsMargins(0, 0, 0, 0);
+  m_trayPhotosDot = new QLabel(dotBox);
+  m_trayPhotosDot->setFixedSize(8, 8);
+  m_trayPhotosDot->setStyleSheet(
+      QStringLiteral("QLabel { background-color: #F5D0DF; border-radius: 4px; }"));
+  dotLay->addWidget(m_trayPhotosDot, 0, Qt::AlignCenter);
+  photosLay->addWidget(dotBox, 0, Qt::AlignVCenter);
+
+  m_trayPhotosLabel = new QLabel(QStringLiteral("Photos: VM stopped"), photosRow);
+  m_trayPhotosLabel->setStyleSheet(
+      QStringLiteral("QLabel { color: #F2F4F8; font-size: 13px; font-weight: 500; background: transparent; }"));
+  photosLay->addWidget(m_trayPhotosLabel, 1, Qt::AlignVCenter);
+
+  auto *photosWidgetAction = new QWidgetAction(trayMenu);
+  photosWidgetAction->setDefaultWidget(photosRow);
+  trayMenu->addAction(photosWidgetAction);
+  m_trayPhotosAction = photosWidgetAction;
 
   trayMenu->addSeparator();
-  m_trayStopVmAction = trayMenu->addAction("Stop VM");
-  m_trayStopVmAction->setEnabled(m_vmManager && m_vmManager->isVmRunning());
+  const bool runningNow = m_vmManager && m_vmManager->isVmRunning();
+  m_trayStopVmAction = trayMenu->addAction(
+      StudioTheme::icon(QStringLiteral("stop"),
+                        runningNow ? QColor(StudioTheme::kAccentPink) : QColor(QStringLiteral("#7D8593")),
+                        16),
+      QStringLiteral("Stop VM"));
+  m_trayStopVmAction->setEnabled(runningNow);
   connect(m_trayStopVmAction, &QAction::triggered, this, [this]() {
     if (m_vmManager && m_vmManager->isVmRunning()) {
       m_statusLabel->setText("Status: Stopping virtual machine...");
@@ -4641,7 +4714,10 @@ void MainWindow::setupSystemTray() {
     }
   });
 
-  auto *quitAction = trayMenu->addAction("Quit");
+  trayMenu->addSeparator();
+  auto *quitAction = trayMenu->addAction(
+      StudioTheme::icon(QStringLiteral("logout"), QColor(QStringLiteral("#D6DCE6")), 16),
+      QStringLiteral("Quit"));
   connect(quitAction, &QAction::triggered, this, &MainWindow::close);
 
   m_trayIcon->setContextMenu(trayMenu);
@@ -4659,8 +4735,27 @@ void MainWindow::setupSystemTray() {
 
 void MainWindow::updateTrayPhotosStatus(
     const PhotosUploadMonitor::Status &status) {
+  const QString summary = status.formatSummary();
   if (m_trayPhotosAction) {
-    m_trayPhotosAction->setText(status.formatSummary());
+    m_trayPhotosAction->setText(summary);
+  }
+  if (m_trayPhotosLabel) {
+    m_trayPhotosLabel->setText(summary);
+  }
+  if (m_trayPhotosDot) {
+    QString dotColor = QStringLiteral("#F5D0DF"); // Pink for stopped / unavailable
+    if (status.state == PhotosUploadMonitor::Status::State::Checking ||
+        status.state == PhotosUploadMonitor::Status::State::WaitingForAdb) {
+      dotColor = QStringLiteral("#8AB7FF");
+    } else if (status.state == PhotosUploadMonitor::Status::State::Available) {
+      if (status.remaining > 0 && status.unhashed > 0 && status.inFlight == 0) {
+        dotColor = QStringLiteral("#8AB7FF"); // Blue for hashing
+      } else {
+        dotColor = QStringLiteral("#A2D9C6"); // Mint green for uploading / synced
+      }
+    }
+    m_trayPhotosDot->setStyleSheet(
+        QStringLiteral("QLabel { background-color: %1; border-radius: 4px; }").arg(dotColor));
   }
   if (m_trayIcon) {
     m_trayIcon->setToolTip(status.formatTrayTooltip());
@@ -4885,7 +4980,10 @@ void MainWindow::detachDisplayViewport() {
           this, &MainWindow::captureDisplayScreenshot);
   m_detachedDisplayWindow->attachViewport(m_displayViewport);
   m_detachedDisplayWindow->show();
-  if (m_detachDisplayBtn) m_detachDisplayBtn->setText("Re-dock Display");
+  if (m_detachDisplayBtn) {
+    m_detachDisplayBtn->setIcon(StudioTheme::icon(QStringLiteral("dock"), QColor(QStringLiteral("#14243B")), 18));
+    m_detachDisplayBtn->setToolTip(QStringLiteral("Re-dock display"));
+  }
 }
 
 void MainWindow::reDockDisplayViewport() {
@@ -4899,7 +4997,10 @@ void MainWindow::reDockDisplayViewport() {
     vp->show();
     vp->setFocus();
   }
-  if (m_detachDisplayBtn) m_detachDisplayBtn->setText("Detach Display");
+  if (m_detachDisplayBtn) {
+    m_detachDisplayBtn->setIcon(StudioTheme::icon(QStringLiteral("open"), QColor(QStringLiteral("#14243B")), 18));
+    m_detachDisplayBtn->setToolTip(QStringLiteral("Detach display"));
+  }
 }
 
 void MainWindow::captureDisplayScreenshot() {
