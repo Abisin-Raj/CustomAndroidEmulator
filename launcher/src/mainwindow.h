@@ -178,6 +178,7 @@ private:
     void refreshDashboardPartitions(const std::vector<RomMetadata>& roms);
     void refreshDashboardDrives(const QList<HostDriveInfo>& drives);
     void setGlobalStateBadge(const QString& text, int toneIndex = -1);
+    void attachStatusPillToPage(int index);
 
     std::unique_ptr<RomManager> m_romManager;
     VmManager* m_vmManager = nullptr;

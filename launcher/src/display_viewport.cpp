@@ -9,7 +9,6 @@
 #include <QResizeEvent>
 #include <QThread>
 #include <QWheelEvent>
-#include <QWindow>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -97,20 +96,24 @@ void DisplayViewport::updateFramebuffer(int width, int height, int stride, const
         const bool resolutionChanged = m_fbWidth != width || m_fbHeight != height;
         m_fbWidth = width;
         m_fbHeight = height;
-        if (m_currentFrame.width() == width && m_currentFrame.height() == height &&
-            m_currentFrame.format() == QImage::Format_RGBX8888) {
-            const int copyBytes = std::min(stride, static_cast<int>(m_currentFrame.bytesPerLine()));
-            for (int y = 0; y < height; ++y) {
-                std::memcpy(m_currentFrame.scanLine(y), pixels + (y * stride), copyBytes);
+        if (m_currentFrame.width() != width || m_currentFrame.height() != height ||
+            m_currentFrame.format() != QImage::Format_RGBA8888) {
+            m_currentFrame = QImage(width, height, QImage::Format_RGBA8888);
+        }
+        const int copyBytes = std::min(stride, static_cast<int>(m_currentFrame.bytesPerLine()));
+        for (int y = 0; y < height; ++y) {
+            uint8_t* dst = m_currentFrame.scanLine(y);
+            std::memcpy(dst, pixels + (y * stride), copyBytes);
+            uint32_t* d32 = reinterpret_cast<uint32_t*>(dst);
+            for (int x = 0; x < width; ++x) {
+                d32[x] |= 0xFF000000U;
             }
-        } else {
-            m_currentFrame = QImage(pixels, width, height, stride, QImage::Format_RGBX8888).copy();
         }
         m_frameCount++;
         totalFrames = m_frameCount;
 
         if (resolutionChanged || m_frameCount % 60 == 0 || m_frameCount == 1) {
-            LOG_LAUNCHER_INFO("DisplayViewport: Frame #{} rendered [{}x{} RGBX_8888]", m_frameCount, width, height);
+            LOG_LAUNCHER_INFO("DisplayViewport: Frame #{} rendered [{}x{} RGBA_8888]", m_frameCount, width, height);
         }
     }
 
@@ -213,7 +216,7 @@ bool DisplayViewport::lastUpdateRanOnWidgetThread() const {
 
 QRectF DisplayViewport::phoneRectLocked(const QSize& widgetSize) const {
     const QSize phoneTarget = effectivePhoneSizeLocked();
-    const QSize inset = m_borderlessMode ? QSize(8, 8) : QSize(10, 10);
+    const QSize inset = m_borderlessMode ? QSize(24, 24) : QSize(10, 10);
     const QSize usable(std::max(1, widgetSize.width() - inset.width()),
                        std::max(1, widgetSize.height() - inset.height()));
     const QSize phoneSize = phoneTarget.scaled(usable, Qt::KeepAspectRatio);
@@ -225,6 +228,8 @@ QRectF DisplayViewport::phoneRectLocked(const QSize& widgetSize) const {
 void DisplayViewport::setBorderlessMode(bool enabled) {
     if (m_borderlessMode == enabled) return;
     m_borderlessMode = enabled;
+    m_draggingWindow = false;
+    setCursor(Qt::ArrowCursor);
     setAttribute(Qt::WA_NoSystemBackground, enabled);
     if (enabled && m_glCanvas) {
         m_glCanvas->hide();
@@ -294,14 +299,17 @@ void DisplayViewport::resizeEvent(QResizeEvent* event) {
 void DisplayViewport::mousePressEvent(QMouseEvent* event) {
     setFocus();
     if (event->button() == Qt::LeftButton) {
-        if (m_borderlessMode && window() && window()->windowHandle()) {
+        if (m_borderlessMode && window()) {
             bool startWindowDrag = (event->modifiers() & Qt::AltModifier) != 0;
             if (!startWindowDrag) {
                 QMutexLocker locker(&m_frameMutex);
-                const QRectF innerScreen = phoneRectLocked(size()).adjusted(3.0, 3.0, -3.0, -3.0);
-                startWindowDrag = !innerScreen.contains(event->pos());
+                startWindowDrag = !phoneRectLocked(size()).contains(event->pos());
             }
-            if (startWindowDrag && window()->windowHandle()->startSystemMove()) {
+            if (startWindowDrag) {
+                cancelWheelScroll();
+                m_draggingWindow = true;
+                m_windowDragOffset = event->globalPosition().toPoint() - window()->frameGeometry().topLeft();
+                setCursor(Qt::SizeAllCursor);
                 event->accept();
                 return;
             }
@@ -314,6 +322,19 @@ void DisplayViewport::mousePressEvent(QMouseEvent* event) {
 }
 
 void DisplayViewport::mouseMoveEvent(QMouseEvent* event) {
+    if (m_draggingWindow && window() && (event->buttons() & Qt::LeftButton)) {
+        window()->move(event->globalPosition().toPoint() - m_windowDragOffset);
+        event->accept();
+        return;
+    }
+    if (m_borderlessMode && !(event->buttons() & Qt::LeftButton)) {
+        bool overBezel = false;
+        {
+            QMutexLocker locker(&m_frameMutex);
+            overBezel = !phoneRectLocked(size()).contains(event->pos());
+        }
+        setCursor(overBezel ? Qt::SizeAllCursor : Qt::ArrowCursor);
+    }
     if (event->buttons() & Qt::LeftButton) {
         QPoint p = mapToFramebuffer(event->pos());
         emit pointerEvent(p.x(), p.y(), 1);
@@ -322,6 +343,11 @@ void DisplayViewport::mouseMoveEvent(QMouseEvent* event) {
 
 void DisplayViewport::mouseReleaseEvent(QMouseEvent* event) {
     if (event->button() == Qt::LeftButton) {
+        if (m_draggingWindow) {
+            m_draggingWindow = false;
+            event->accept();
+            return;
+        }
         m_leftMouseDown = false;
         QPoint p = mapToFramebuffer(event->pos());
         emit pointerEvent(p.x(), p.y(), 0);
@@ -525,18 +551,28 @@ void DisplayViewport::paintSurface(QPainter& painter, const QSize& widgetSize) {
     const qreal x = phoneRect.x();
     const qreal y = phoneRect.y();
 
-    const QColor screenBg = (!m_currentFrame.isNull() && m_currentFrame.width() > 0 && m_currentFrame.height() > 0)
-                                ? m_currentFrame.pixelColor(0, 0)
-                                : QColor("#07090E");
+    const QColor screenBg(7, 9, 14, 255);
+    painter.setOpacity(1.0);
 
-    painter.setPen(QPen(QColor("#6D7F9A"), 3.0));
-    painter.setBrush(screenBg);
-    painter.drawRoundedRect(phoneRect.adjusted(-4, -4, 4, 4), 24.0, 24.0);
+    if (m_borderlessMode) {
+        const QRectF chassisRect = phoneRect.adjusted(-10.0, -10.0, 10.0, 10.0);
+        painter.setPen(QPen(QColor("#5C6B84"), 2.0));
+        painter.setBrush(QColor(32, 36, 46, 255));
+        painter.drawRoundedRect(chassisRect, 28.0, 28.0);
+        painter.setPen(QPen(QColor(17, 19, 25, 255), 1.0));
+        painter.setBrush(screenBg);
+        painter.drawRoundedRect(phoneRect.adjusted(-1.0, -1.0, 1.0, 1.0), 20.0, 20.0);
+    } else {
+        painter.setPen(QPen(QColor("#6D7F9A"), 3.0));
+        painter.setBrush(screenBg);
+        painter.drawRoundedRect(phoneRect.adjusted(-4, -4, 4, 4), 24.0, 24.0);
+    }
 
     QPainterPath clipPath;
-    clipPath.addRoundedRect(phoneRect, 20.0, 20.0);
+    clipPath.addRoundedRect(phoneRect, 19.0, 19.0);
     painter.save();
     painter.setClipPath(clipPath);
+    painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
     painter.fillRect(phoneRect, screenBg);
 
     if (!m_currentFrame.isNull()) {

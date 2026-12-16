@@ -12,15 +12,14 @@
 #include <QScreen>
 #include <QSizeGrip>
 #include <QVBoxLayout>
-#include <QWindow>
 #include <algorithm>
 #include <cmath>
 
 namespace {
-constexpr int kFoldedSidebarWidth = 24;
+constexpr int kFoldedSidebarWidth = 26;
 constexpr int kExpandedSidebarWidth = 44;
-constexpr int kSidebarGap = 6;
-constexpr int kViewportBezelInset = 8;
+constexpr int kSidebarGap = 4;
+constexpr int kViewportBezelInset = 24;
 } // namespace
 
 DetachedDisplayWindow::DetachedDisplayWindow(QWidget* parent)
@@ -29,8 +28,7 @@ DetachedDisplayWindow::DetachedDisplayWindow(QWidget* parent)
     setWindowFlags(Qt::Window | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
     setAttribute(Qt::WA_TranslucentBackground, true);
     setAttribute(Qt::WA_NoSystemBackground, true);
-    setStyleSheet(QStringLiteral("background: transparent;"));
-    setMinimumSize(300, 500);
+    setMinimumSize(320, 520);
 
     auto* rootLay = new QHBoxLayout(this);
     rootLay->setContentsMargins(0, 0, 0, 0);
@@ -55,17 +53,17 @@ DetachedDisplayWindow::DetachedDisplayWindow(QWidget* parent)
 
     // Folded handle: only a sleek ">>" edge tab is shown beside the borderless phone screen.
     m_foldTabBtn = new QPushButton(m_sidebarHost);
-    m_foldTabBtn->setFixedSize(kFoldedSidebarWidth, 54);
+    m_foldTabBtn->setFixedSize(kFoldedSidebarWidth, 60);
     m_foldTabBtn->setCursor(Qt::PointingHandCursor);
     m_foldTabBtn->setIcon(StudioTheme::icon(QStringLiteral("chevrons_right"),
-                                           QColor(QStringLiteral("#D6DCE6")), 15));
-    m_foldTabBtn->setIconSize(QSize(15, 15));
-    m_foldTabBtn->setToolTip(QStringLiteral("Open controls (drag handle or bezel to move)"));
+                                           QColor(QStringLiteral("#E2E8F0")), 16));
+    m_foldTabBtn->setIconSize(QSize(16, 16));
+    m_foldTabBtn->setToolTip(QStringLiteral("Open controls (drag bezel or handle to move)"));
     m_foldTabBtn->setAccessibleName(QStringLiteral("Expand sidebar >>"));
     m_foldTabBtn->setStyleSheet(QStringLiteral(
-        "QPushButton { background-color: #181A20; border: 1px solid #30343E; "
+        "QPushButton { background-color: #20242E; border: 1px solid #5C6B84; "
         "border-radius: 10px; padding: 0; } "
-        "QPushButton:hover { background-color: #222731; border-color: #8AB7FF; } "
+        "QPushButton:hover { background-color: #282E3B; border-color: #8AB7FF; } "
         "QPushButton:pressed { background-color: #27354A; }"));
     m_foldTabBtn->installEventFilter(this);
 
@@ -285,9 +283,6 @@ void DetachedDisplayWindow::onMatchAspectClicked() {
 }
 
 void DetachedDisplayWindow::beginDragMove(const QPoint& globalPos) {
-    if (windowHandle() && windowHandle()->startSystemMove()) {
-        return;
-    }
     m_manualDragging = true;
     m_dragOffset = globalPos - frameGeometry().topLeft();
 }

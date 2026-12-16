@@ -847,19 +847,18 @@ QWidget* makePageHeader(const QString& eyebrow,
 
     row->addWidget(h1, 1);
 
-    if (!rightActions.isEmpty()) {
-        auto* actionsRow = new QHBoxLayout();
-        actionsRow->setContentsMargins(0, 0, 0, 0);
-        actionsRow->setSpacing(8);
-        actionsRow->setAlignment(Qt::AlignBottom | Qt::AlignRight);
-        for (QWidget* w : rightActions) {
-            if (w) {
-                w->setParent(wrap);
-                actionsRow->addWidget(w);
-            }
+    auto* actionsRow = new QHBoxLayout();
+    actionsRow->setObjectName(QStringLiteral("studioPageHeaderRight"));
+    actionsRow->setContentsMargins(0, 0, 0, 0);
+    actionsRow->setSpacing(10);
+    actionsRow->setAlignment(Qt::AlignVCenter | Qt::AlignRight);
+    for (QWidget* w : rightActions) {
+        if (w) {
+            w->setParent(wrap);
+            actionsRow->addWidget(w);
         }
-        row->addLayout(actionsRow);
     }
+    row->addLayout(actionsRow);
 
     return wrap;
 }

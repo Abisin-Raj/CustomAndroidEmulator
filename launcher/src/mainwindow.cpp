@@ -438,29 +438,9 @@ void MainWindow::setupUi() {
   shellLayout->setContentsMargins(0, 0, 0, 0);
   shellLayout->setSpacing(0);
 
-  // 1. Top Chrome Bar (52px)
-  auto *chrome = new QFrame(centralWidget);
-  chrome->setObjectName(QStringLiteral("studioChrome"));
-  chrome->setFixedHeight(52);
-  auto *chromeLay = new QHBoxLayout(chrome);
-  chromeLay->setContentsMargins(20, 0, 20, 0);
-  chromeLay->setSpacing(11);
+  m_chromeStatePill = StudioTheme::makePill(QStringLiteral("Ready"), StudioTheme::PillTone::Green, this);
 
-  auto *brandIcon = new QLabel(chrome);
-  brandIcon->setFixedSize(26, 26);
-  brandIcon->setPixmap(createEmulatorAppIcon().pixmap(26, 26));
-  chromeLay->addWidget(brandIcon);
-
-  auto *brandTitle = new QLabel(QStringLiteral("Custom Android Emulator"), chrome);
-  brandTitle->setStyleSheet(QStringLiteral("QLabel { font-weight: 650; font-size: 14px; color: #F2F4F8; }"));
-  chromeLay->addWidget(brandTitle);
-  chromeLay->addStretch();
-
-  m_chromeStatePill = StudioTheme::makePill(QStringLiteral("Ready"), StudioTheme::PillTone::Green, chrome);
-  chromeLay->addWidget(m_chromeStatePill);
-  shellLayout->addWidget(chrome);
-
-  // 2. Middle Row: Icon Rail (68px) + Viewport
+  // Main Row: Icon Rail (68px) + Viewport
   auto *bodyRow = new QHBoxLayout();
   bodyRow->setContentsMargins(0, 0, 0, 0);
   bodyRow->setSpacing(0);
@@ -469,7 +449,7 @@ void MainWindow::setupUi() {
   rail->setObjectName(QStringLiteral("studioRail"));
   rail->setFixedWidth(68);
   auto *railLay = new QVBoxLayout(rail);
-  railLay->setContentsMargins(6, 18, 8, 18);
+  railLay->setContentsMargins(6, 22, 8, 18);
   railLay->setSpacing(7);
 
   m_railGroup = new QButtonGroup(this);
@@ -555,6 +535,23 @@ void MainWindow::setupUi() {
   setupLogsPage();
   setupShellsPage();
   setupTaskManagerPage();
+  attachStatusPillToPage(0);
+}
+
+void MainWindow::attachStatusPillToPage(int index) {
+  if (!m_chromeStatePill || !m_stackedWidget || index < 0 || index >= m_stackedWidget->count())
+    return;
+  QWidget *page = m_stackedWidget->widget(index);
+  if (!page)
+    return;
+  auto *rightLay = page->findChild<QHBoxLayout *>(QStringLiteral("studioPageHeaderRight"));
+  if (!rightLay)
+    return;
+  if (rightLay->indexOf(m_chromeStatePill) < 0) {
+    m_chromeStatePill->setParent(rightLay->parentWidget());
+    rightLay->insertWidget(0, m_chromeStatePill, 0, Qt::AlignVCenter);
+    m_chromeStatePill->show();
+  }
 }
 
 void MainWindow::setGlobalStateBadge(const QString &text, int toneIndex) {
@@ -595,9 +592,9 @@ void MainWindow::setGlobalStateBadge(const QString &text, int toneIndex) {
       : resolvedTone == 3 ? StudioTheme::PillTone::Pink
                           : StudioTheme::PillTone::Gray;
   if (m_chromeStatePill) {
-    m_chromeStatePill->setMaximumWidth(620);
+    m_chromeStatePill->setMaximumWidth(400);
     m_chromeStatePill->setToolTip(clean);
-    const QString shown = m_chromeStatePill->fontMetrics().elidedText(clean, Qt::ElideMiddle, 580);
+    const QString shown = m_chromeStatePill->fontMetrics().elidedText(clean, Qt::ElideMiddle, 376);
     m_chromeStatePill->setText(shown);
     StudioTheme::setPillTone(m_chromeStatePill, tone);
   }
@@ -628,6 +625,7 @@ void MainWindow::switchToPage(int index) {
   }
 
   m_stackedWidget->setCurrentIndex(index);
+  attachStatusPillToPage(index);
 
   if (index == 0) {
     updateDashboardStats();

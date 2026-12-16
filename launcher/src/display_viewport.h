@@ -86,5 +86,8 @@ private:
     int m_scrollCurY = 0;
     int m_scrollPendingY = 0;
     int m_scrollIdleTicks = 0;
+    QPoint m_scrollPos;
+    bool m_draggingWindow = false;
+    QPoint m_windowDragOffset;
     bool m_leftMouseDown = false;
 };

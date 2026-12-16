@@ -248,7 +248,13 @@ void testNavigationPathsAndDetachableDisplay() {
             "NavigationPath fields mismatch");
 
     DisplayViewport vp;
-    QByteArray pixels(16 * 32 * 4, static_cast<char>(0xFF));
+    QByteArray pixels(16 * 32 * 4, 0);
+    for (int i = 0; i < 16 * 32; ++i) {
+        pixels[i * 4 + 0] = 40;
+        pixels[i * 4 + 1] = 160;
+        pixels[i * 4 + 2] = 90;
+        pixels[i * 4 + 3] = 0; // Simulate X=0 from QEMU/DRM
+    }
     vp.updateFramebufferBytes(16, 32, 16 * 4, pixels);
     require(vp.displayedFrameCount() == 1 && vp.framebufferSize() == QSize(16, 32),
             "DisplayViewport frame count/size mismatch");
@@ -260,6 +266,15 @@ void testNavigationPathsAndDetachableDisplay() {
             "DetachedDisplayWindow sidebar should default to folded (>> visible)");
     detached.attachViewport(&vp);
     require(vp.isBorderlessMode(), "DisplayViewport should enable borderless mode when detached");
+    detached.show();
+    QCoreApplication::processEvents();
+    const QImage grabbed = detached.grab().toImage();
+    require(grabbed.pixelColor(0, 0).alpha() == 0,
+            "DetachedDisplayWindow outer corner should remain transparent");
+    require(grabbed.pixelColor(5, grabbed.height() / 2).alpha() == 255,
+            "DetachedDisplayWindow thicker bezel must be solid opaque");
+    require(grabbed.pixelColor(grabbed.width() / 3, grabbed.height() / 2).alpha() == 255,
+            "DetachedDisplayWindow screen must remain opaque even when incoming X byte is 0");
     detached.setSidebarExpanded(true);
     require(detached.isSidebarExpanded(), "DetachedDisplayWindow sidebar failed to unfold");
     detached.setSidebarExpanded(false);
