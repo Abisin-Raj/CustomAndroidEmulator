@@ -266,7 +266,7 @@ QString masterStyleSheet() {
         border-color: #846072;
     }
     QMenu {
-        background-color: #181B21;
+        background-color: #1E1E1E;
         color: #F2F4F8;
         border: 1px solid #30343E;
         border-radius: 10px;
@@ -275,7 +275,7 @@ QString masterStyleSheet() {
     QMenu::item {
         background-color: transparent;
         color: #F2F4F8;
-        padding: 7px 18px 7px 10px;
+        padding: 7px 18px 7px 12px;
         border-radius: 7px;
         margin: 1px 0;
         font-size: 13px;
@@ -295,7 +295,7 @@ QString masterStyleSheet() {
         margin: 5px 8px;
     }
     QMenu::icon {
-        padding-left: 4px;
+        padding-left: 0px;
     }
     QComboBox, QLineEdit, QSpinBox, QDoubleSpinBox {
         background-color: #1D2026;
@@ -784,33 +784,19 @@ QWidget* makePageHeader(const QString& eyebrow,
                         QWidget* parent,
                         QLabel** titleOut,
                         QLabel** descOut) {
+    Q_UNUSED(eyebrow);
+    Q_UNUSED(description);
     auto* wrap = new QWidget(parent);
     auto* row = new QHBoxLayout(wrap);
-    row->setContentsMargins(0, 0, 0, 8);
+    row->setContentsMargins(0, 0, 0, 4);
     row->setSpacing(14);
-
-    auto* left = new QVBoxLayout();
-    left->setContentsMargins(0, 0, 0, 0);
-    left->setSpacing(3);
-
-    auto* eye = new QLabel(eyebrow.toUpper(), wrap);
-    eye->setObjectName(QStringLiteral("studioEyebrow"));
-    left->addWidget(eye);
 
     auto* h1 = new QLabel(title, wrap);
     h1->setObjectName(QStringLiteral("studioH1"));
-    left->addWidget(h1);
     if (titleOut) *titleOut = h1;
+    if (descOut) *descOut = nullptr;
 
-    if (!description.isEmpty()) {
-        auto* desc = new QLabel(description, wrap);
-        desc->setObjectName(QStringLiteral("studioMuted"));
-        desc->setWordWrap(true);
-        left->addWidget(desc);
-        if (descOut) *descOut = desc;
-    }
-
-    row->addLayout(left, 1);
+    row->addWidget(h1, 1);
 
     if (!rightActions.isEmpty()) {
         auto* actionsRow = new QHBoxLayout();

@@ -61,15 +61,15 @@ DetachedDisplayWindow::DetachedDisplayWindow(QWidget* parent)
 
     // Stage area
     auto* body = new QWidget(this);
-    body->setStyleSheet(QStringLiteral("background-color: #101114;"));
+    body->setStyleSheet(QStringLiteral("background-color: #1E1E1E;"));
     auto* bodyLay = new QVBoxLayout(body);
-    bodyLay->setContentsMargins(16, 16, 16, 16);
-    bodyLay->setSpacing(12);
+    bodyLay->setContentsMargins(12, 12, 12, 12);
+    bodyLay->setSpacing(10);
 
-    auto* stageCard = new QFrame(body);
-    stageCard->setObjectName(QStringLiteral("studioStage"));
+    auto* stageCard = new QWidget(body);
+    stageCard->setStyleSheet(QStringLiteral("background: transparent; border: 0;"));
     auto* stageLay = new QHBoxLayout(stageCard);
-    stageLay->setContentsMargins(12, 12, 12, 12);
+    stageLay->setContentsMargins(0, 0, 0, 0);
     stageLay->setSpacing(10);
 
     m_viewportHostLayout = new QVBoxLayout();

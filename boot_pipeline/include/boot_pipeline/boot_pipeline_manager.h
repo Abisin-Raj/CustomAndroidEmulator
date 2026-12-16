@@ -30,6 +30,11 @@ public:
     const kernel_analysis::SymbolResolver& getResolver() const { return m_resolver; }
 
     void setRomName(const std::string& name);
+    void resetSession(const std::string& romName);
+    void recordMilestone(BootEventType type, double elapsedSeconds,
+                         const std::string& details, double confidence = 0.99);
+    void advanceToState(BootState targetState, double elapsedSeconds,
+                        const std::string& details = {});
 
 private:
     void transitionState(BootState newState);

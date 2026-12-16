@@ -54,6 +54,106 @@ void BootPipelineManager::setRomName(const std::string& name) {
     m_session.setRomName(name);
 }
 
+void BootPipelineManager::resetSession(const std::string& romName) {
+    m_context = DetectorContext{};
+    m_context.currentState = BootState::VM_STARTING;
+    m_session = BootSession();
+    m_session.setRomName(romName);
+}
+
+void BootPipelineManager::recordMilestone(BootEventType type,
+                                          double elapsedSeconds,
+                                          const std::string& details,
+                                          double confidence) {
+    m_context.elapsedSeconds = elapsedSeconds;
+    m_session.setDuration(elapsedSeconds);
+    BootEvent ev;
+    ev.type = type;
+    ev.severity = (type == BootEventType::KernelPanic) ? EventSeverity::Critical
+                                                       : EventSeverity::Info;
+    ev.details = details;
+    ev.confidence = confidence;
+    ev.elapsedSeconds = elapsedSeconds;
+    m_session.addEvent(ev);
+    if (m_dispatcher) {
+        m_dispatcher->dispatchEvent(ev);
+    }
+}
+
+void BootPipelineManager::advanceToState(BootState targetState,
+                                         double elapsedSeconds,
+                                         const std::string& details) {
+    if (targetState == BootState::EMULATION_FAILED) {
+        m_context.panicDetected = true;
+        m_session.setDuration(elapsedSeconds);
+        m_session.setFinalResult("Failed");
+        transitionState(BootState::EMULATION_FAILED);
+        return;
+    }
+    if (m_context.currentState == BootState::EMULATION_FAILED) {
+        return;
+    }
+
+    if (static_cast<int>(targetState) <= static_cast<int>(m_context.currentState)) {
+        if (targetState == BootState::VM_STARTING && m_session.getTimeline().empty() &&
+            !details.empty()) {
+            recordMilestone(BootEventType::PsciInitialized, elapsedSeconds, details, 1.0);
+        }
+        return;
+    }
+
+    auto hasType = [this](BootEventType type) {
+        for (const auto& ev : m_session.getTimeline()) {
+            if (ev.type == type) return true;
+        }
+        return false;
+    };
+
+    if (static_cast<int>(m_context.currentState) < static_cast<int>(BootState::KERNEL_RUNNING) &&
+        static_cast<int>(targetState) >= static_cast<int>(BootState::KERNEL_RUNNING)) {
+        if (!hasType(BootEventType::CpuOnline) && !hasType(BootEventType::KernelVersion)) {
+            recordMilestone(BootEventType::CpuOnline, elapsedSeconds,
+                            (targetState == BootState::KERNEL_RUNNING && !details.empty())
+                                ? details
+                                : "Guest kernel & display active",
+                            0.95);
+        }
+        transitionState(BootState::KERNEL_RUNNING);
+    }
+    if (static_cast<int>(m_context.currentState) < static_cast<int>(BootState::USERSPACE_STARTING) &&
+        static_cast<int>(targetState) >= static_cast<int>(BootState::USERSPACE_STARTING)) {
+        if (!hasType(BootEventType::InitStarted)) {
+            recordMilestone(BootEventType::InitStarted, elapsedSeconds,
+                            (targetState == BootState::USERSPACE_STARTING && !details.empty())
+                                ? details
+                                : "Android userspace & ADB daemon active",
+                            0.96);
+        }
+        transitionState(BootState::USERSPACE_STARTING);
+    }
+    if (static_cast<int>(m_context.currentState) < static_cast<int>(BootState::SYSTEM_SERVICES) &&
+        static_cast<int>(targetState) >= static_cast<int>(BootState::SYSTEM_SERVICES)) {
+        if (!hasType(BootEventType::ServiceStarted)) {
+            recordMilestone(BootEventType::ServiceStarted, elapsedSeconds,
+                            (targetState == BootState::SYSTEM_SERVICES && !details.empty())
+                                ? details
+                                : "Android system services ready",
+                            0.97);
+        }
+        transitionState(BootState::SYSTEM_SERVICES);
+    }
+    if (static_cast<int>(m_context.currentState) < static_cast<int>(BootState::BOOT_COMPLETE) &&
+        targetState == BootState::BOOT_COMPLETE) {
+        if (!hasType(BootEventType::BootCompleted)) {
+            recordMilestone(BootEventType::BootCompleted, elapsedSeconds,
+                            !details.empty() ? details : "Android boot completed",
+                            0.99);
+        }
+        m_session.setFinalResult("Success");
+        transitionState(BootState::BOOT_COMPLETE);
+    }
+}
+
 std::string BootPipelineManager::processLogLine(const std::string& line, double elapsedSeconds) {
     m_context.elapsedSeconds = elapsedSeconds;
     m_session.setDuration(elapsedSeconds);

@@ -177,7 +177,7 @@ private:
     QList<HostDriveInfo> collectHostDrives() const;
     void refreshDashboardPartitions(const std::vector<RomMetadata>& roms);
     void refreshDashboardDrives(const QList<HostDriveInfo>& drives);
-    void setGlobalStateBadge(const QString& text, int toneIndex);
+    void setGlobalStateBadge(const QString& text, int toneIndex = -1);
 
     std::unique_ptr<RomManager> m_romManager;
     VmManager* m_vmManager = nullptr;
@@ -348,9 +348,6 @@ private:
     QLabel* m_stateSystemServices = nullptr;
     QLabel* m_stateBootComplete = nullptr;
     QLabel* m_bootStatsLabel = nullptr;
-
-    // Status Bar
-    QLabel* m_statusLabel = nullptr;
 
     // System Tray & Google Photos Upload Monitor
     QSystemTrayIcon* m_trayIcon = nullptr;

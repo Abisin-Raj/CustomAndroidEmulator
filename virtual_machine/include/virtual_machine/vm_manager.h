@@ -104,6 +104,7 @@ public:
     int guestDisplayHeight() const { return m_guestDisplayHeight; }
     std::filesystem::path activeRomDir() const { return m_activeRomDir; }
     std::string activeRomName() const { return m_activeRomName; }
+    QString fullLogText() const { return m_fullLogText; }
 
 signals:
     void vmStateChanged(bool running);

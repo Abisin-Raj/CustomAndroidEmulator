@@ -328,6 +328,11 @@ VmManager::VmManager(QObject *parent)
             QByteArray pixels;
             if (m_vncReceiver->takeLatestFrame(width, height, stride, pixels) &&
                 m_displayBackend.load() == DisplayBackendState::Vnc) {
+              if (m_pipelineManager && (width * height) > (640 * 480)) {
+                m_pipelineManager->advanceToState(
+                    BootState::KERNEL_RUNNING, m_timer.elapsed() / 1000.0,
+                    "Guest kernel & VNC display framebuffer active");
+              }
               emit frameBufferReady(width, height, stride, pixels);
             }
           }, Qt::QueuedConnection);
@@ -732,10 +737,8 @@ bool VmManager::startVm(const std::string &romName,
   QStringList args = QemuArguments::build(params);
 
   // Reset boot pipeline context and session configurations
-  m_pipelineManager->setRomName(romName);
+  m_pipelineManager->resetSession(romName);
   m_pipelineManager->loadSymbols(romDir.string());
-  m_pipelineManager->getSession() = BootSession();
-  m_pipelineManager->getSession().setRomName(romName);
   m_pipelineManager->getSession().setOriginalQemuCommandLine(originalFullCmd);
 
   std::string fullCmd = qemuPath;
@@ -1115,6 +1118,11 @@ bool VmManager::startVm(const std::string &romName,
     m_sharedSyncTimer->start();
     emit vmStateChanged(true);
     m_dispatcher->dispatchStateChange(BootState::VM_STARTING);
+    if (m_pipelineManager) {
+      m_pipelineManager->advanceToState(
+          BootState::VM_STARTING, 0.0,
+          "QEMU virtual machine started");
+    }
     return true;
   }
 
@@ -1323,6 +1331,11 @@ bool VmManager::startVm(const std::string &romName,
     if (m_lowResourceTrayMode && !m_guestDisplayOff) {
       applyGuestScreenPowerState(true);
     }
+    if (m_pipelineManager) {
+      m_pipelineManager->advanceToState(
+          BootState::BOOT_COMPLETE, m_timer.elapsed() / 1000.0,
+          "Android userspace and ADB guest setup completed");
+    }
     emit guestBootReady();
   }
 
@@ -1469,6 +1482,11 @@ bool VmManager::startVm(const std::string &romName,
                 return;
               }
               if (step == 0) {
+                if (m_pipelineManager) {
+                  m_pipelineManager->advanceToState(
+                      BootState::USERSPACE_STARTING, m_timer.elapsed() / 1000.0,
+                      "Android ADB daemon connected");
+                }
                 // Elevate ADB + sync clock + mount live FUSE BEFORE slow settings/wm
                 // calls so DCIM/Shared is populated ahead of MediaProvider's boot scan.
                 if (!m_guestClockSynced) {
@@ -1484,6 +1502,11 @@ bool VmManager::startVm(const std::string &romName,
                 if (!m_guestAwakeSettingsApplied) {
                   m_guestAwakeSettingsApplied = true;
                   LOG_QEMU_INFO("VmManager: Android stay-awake settings applied and verified.");
+                }
+                if (m_pipelineManager) {
+                  m_pipelineManager->advanceToState(
+                      BootState::SYSTEM_SERVICES, m_timer.elapsed() / 1000.0,
+                      "Android system services & settings provider active");
                 }
                 if (output.contains(QStringLiteral("PREFS_OK"))) {
                   m_guestDisplayPrefsApplied = true;
@@ -3492,6 +3515,11 @@ bool VmManager::startVm(const std::string &romName,
                                      const QByteArray &rgbaPixels) {
     if (rgbaPixels.isEmpty())
       return;
+    if (m_pipelineManager) {
+      m_pipelineManager->advanceToState(
+          BootState::KERNEL_RUNNING, m_timer.elapsed() / 1000.0,
+          "Guest kernel & DRM display scanout active");
+    }
     emit frameReady(width, height, width * 4,
                     reinterpret_cast<const uint8_t *>(rgbaPixels.constData()));
   }

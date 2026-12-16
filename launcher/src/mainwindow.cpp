@@ -55,6 +55,7 @@
 #include <QProgressDialog>
 #include <QProgressBar>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QRegularExpression>
 #include <QSet>
 #include <QSettings>
@@ -227,8 +228,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   connect(m_vmManager, &VmManager::liveFuseStatusChanged, this,
           [this](const QString &status) {
             if (m_liveFuseStatusLabel) m_liveFuseStatusLabel->setText(status);
-            if (m_statusLabel && !status.isEmpty())
-              m_statusLabel->setText("Status: " + status);
+            if (!status.isEmpty()) setGlobalStateBadge(status);
           });
 
   // Connect real-time Boot Pipeline callbacks
@@ -236,6 +236,23 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
           &MainWindow::onBootEventDispatched);
   connect(m_vmManager->getDispatcher(), &EventDispatcher::stateChanged, this,
           &MainWindow::onBootStateChanged);
+  {
+    auto *liveLogTimer = new QTimer(this);
+    liveLogTimer->setSingleShot(true);
+    liveLogTimer->setInterval(250);
+    connect(liveLogTimer, &QTimer::timeout, this, [this]() {
+      if (m_stackedWidget && m_stackedWidget->currentIndex() == 6) {
+        refreshLogPanel();
+      }
+    });
+    connect(m_vmManager, &VmManager::serialLineReceived, this,
+            [this, liveLogTimer](const QString &) {
+              if (m_stackedWidget && m_stackedWidget->currentIndex() == 6 &&
+                  !liveLogTimer->isActive()) {
+                liveLogTimer->start();
+              }
+            });
+  }
 
   m_displayViewport = new DisplayViewport(this);
   {
@@ -299,7 +316,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   m_navPathRunner = new NavigationPathRunner(m_vmManager, this);
   connect(m_navPathRunner, &NavigationPathRunner::pathFinished, this,
           [this](bool, const QString &summary) {
-            if (m_statusLabel) m_statusLabel->setText("Status: " + summary);
+            setGlobalStateBadge(summary);
           });
 
   connect(m_vmManager, &VmManager::guestBootReady, this, [this]() {
@@ -538,31 +555,50 @@ void MainWindow::setupUi() {
   setupLogsPage();
   setupShellsPage();
   setupTaskManagerPage();
-
-  // 3. Bottom Status Footer (34px)
-  auto *footer = new QFrame(centralWidget);
-  footer->setObjectName(QStringLiteral("studioFooter"));
-  footer->setFixedHeight(34);
-  auto *footLay = new QHBoxLayout(footer);
-  footLay->setContentsMargins(20, 0, 20, 0);
-  footLay->setSpacing(8);
-  footLay->addStretch();
-
-  m_statusLabel = new QLabel(QStringLiteral("Status: Ready"), footer);
-  m_statusLabel->setStyleSheet(QStringLiteral("QLabel { color: #ADB4C0; font-size: 11px; }"));
-  footLay->addWidget(m_statusLabel);
-  shellLayout->addWidget(footer);
 }
 
 void MainWindow::setGlobalStateBadge(const QString &text, int toneIndex) {
+  QString clean = text.trimmed();
+  if (clean.startsWith(QStringLiteral("Status:"), Qt::CaseInsensitive)) {
+    clean = clean.mid(7).trimmed();
+  }
+  if (clean.isEmpty()) {
+    clean = QStringLiteral("Ready");
+  }
+
+  int resolvedTone = toneIndex;
+  if (resolvedTone < 0) {
+    const QString lower = clean.toLower();
+    if (lower.contains(QStringLiteral("fail")) || lower.contains(QStringLiteral("panic")) ||
+        lower.contains(QStringLiteral("error")) || lower.contains(QStringLiteral("crash")) ||
+        lower.contains(QStringLiteral("no framebuffer"))) {
+      resolvedTone = 3; // Pink
+    } else if (lower.contains(QStringLiteral("stop")) || lower.contains(QStringLiteral("cancel")) ||
+               lower.contains(QStringLiteral("shutting")) || lower.contains(QStringLiteral("reboot")) ||
+               lower.contains(QStringLiteral("pending")) || lower.contains(QStringLiteral("saving"))) {
+      resolvedTone = 2; // Amber
+    } else if (lower.contains(QStringLiteral("active")) || lower.contains(QStringLiteral("running")) ||
+               lower.contains(QStringLiteral("starting")) || lower.contains(QStringLiteral("validating")) ||
+               lower.contains(QStringLiteral("extracting")) || lower.contains(QStringLiteral("importing")) ||
+               lower.contains(QStringLiteral("preparing")) || lower.contains(QStringLiteral("removing")) ||
+               lower.contains(QStringLiteral("optimiz")) || lower.contains(QStringLiteral("aot"))) {
+      resolvedTone = 0; // Blue
+    } else {
+      resolvedTone = 1; // Green
+    }
+  }
+
   const StudioTheme::PillTone tone =
-      toneIndex == 0 ? StudioTheme::PillTone::Blue
-      : toneIndex == 1 ? StudioTheme::PillTone::Green
-      : toneIndex == 2 ? StudioTheme::PillTone::Amber
-      : toneIndex == 3 ? StudioTheme::PillTone::Pink
-                       : StudioTheme::PillTone::Gray;
+      resolvedTone == 0 ? StudioTheme::PillTone::Blue
+      : resolvedTone == 1 ? StudioTheme::PillTone::Green
+      : resolvedTone == 2 ? StudioTheme::PillTone::Amber
+      : resolvedTone == 3 ? StudioTheme::PillTone::Pink
+                          : StudioTheme::PillTone::Gray;
   if (m_chromeStatePill) {
-    m_chromeStatePill->setText(text);
+    m_chromeStatePill->setMaximumWidth(620);
+    m_chromeStatePill->setToolTip(clean);
+    const QString shown = m_chromeStatePill->fontMetrics().elidedText(clean, Qt::ElideMiddle, 580);
+    m_chromeStatePill->setText(shown);
     StudioTheme::setPillTone(m_chromeStatePill, tone);
   }
 }
@@ -618,14 +654,10 @@ void MainWindow::switchToPage(int index) {
 }
 
 void MainWindow::setupDisplayPage() {
-  auto *scroll = new QScrollArea(this);
-  scroll->setWidgetResizable(true);
-  scroll->setFrameShape(QFrame::NoFrame);
-
-  auto *page = new QWidget(scroll);
+  auto *page = new QWidget(this);
   auto *layout = new QVBoxLayout(page);
-  layout->setContentsMargins(28, 24, 28, 24);
-  layout->setSpacing(14);
+  layout->setContentsMargins(24, 14, 24, 14);
+  layout->setSpacing(10);
 
   m_detachDisplayBtn = StudioTheme::makeIconButton(
       QStringLiteral("open"), QStringLiteral("Detach display"), 36, page);
@@ -712,15 +744,14 @@ void MainWindow::setupDisplayPage() {
 
   layout->addWidget(toolbarCard);
 
-  // Split: Stage (2.2fr) + Right Sidebar Stack (1fr)
+  // Split: Phone Stage + Right Sidebar Stack
   auto *splitRow = new QHBoxLayout();
   splitRow->setSpacing(14);
 
-  auto *stageCard = new QFrame(page);
-  stageCard->setObjectName(QStringLiteral("studioStage"));
-  stageCard->setMinimumHeight(560);
+  auto *stageCard = new QWidget(page);
+  stageCard->setStyleSheet(QStringLiteral("background: transparent; border: 0;"));
   m_displayContainerLayout = new QHBoxLayout(stageCard);
-  m_displayContainerLayout->setContentsMargins(16, 16, 16, 16);
+  m_displayContainerLayout->setContentsMargins(0, 0, 0, 0);
   m_displayContainerLayout->setSpacing(12);
   m_displayContainerLayout->addWidget(m_displayViewport, 1);
 
@@ -773,10 +804,10 @@ void MainWindow::setupDisplayPage() {
   // Right Sidebar Stack
   auto *sideCol = new QWidget(page);
   sideCol->setMinimumWidth(265);
-  sideCol->setMaximumWidth(360);
+  sideCol->setMaximumWidth(350);
   auto *sideLay = new QVBoxLayout(sideCol);
   sideLay->setContentsMargins(0, 0, 0, 0);
-  sideLay->setSpacing(14);
+  sideLay->setSpacing(10);
 
   // Card 1: Android activity
   m_displayActPill = StudioTheme::makePill(QStringLiteral("Stopped"), StudioTheme::PillTone::Gray, sideCol);
@@ -859,8 +890,7 @@ void MainWindow::setupDisplayPage() {
   splitRow->addWidget(sideCol, 10);
   layout->addLayout(splitRow, 1);
 
-  scroll->setWidget(page);
-  m_stackedWidget->addWidget(scroll);
+  m_stackedWidget->addWidget(page);
 }
 
 void MainWindow::setupDashboardPage() {
@@ -1592,7 +1622,7 @@ void MainWindow::onInstallRomClicked() {
 
   RomMetadata meta;
   std::string error;
-  m_statusLabel->setText("Status: Validating zip...");
+  setGlobalStateBadge(QStringLiteral("Validating zip..."), 0);
   QCoreApplication::processEvents();
 
   if (!m_romManager->validateRomZip(zipPath.toStdString(), meta, error)) {
@@ -1600,7 +1630,7 @@ void MainWindow::onInstallRomClicked() {
                           QString("The selected ZIP file is not a valid "
                                   "Android custom ROM.\n\nError: %1")
                               .arg(QString::fromStdString(error)));
-    m_statusLabel->setText("Status: Validation failed");
+    setGlobalStateBadge(QStringLiteral("Validation failed"), 3);
     return;
   }
 
@@ -1630,11 +1660,11 @@ void MainWindow::onInstallRomClicked() {
         "Enter a name for this ROM installation:", QLineEdit::Normal,
         defaultName, &ok);
     if (!ok || romName.trimmed().isEmpty()) {
-      m_statusLabel->setText("Status: Installation cancelled");
+      setGlobalStateBadge(QStringLiteral("Installation cancelled"), 2);
       return;
     }
 
-    m_statusLabel->setText("Status: Extracting & validating images...");
+    setGlobalStateBadge(QStringLiteral("Extracting & validating images..."), 0);
     QProgressDialog progress("Initializing ROM installation...", nullptr, 0,
                              100, this);
     progress.setWindowTitle("Installing ROM");
@@ -1669,24 +1699,24 @@ void MainWindow::onInstallRomClicked() {
           this, "Installation Complete",
           QString("ROM '%1' has been successfully installed and verified!")
               .arg(romName));
-      m_statusLabel->setText("Status: Ready");
+      setGlobalStateBadge(QStringLiteral("Ready"), 1);
       loadRomsList();
     } else {
       QMessageBox::critical(
           this, "Installation Failed",
           QString("An error occurred during ROM installation:\n\n%1")
               .arg(QString::fromStdString(installError)));
-      m_statusLabel->setText("Status: Installation failed");
+      setGlobalStateBadge(QStringLiteral("Installation failed"), 3);
     }
   } else {
-    m_statusLabel->setText("Status: Ready");
+    setGlobalStateBadge(QStringLiteral("Ready"), 1);
   }
 }
 
 void MainWindow::onLaunchClicked() {
   if (m_sdImagePreparer) return;
   if (m_vmManager->isVmRunning()) {
-    m_statusLabel->setText("Status: Stopping virtual machine...");
+    setGlobalStateBadge(QStringLiteral("Stopping virtual machine..."), 2);
     m_vmManager->stopVm();
     return;
   }
@@ -1727,7 +1757,7 @@ void MainWindow::requestRomLaunch(const QString &romName, const QString &romDir,
       m_syncToInternalStorageCheckBox->isChecked()) {
     if (m_storageModeCombo && m_storageModeCombo->currentData().toString() == "development") {
       const QString error = "Internal Storage Sync writes to the running Android storage. Switch to Normal Android storage to import into the selected persistent overlay.";
-      m_statusLabel->setText("Status: Internal storage import requires normal storage mode");
+      setGlobalStateBadge(QStringLiteral("Internal storage import requires normal storage mode"), 2);
       if (showErrors) QMessageBox::warning(this, "Internal storage import", error);
       else LOG_LAUNCHER_ERROR("Auto-launch skipped: {}", error.toStdString());
       return;
@@ -1742,14 +1772,14 @@ void MainWindow::requestRomLaunch(const QString &romName, const QString &romDir,
         : QString::fromStdString(selectedStorageOverlay);
     if (source.isEmpty() || !QFileInfo(source).isDir()) {
       const QString error = "Internal Storage Sync is enabled, but the selected Windows source folder does not exist.";
-      m_statusLabel->setText("Status: Internal storage import failed");
+      setGlobalStateBadge(QStringLiteral("Internal storage import failed"), 3);
       if (showErrors) QMessageBox::critical(this, "Internal storage import", error);
       else LOG_LAUNCHER_ERROR("Auto-launch skipped: {}", error.toStdString());
       return;
     }
     if (qcow2.isEmpty() || !QFileInfo(qcow2).isFile()) {
       const QString error = QString("The selected persistent storage overlay is missing: %1").arg(qcow2);
-      m_statusLabel->setText("Status: Internal storage import failed");
+      setGlobalStateBadge(QStringLiteral("Internal storage import failed"), 3);
       if (showErrors) QMessageBox::critical(this, "Internal storage import", error);
       else LOG_LAUNCHER_ERROR("Auto-launch skipped: {}", error.toStdString());
       return;
@@ -1757,7 +1787,7 @@ void MainWindow::requestRomLaunch(const QString &romName, const QString &romDir,
     const QString qemuImg = resolvedQemuImgPath();
     if (qemuImg.isEmpty() || !QFileInfo(qemuImg).isFile()) {
       const QString error = "Could not find qemu-img.exe to prepare the selected persistent overlay.";
-      m_statusLabel->setText("Status: Internal storage import failed");
+      setGlobalStateBadge(QStringLiteral("Internal storage import failed"), 3);
       if (showErrors) QMessageBox::critical(this, "Internal storage import", error);
       else LOG_LAUNCHER_ERROR("Auto-launch skipped: {}", error.toStdString());
       return;
@@ -1767,7 +1797,7 @@ void MainWindow::requestRomLaunch(const QString &romName, const QString &romDir,
     const bool useOverlayWasEnabled = m_useOverlayBtn && m_useOverlayBtn->isEnabled();
     if (m_storageModeCombo) m_storageModeCombo->setEnabled(false);
     if (m_useOverlayBtn) m_useOverlayBtn->setEnabled(false);
-    m_statusLabel->setText("Status: Importing missing files into internal storage...");
+    setGlobalStateBadge(QStringLiteral("Importing missing files into internal storage..."), 0);
 
     struct ImportResult {
       bool success = false;
@@ -1778,8 +1808,7 @@ void MainWindow::requestRomLaunch(const QString &romName, const QString &romDir,
     auto progress = [window](const QString &status) {
       if (!window) return;
       QMetaObject::invokeMethod(window.data(), [window, status]() {
-        if (window && window->m_statusLabel)
-          window->m_statusLabel->setText("Status: " + status);
+        if (window) window->setGlobalStateBadge(status, 0);
       }, Qt::QueuedConnection);
     };
     auto *worker = QThread::create(
@@ -1802,7 +1831,7 @@ void MainWindow::requestRomLaunch(const QString &romName, const QString &romDir,
       if (m_storageModeCombo) m_storageModeCombo->setEnabled(storageModeWasEnabled);
       if (m_useOverlayBtn) m_useOverlayBtn->setEnabled(useOverlayWasEnabled);
       if (!result->success) {
-        m_statusLabel->setText("Status: Internal storage import failed");
+        setGlobalStateBadge(QStringLiteral("Internal storage import failed"), 3);
         if (showErrors)
           QMessageBox::critical(this, "Internal storage import failed", result->error);
         else
@@ -1836,7 +1865,7 @@ void MainWindow::requestRomLaunch(const QString &romName, const QString &romDir,
         ? "Choose a Windows source folder before starting with SD sharing enabled."
         : "The selected SD source folder no longer exists or is not a directory.";
     if (m_nativeSdStatusLabel) m_nativeSdStatusLabel->setText("Error preparing card");
-    m_statusLabel->setText("Status: Error preparing SD card");
+    setGlobalStateBadge(QStringLiteral("Error preparing SD card"), 3);
     if (showErrors) QMessageBox::critical(this, "SD card source folder", message);
     else LOG_LAUNCHER_ERROR("Auto-launch skipped: {}", message.toStdString());
     return;
@@ -1860,14 +1889,14 @@ void MainWindow::requestRomLaunch(const QString &romName, const QString &romDir,
   if (m_displayLaunchBtn) m_displayLaunchBtn->setEnabled(false);
   if (m_nativeSdSharingCheckBox) m_nativeSdSharingCheckBox->setEnabled(false);
   updateSharedFolderControlsEnabled();
-  m_statusLabel->setText("Status: Preparing SD card");
+  setGlobalStateBadge(QStringLiteral("Preparing SD card"), 0);
 
   SdCardImagePreparer *worker = m_sdImagePreparer;
   connect(worker, &SdCardImagePreparer::progressChanged, this,
           [this](const QString &status, int percent) {
             if (m_nativeSdStatusLabel) m_nativeSdStatusLabel->setText(status);
             if (m_nativeSdProgressBar) m_nativeSdProgressBar->setValue(percent);
-            m_statusLabel->setText("Status: " + status);
+            setGlobalStateBadge(status, 0);
           });
   connect(worker, &SdCardImagePreparer::preparationFinished, this,
           [this, worker, romName, romDir, showErrors](bool success,
@@ -1892,9 +1921,10 @@ void MainWindow::requestRomLaunch(const QString &romName, const QString &romDir,
                     error.startsWith("IMAGE_MISSING:") ? "IMAGE_MISSING — existing SD image unavailable"
                     : error.startsWith("IMAGE_INVALID:") ? "IMAGE_INVALID — existing SD image rejected"
                     : cancelled ? "SD preparation cancelled" : "Error preparing card");
-              m_statusLabel->setText(cancelled
-                  ? "Status: SD preparation cancelled; Android was not started"
-                  : "Status: Error preparing SD card");
+              setGlobalStateBadge(cancelled
+                  ? QStringLiteral("SD preparation cancelled; Android was not started")
+                  : QStringLiteral("Error preparing SD card"),
+                  cancelled ? 2 : 3);
               if (showErrors && !cancelled)
                 QMessageBox::critical(this, "Error preparing SD card", error);
               else if (!cancelled)
@@ -1926,7 +1956,7 @@ void MainWindow::launchRomNow(const QString &romName, const QString &romDir,
   if (m_autoLaunchPhotosCheckBox) {
     m_vmManager->setAutoLaunchPhotosEnabled(m_autoLaunchPhotosCheckBox->isChecked());
   }
-  m_statusLabel->setText("Status: Starting Android");
+  setGlobalStateBadge(QStringLiteral("Starting Android"), 0);
   if (m_vmManager->startVm(romName.toStdString(), romDir.toStdString())) {
     m_activeRomName = romName;
     m_activeRomDir = romDir;
@@ -1937,10 +1967,10 @@ void MainWindow::launchRomNow(const QString &romName, const QString &romDir,
         if (m_nativeSdStatusLabel)
           m_nativeSdStatusLabel->setText(
               "SYNC_PENDING — Android started with existing SD; host changes not copied");
-        m_statusLabel->setText("Status: Android started; Native SD host sync pending");
+        setGlobalStateBadge(QStringLiteral("Android started; Native SD host sync pending"), 2);
       } else {
         if (m_nativeSdStatusLabel) m_nativeSdStatusLabel->setText("READY — SD card attached");
-        m_statusLabel->setText("Status: Android started with native SD card");
+        setGlobalStateBadge(QStringLiteral("Android started with native SD card"), 1);
       }
     }
   } else {
@@ -1949,7 +1979,7 @@ void MainWindow::launchRomNow(const QString &romName, const QString &romDir,
         "native-SD QEMU candidate, packaged DTB/tools, and ROM boot_config.json are available.";
     if (showErrors) QMessageBox::critical(this, "Boot VM Failed", error);
     else LOG_LAUNCHER_ERROR("Failed to auto-launch ROM: {}", romName.toStdString());
-    m_statusLabel->setText("Status: Launch Failed");
+    setGlobalStateBadge(QStringLiteral("Launch Failed"), 3);
     if (m_nativeSdStatusLabel && m_nativeSdSharingCheckBox &&
         m_nativeSdSharingCheckBox->isChecked())
       m_nativeSdStatusLabel->setText(m_nativeSdSyncPending
@@ -2188,7 +2218,7 @@ void MainWindow::onCancelSdPreparationClicked() {
   m_sdImagePreparer->cancel();
   if (m_cancelSdPreparationBtn) m_cancelSdPreparationBtn->setEnabled(false);
   if (m_nativeSdStatusLabel) m_nativeSdStatusLabel->setText("Cancelling SD preparation");
-  m_statusLabel->setText("Status: Cancelling SD preparation");
+  setGlobalStateBadge(QStringLiteral("Cancelling SD preparation"), 2);
 }
 
 void MainWindow::onRecreateSdCardClicked() {
@@ -2276,7 +2306,6 @@ void MainWindow::onVmStateChanged(bool running) {
       m_dashRuntimePill->setText(QStringLiteral("Running"));
       StudioTheme::setPillTone(m_dashRuntimePill, StudioTheme::PillTone::Green);
     }
-    m_statusLabel->setText("Status: Virtual Machine Active");
     m_launchBtn->setText("Stop VM");
     m_launchBtn->setEnabled(true);
     if (m_dashLaunchBtn)
@@ -2329,7 +2358,6 @@ void MainWindow::onVmStateChanged(bool running) {
       m_dashRuntimePill->setText(QStringLiteral("Configured"));
       StudioTheme::setPillTone(m_dashRuntimePill, StudioTheme::PillTone::Gray);
     }
-    m_statusLabel->setText("Status: Ready");
     m_launchBtn->setText("Boot ROM");
     m_romsTable->setEnabled(true);
     setHardwareControlsEnabled(true);
@@ -2369,12 +2397,12 @@ void MainWindow::onVmStateChanged(bool running) {
       const QString romName = m_activeRomName;
       const QString romDir = m_activeRomDir;
       if (!romName.isEmpty() && !romDir.isEmpty()) {
-        m_statusLabel->setText("Status: Rebooting Android...");
+        setGlobalStateBadge(QStringLiteral("Rebooting Android..."), 2);
         QTimer::singleShot(250, this, [this, romName, romDir]() {
           launchRomNow(romName, romDir, true);
         });
       } else {
-        m_statusLabel->setText("Status: Reboot cancelled; no active ROM was recorded");
+        setGlobalStateBadge(QStringLiteral("Reboot cancelled; no active ROM was recorded"), 2);
       }
     }
   }
@@ -2395,37 +2423,53 @@ void MainWindow::updateSharedFolderControlsEnabled() {
 }
 
 void MainWindow::onBootStateChanged(BootState state) {
-  switch (state) {
-  case BootState::VM_STARTING:
-    m_stateVmStarting->setText("✓ VM Started");
-    m_stateVmStarting->setStyleSheet(
-        "color: #60CDFF; font-weight: 600;");
-    break;
-  case BootState::KERNEL_LOADING:
-    m_stateVmStarting->setText("✓ Kernel Loaded");
-    m_stateVmStarting->setStyleSheet(
-        "color: #6CCB5F; font-weight: 600;");
-    break;
-  case BootState::KERNEL_RUNNING:
-    m_stateKernelRunning->setText("✓ Kernel Running");
-    m_stateKernelRunning->setStyleSheet("color: #6CCB5F; font-weight: 600;");
-    break;
-  case BootState::USERSPACE_STARTING:
-    m_stateUserspaceStarting->setText("✓ Userspace Starting");
-    m_stateUserspaceStarting->setStyleSheet(
-        "color: #6CCB5F; font-weight: 600;");
-    break;
-  case BootState::SYSTEM_SERVICES:
-    m_stateSystemServices->setText("✓ System Services");
-    m_stateSystemServices->setStyleSheet("color: #6CCB5F; font-weight: 600;");
-    break;
-  case BootState::BOOT_COMPLETE:
-    m_stateBootComplete->setText("✓ Boot Completed");
-    m_stateBootComplete->setStyleSheet("color: #6CCB5F; font-weight: 600;");
-    break;
-  case BootState::EMULATION_FAILED:
-    m_statusLabel->setText("Status: Emulation Failed / Panicked");
-    break;
+  auto markDone = [](QLabel *lbl, const QString &text, const QString &color = QStringLiteral("#6CCB5F")) {
+    if (!lbl) return;
+    lbl->setText(text);
+    lbl->setStyleSheet(QStringLiteral("color: %1; font-weight: 600; font-size: 12px;").arg(color));
+  };
+
+  if (state == BootState::EMULATION_FAILED) {
+    setGlobalStateBadge(QStringLiteral("Emulation Failed / Panicked"), 3);
+    if (m_logSessionPill) {
+      m_logSessionPill->setText(QStringLiteral("Boot failed"));
+      StudioTheme::setPillTone(m_logSessionPill, StudioTheme::PillTone::Pink);
+    }
+  } else {
+    const int s = static_cast<int>(state);
+    if (s >= static_cast<int>(BootState::VM_STARTING)) {
+      markDone(m_stateVmStarting,
+               s == static_cast<int>(BootState::VM_STARTING)
+                   ? QStringLiteral("✓ VM Started")
+                   : QStringLiteral("✓ Kernel Loaded"),
+               s == static_cast<int>(BootState::VM_STARTING)
+                   ? QStringLiteral("#60CDFF")
+                   : QStringLiteral("#6CCB5F"));
+    }
+    if (s >= static_cast<int>(BootState::KERNEL_RUNNING)) {
+      markDone(m_stateKernelRunning, QStringLiteral("✓ Kernel Running"));
+    }
+    if (s >= static_cast<int>(BootState::USERSPACE_STARTING)) {
+      markDone(m_stateUserspaceStarting, QStringLiteral("✓ Userspace Starting"));
+    }
+    if (s >= static_cast<int>(BootState::SYSTEM_SERVICES)) {
+      markDone(m_stateSystemServices, QStringLiteral("✓ System Services"));
+    }
+    if (state == BootState::BOOT_COMPLETE) {
+      markDone(m_stateBootComplete, QStringLiteral("✓ Boot Completed"));
+      if (m_logSessionPill) {
+        m_logSessionPill->setText(QStringLiteral("Boot completed"));
+        StudioTheme::setPillTone(m_logSessionPill, StudioTheme::PillTone::Green);
+      }
+    } else if (m_logSessionPill) {
+      m_logSessionPill->setText(QStringLiteral("Booting..."));
+      StudioTheme::setPillTone(m_logSessionPill, StudioTheme::PillTone::Blue);
+    }
+  }
+
+  if (m_bootStatsLabel && m_vmManager && m_vmManager->getPipelineManager()) {
+    m_bootStatsLabel->setText(
+        QString::fromStdString(m_vmManager->getPipelineManager()->getSession().generateStats()));
   }
 }
 
@@ -2553,25 +2597,25 @@ void MainWindow::onRemoveClicked() {
 
   if (reply == QMessageBox::Yes) {
     std::string error;
-    m_statusLabel->setText("Status: Removing files...");
+    setGlobalStateBadge(QStringLiteral("Removing files..."), 0);
     if (m_romManager->uninstallRom(name, error)) {
       QMessageBox::information(this, "Uninstalled",
                                QString("ROM '%1' has been uninstalled.")
                                    .arg(QString::fromStdString(name)));
-      m_statusLabel->setText("Status: Ready");
+      setGlobalStateBadge(QStringLiteral("Ready"), 1);
       loadRomsList();
     } else {
       QMessageBox::critical(this, "Error",
                             QString("Failed to uninstall ROM:\n\n%1")
                                 .arg(QString::fromStdString(error)));
-      m_statusLabel->setText("Status: Error removing files");
+      setGlobalStateBadge(QStringLiteral("Error removing files"), 3);
     }
   }
 }
 
 void MainWindow::onRefreshClicked() {
   loadRomsList();
-  m_statusLabel->setText("Status: Refreshed");
+  setGlobalStateBadge(QStringLiteral("Refreshed"), 1);
 }
 
 void MainWindow::onRomInfoClicked() {
@@ -2737,22 +2781,18 @@ void MainWindow::setupSettingsPage() {
   auto *catHeaderRow = new QHBoxLayout();
   auto *catTitleLbl = new QLabel(QStringLiteral("Virtual machine"), page);
   catTitleLbl->setObjectName(QStringLiteral("studioH2"));
-  auto *catTimingPill = StudioTheme::makePill(QStringLiteral("Live / Next VM start"), StudioTheme::PillTone::Gray, page);
   catHeaderRow->addWidget(catTitleLbl);
   catHeaderRow->addStretch();
-  catHeaderRow->addWidget(catTimingPill);
   rightCol->addLayout(catHeaderRow);
 
   m_settingsStack = new QStackedWidget(page);
   rightCol->addWidget(m_settingsStack, 1);
 
   connect(m_settingsNavGroup, &QButtonGroup::idClicked, this,
-          [this, cats, catTitleLbl, catTimingPill](int idx) {
+          [this, cats, catTitleLbl](int idx) {
             if (m_settingsStack && idx >= 0 && idx < m_settingsStack->count()) {
               m_settingsStack->setCurrentIndex(idx);
               catTitleLbl->setText(cats[idx].first);
-              catTimingPill->setText(idx == 6 ? QStringLiteral("Next VM start")
-                                              : QStringLiteral("Saved automatically"));
             }
             for (int i = 0; i < cats.size(); ++i) {
               if (QAbstractButton *b = m_settingsNavGroup->button(i)) {
@@ -3406,7 +3446,7 @@ void MainWindow::onRebootVmClicked() {
 
   m_rebootRequested = true;
   m_rebootVmBtn->setEnabled(false);
-  m_statusLabel->setText("Status: Shutting down Android for reboot...");
+  setGlobalStateBadge(QStringLiteral("Shutting down Android for reboot..."), 2);
   m_vmManager->stopVm();
 }
 
@@ -3813,9 +3853,10 @@ void MainWindow::onUseSelectedOverlayClicked() {
   if (m_vmManager)
     m_vmManager->setDisposableDevelopmentStorage(false);
   syncHardwareControlsFromConfig();
-  m_statusLabel->setText(
-      QString("Status: Selected %1 as normal persistent storage")
-          .arg(QFileInfo(path).fileName()));
+  setGlobalStateBadge(
+      QString("Selected %1 as normal persistent storage")
+          .arg(QFileInfo(path).fileName()),
+      1);
 }
 
 void MainWindow::refreshSnapshotsList() {
@@ -4023,7 +4064,7 @@ void MainWindow::onUseSelectedSnapshotClicked() {
       m_storageModeCombo->setCurrentIndex(developmentIndex);
   }
   syncHardwareControlsFromConfig();
-  m_statusLabel->setText(QString("Status: Selected snapshot %1 for a disposable development boot").arg(tag));
+  setGlobalStateBadge(QString("Selected snapshot %1 for a disposable development boot").arg(tag), 1);
 }
 
 void MainWindow::syncHardwareControlsFromConfig() {
@@ -4578,6 +4619,26 @@ void MainWindow::resetBootChecklist() {
 
   if (m_crashEmptyState) m_crashEmptyState->setVisible(true);
   if (m_crashAnalyzerEdit) m_crashAnalyzerEdit->setVisible(false);
+  if (m_selectedEventTitle) m_selectedEventTitle->setText(QStringLiteral("No event selected"));
+  if (m_selectedEventDetail) m_selectedEventDetail->setText(QStringLiteral("Launch a VM to stream live boot checkpoints."));
+  if (m_selectedEventElapsed) m_selectedEventElapsed->setText(QStringLiteral("—"));
+  if (m_selectedEventConfidence) m_selectedEventConfidence->setText(QStringLiteral("—"));
+  if (m_bootStatsLabel) {
+    m_bootStatsLabel->setText(
+        (m_vmManager && m_vmManager->isVmRunning())
+            ? QStringLiteral("Boot session active...")
+            : QStringLiteral("No active boot session."));
+  }
+  if (m_logSessionPill) {
+    m_logSessionPill->setText(
+        (m_vmManager && m_vmManager->isVmRunning())
+            ? QStringLiteral("Booting...")
+            : QStringLiteral("Session idle"));
+    StudioTheme::setPillTone(m_logSessionPill,
+                             (m_vmManager && m_vmManager->isVmRunning())
+                                 ? StudioTheme::PillTone::Blue
+                                 : StudioTheme::PillTone::Gray);
+  }
 }
 
 void MainWindow::filterLogEntries() {
@@ -4598,23 +4659,33 @@ void MainWindow::filterLogEntries() {
   }
 
   if (m_logsTextEdit && !m_fullLogTextCache.isEmpty()) {
+    QScrollBar *sb = m_logsTextEdit->verticalScrollBar();
+    const bool atBottom = !sb || sb->value() >= (sb->maximum() - 8);
     if (q.isEmpty() && levelIdx == 0) {
       m_logsTextEdit->setPlainText(m_fullLogTextCache);
     } else {
       QStringList filtered;
-      const QString levelToken =
-          levelIdx == 1 ? QStringLiteral("info")
-          : levelIdx == 2 ? QStringLiteral("warn")
-          : levelIdx == 3 ? QStringLiteral("err")
-                          : QString();
       for (const QString &ln : m_fullLogTextCache.split('\n')) {
-        if (!levelToken.isEmpty() && !ln.contains(levelToken, Qt::CaseInsensitive))
-          continue;
-        if (!q.isEmpty() && !ln.contains(q, Qt::CaseInsensitive))
-          continue;
+        bool levelMatch = true;
+        if (levelIdx == 1) {
+          levelMatch = ln.contains(QLatin1String("[info]"), Qt::CaseInsensitive) ||
+                       ln.contains(QLatin1String("info"), Qt::CaseInsensitive);
+        } else if (levelIdx == 2) {
+          levelMatch = ln.contains(QLatin1String("warn"), Qt::CaseInsensitive);
+        } else if (levelIdx == 3) {
+          levelMatch = ln.contains(QLatin1String("err"), Qt::CaseInsensitive) ||
+                       ln.contains(QLatin1String("crit"), Qt::CaseInsensitive) ||
+                       ln.contains(QLatin1String("panic"), Qt::CaseInsensitive) ||
+                       ln.contains(QLatin1String("fail"), Qt::CaseInsensitive);
+        }
+        if (!levelMatch) continue;
+        if (!q.isEmpty() && !ln.contains(q, Qt::CaseInsensitive)) continue;
         filtered.append(ln);
       }
       m_logsTextEdit->setPlainText(filtered.join('\n'));
+    }
+    if (atBottom && sb) {
+      sb->setValue(sb->maximum());
     }
   }
 }
@@ -4631,23 +4702,42 @@ void MainWindow::exportLogsToFile() {
         ? (m_logsTextEdit ? m_logsTextEdit->toPlainText() : QString())
         : m_fullLogTextCache;
     out.write(text.toUtf8());
-    m_statusLabel->setText(QStringLiteral("Status: Exported log to %1").arg(outPath));
+    setGlobalStateBadge(QStringLiteral("Exported log to %1").arg(outPath), 1);
   }
 }
 
 void MainWindow::refreshLogPanel() {
-  QString logPath =
+  QString combined;
+  if (m_vmManager) {
+    const QString serial = m_vmManager->fullLogText().trimmed();
+    if (!serial.isEmpty()) {
+      combined += QStringLiteral("=== GUEST SERIAL / QEMU CONSOLE ===\n") + serial +
+                  QStringLiteral("\n\n");
+    }
+  }
+
+  const QString logPath =
       core::RuntimeAssetManifest::runtimeDirectory() + "/logs/launcher.log";
   std::ifstream in(logPath.toStdString());
   if (in) {
     std::stringstream ss;
     ss << in.rdbuf();
-    m_fullLogTextCache = QString::fromStdString(ss.str());
-    filterLogEntries();
-  } else {
+    const QString hostLog = QString::fromStdString(ss.str()).trimmed();
+    if (!hostLog.isEmpty()) {
+      if (!combined.isEmpty()) {
+        combined += QStringLiteral("=== LAUNCHER LOG ===\n");
+      }
+      combined += hostLog;
+    }
+  }
+
+  if (combined.isEmpty()) {
     m_fullLogTextCache = QStringLiteral(
         "[System Logging Output]\nLogs will appear here after the emulator starts.");
-    m_logsTextEdit->setPlainText(m_fullLogTextCache);
+    if (m_logsTextEdit) m_logsTextEdit->setPlainText(m_fullLogTextCache);
+  } else {
+    m_fullLogTextCache = combined;
+    filterLogEntries();
   }
 }
 
@@ -4675,10 +4765,14 @@ void MainWindow::setupSystemTray() {
   connect(showAction, &QAction::triggered, this, &MainWindow::restoreFromTray);
 
   auto *photosRow = new QWidget(trayMenu);
+  photosRow->setAttribute(Qt::WA_TranslucentBackground);
+  photosRow->setStyleSheet(QStringLiteral("background: transparent;"));
   auto *photosLay = new QHBoxLayout(photosRow);
   photosLay->setContentsMargins(12, 7, 18, 7);
   photosLay->setSpacing(10);
   auto *dotBox = new QWidget(photosRow);
+  dotBox->setAttribute(Qt::WA_TranslucentBackground);
+  dotBox->setStyleSheet(QStringLiteral("background: transparent;"));
   dotBox->setFixedSize(16, 16);
   auto *dotLay = new QHBoxLayout(dotBox);
   dotLay->setContentsMargins(0, 0, 0, 0);
@@ -4709,7 +4803,7 @@ void MainWindow::setupSystemTray() {
   m_trayStopVmAction->setEnabled(runningNow);
   connect(m_trayStopVmAction, &QAction::triggered, this, [this]() {
     if (m_vmManager && m_vmManager->isVmRunning()) {
-      m_statusLabel->setText("Status: Stopping virtual machine...");
+      setGlobalStateBadge(QStringLiteral("Stopping virtual machine..."), 2);
       m_vmManager->stopVm();
     }
   });
@@ -4838,8 +4932,8 @@ void MainWindow::closeEvent(QCloseEvent *event) {
     m_photosMonitor->stop();
   }
   if (m_vmManager && m_vmManager->isVmRunning()) {
-    m_statusLabel->setText("Status: Saving state and stopping VM...");
-    m_statusLabel->repaint();
+    setGlobalStateBadge(QStringLiteral("Saving state and stopping VM..."), 2);
+    if (m_chromeStatePill) m_chromeStatePill->repaint();
     m_vmManager->stopVmBlocking(15000, 5000);
   }
   if (m_trayIcon) {
@@ -4882,10 +4976,11 @@ void MainWindow::onWipeDataClicked() {
       }
     }
   }
-  m_statusLabel->setText(
-      QString("Status: Wiped %1 persistent overlay(s) for %2.")
+  setGlobalStateBadge(
+      QString("Wiped %1 persistent overlay(s) for %2.")
           .arg(removed)
-          .arg(romName));
+          .arg(romName),
+      1);
 }
 
 void MainWindow::onAotOptimizeClicked() {
@@ -4905,13 +5000,13 @@ void MainWindow::onAotOptimizeClicked() {
     m_aotBtn->setEnabled(false);
     m_aotBtn->setText("Optimizing (AOT)...");
   }
-  m_statusLabel->setText("Status: Running AOT compilation inside guest...");
+  setGlobalStateBadge(QStringLiteral("Running AOT compilation inside guest..."), 0);
   if (!m_vmManager->triggerAotCompile()) {
     if (m_aotBtn) {
       m_aotBtn->setEnabled(m_vmManager->isVmRunning());
       m_aotBtn->setText("Optimize Apps (AOT)");
     }
-    m_statusLabel->setText("Status: Failed to start AOT compilation.");
+    setGlobalStateBadge(QStringLiteral("Failed to start AOT compilation."), 3);
   }
 }
 
@@ -4920,7 +5015,7 @@ void MainWindow::onAotFinished(bool success, const QString &summary) {
     m_aotBtn->setEnabled(m_vmManager && m_vmManager->isVmRunning());
     m_aotBtn->setText("Optimize Apps (AOT)");
   }
-  m_statusLabel->setText("Status: " + summary);
+  setGlobalStateBadge(summary, success ? 1 : 2);
   if (success) {
     QMessageBox::information(this, "AOT Optimization Complete", summary);
   } else {
@@ -4942,12 +5037,19 @@ void MainWindow::autoLaunchRom(const QString &romName) {
 }
 
 void MainWindow::setupShellsPage() {
-  m_shellPanel = new IntegratedShellPanel(m_vmManager, this);
-  m_stackedWidget->addWidget(m_shellPanel);
+  auto *scroll = new QScrollArea(this);
+  scroll->setWidgetResizable(true);
+  scroll->setFrameShape(QFrame::NoFrame);
+  m_shellPanel = new IntegratedShellPanel(m_vmManager, scroll);
+  scroll->setWidget(m_shellPanel);
+  m_stackedWidget->addWidget(scroll);
 }
 
 void MainWindow::setupTaskManagerPage() {
-  m_taskManager = new AndroidTaskManager(m_vmManager, this);
+  auto *scroll = new QScrollArea(this);
+  scroll->setWidgetResizable(true);
+  scroll->setFrameShape(QFrame::NoFrame);
+  m_taskManager = new AndroidTaskManager(m_vmManager, scroll);
   connect(m_taskManager, &AndroidTaskManager::inspectPackageRequested, this,
           [this](const QString &packageName) {
             if (m_shellPanel) m_shellPanel->setSuggestedPackage(packageName);
@@ -4961,7 +5063,8 @@ void MainWindow::setupTaskManagerPage() {
             }
             switchToPage(7);
           });
-  m_stackedWidget->addWidget(m_taskManager);
+  scroll->setWidget(m_taskManager);
+  m_stackedWidget->addWidget(scroll);
 }
 
 void MainWindow::detachDisplayViewport() {
@@ -5015,9 +5118,9 @@ void MainWindow::captureDisplayScreenshot() {
       QStringLiteral("android_%1.png")
           .arg(QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss")));
   if (m_displayViewport->saveScreenshot(outPath)) {
-    m_statusLabel->setText("Status: Screenshot saved to " + outPath);
+    setGlobalStateBadge("Screenshot saved to " + outPath, 1);
   } else {
-    m_statusLabel->setText("Status: No framebuffer available to screenshot.");
+    setGlobalStateBadge(QStringLiteral("No framebuffer available to screenshot."), 3);
   }
 }
 
@@ -5056,8 +5159,13 @@ void MainWindow::openNavigationPathsDialog() {
 }
 
 void MainWindow::runBootDoctorAnalysis() {
+  if (m_fullLogTextCache.isEmpty()) {
+    refreshLogPanel();
+  }
   QStringList findings;
-  const QString text = m_logsTextEdit ? m_logsTextEdit->toPlainText() : QString();
+  const QString text = !m_fullLogTextCache.isEmpty()
+      ? m_fullLogTextCache
+      : (m_logsTextEdit ? m_logsTextEdit->toPlainText() : QString());
   const QStringList lines = text.split('\n', Qt::SkipEmptyParts);
   QStringList candidateRcs;
   for (const QString &line : lines) {

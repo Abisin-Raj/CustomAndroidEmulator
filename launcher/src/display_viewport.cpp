@@ -231,7 +231,7 @@ QPoint DisplayViewport::mapToFramebuffer(const QPoint& pos) const {
     if (m_fbWidth <= 0 || m_fbHeight <= 0) return QPoint(0, 0);
 
     const QSize widgetSize = size();
-    const QSize phoneScaled = effectivePhoneSizeLocked().scaled(widgetSize - QSize(24, 24), Qt::KeepAspectRatio);
+    const QSize phoneScaled = effectivePhoneSizeLocked().scaled(widgetSize - QSize(10, 10), Qt::KeepAspectRatio);
     const QSize scaledSize = QSize(m_fbWidth, m_fbHeight).scaled(phoneScaled, Qt::KeepAspectRatio);
 
     const int offsetX = (widgetSize.width() - scaledSize.width()) / 2;
@@ -465,28 +465,28 @@ void DisplayViewport::paintSurface(QPainter& painter, const QSize& widgetSize) {
     painter.setRenderHint(QPainter::Antialiasing, true);
     painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
 
-    QRadialGradient stageGrad(widgetSize.width() * 0.36, widgetSize.height() * 0.35,
-                              qMax(widgetSize.width(), widgetSize.height()) * 0.75);
-    stageGrad.setColorAt(0.0, QColor("#202C3E"));
-    stageGrad.setColorAt(0.55, QColor("#14161B"));
-    stageGrad.setColorAt(1.0, QColor("#14161B"));
-    painter.fillRect(QRect(QPoint(0, 0), widgetSize), stageGrad);
+    painter.fillRect(QRect(QPoint(0, 0), widgetSize), QColor("#1E1E1E"));
 
     QMutexLocker locker(&m_frameMutex);
-    const QSize phoneSize = effectivePhoneSizeLocked().scaled(widgetSize - QSize(24, 24), Qt::KeepAspectRatio);
+    const QSize phoneTarget = effectivePhoneSizeLocked();
+    const QSize phoneSize = phoneTarget.scaled(widgetSize - QSize(10, 10), Qt::KeepAspectRatio);
     const int x = (widgetSize.width() - phoneSize.width()) / 2;
     const int y = (widgetSize.height() - phoneSize.height()) / 2;
     const QRectF phoneRect(x, y, phoneSize.width(), phoneSize.height());
 
+    const QColor screenBg = (!m_currentFrame.isNull() && m_currentFrame.width() > 0 && m_currentFrame.height() > 0)
+                                ? m_currentFrame.pixelColor(0, 0)
+                                : QColor("#07090E");
+
     painter.setPen(QPen(QColor("#6D7F9A"), 3.0));
-    painter.setBrush(QColor("#07090E"));
+    painter.setBrush(screenBg);
     painter.drawRoundedRect(phoneRect.adjusted(-4, -4, 4, 4), 24.0, 24.0);
 
     QPainterPath clipPath;
     clipPath.addRoundedRect(phoneRect, 20.0, 20.0);
     painter.save();
     painter.setClipPath(clipPath);
-    painter.fillRect(phoneRect, QColor("#07090E"));
+    painter.fillRect(phoneRect, screenBg);
 
     if (!m_currentFrame.isNull()) {
         const QSize imgSize = m_currentFrame.size().scaled(phoneSize, Qt::KeepAspectRatio);
