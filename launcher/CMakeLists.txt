@@ -24,6 +24,8 @@ qt_add_executable(launcher WIN32
     src/windows_notification_bridge.h
     src/navigation_path_dialog.cpp
     src/navigation_path_dialog.h
+    src/studio_theme.cpp
+    src/studio_theme.h
     include/hardware_keys.h
 )
 

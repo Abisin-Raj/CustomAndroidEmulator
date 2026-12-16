@@ -1,4 +1,5 @@
 #include "storage_health_dialog.h"
+#include "studio_theme.h"
 
 #include <QFileDialog>
 #include <QFileInfo>
@@ -47,6 +48,7 @@ StorageHealthDialog::StorageHealthDialog(const QString& qemuImgPath,
       m_mdirPath(mdirPath),
       m_extraImagePaths(extraImagePaths) {
     setWindowTitle(QStringLiteral("Storage Health Checker & Repair Kit"));
+    setStyleSheet(StudioTheme::masterStyleSheet());
     resize(920, 660);
 
     auto* layout = new QVBoxLayout(this);

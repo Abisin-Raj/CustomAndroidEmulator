@@ -159,6 +159,8 @@ add_executable(test_nextgen_features
     ../launcher/src/detached_display_window.cpp
     ../launcher/src/android_task_manager.cpp
     ../launcher/src/windows_notification_bridge.cpp
+    ../launcher/src/studio_theme.cpp
+    ../launcher/src/studio_theme.h
 )
 target_include_directories(test_nextgen_features PRIVATE
     ../launcher/include

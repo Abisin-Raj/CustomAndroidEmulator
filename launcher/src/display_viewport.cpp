@@ -4,6 +4,7 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QOpenGLWidget>
+#include <QPainterPath>
 #include <QPaintEvent>
 #include <QResizeEvent>
 #include <QThread>
@@ -65,7 +66,7 @@ DisplayViewport::DisplayViewport(QWidget* parent)
     : QWidget(parent) {
     setMinimumSize(270, 480);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    setStyleSheet("background-color: #181818; border: 1px solid #3A3A3A; border-radius: 4px;");
+    setStyleSheet("background-color: #14161B; border: 0; border-radius: 13px;");
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
     m_fpsClock.start();
@@ -413,10 +414,15 @@ void DisplayViewport::paintEvent(QPaintEvent* event) {
 }
 
 void DisplayViewport::paintSurface(QPainter& painter, const QSize& widgetSize) {
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
 
-    painter.fillRect(QRect(QPoint(0, 0), widgetSize), QColor("#0d1117"));
+    QRadialGradient stageGrad(widgetSize.width() * 0.36, widgetSize.height() * 0.35,
+                              qMax(widgetSize.width(), widgetSize.height()) * 0.75);
+    stageGrad.setColorAt(0.0, QColor("#202C3E"));
+    stageGrad.setColorAt(0.55, QColor("#14161B"));
+    stageGrad.setColorAt(1.0, QColor("#14161B"));
+    painter.fillRect(QRect(QPoint(0, 0), widgetSize), stageGrad);
 
     QMutexLocker locker(&m_frameMutex);
     if (!m_currentFrame.isNull()) {
@@ -424,16 +430,40 @@ void DisplayViewport::paintSurface(QPainter& painter, const QSize& widgetSize) {
         int x = (widgetSize.width() - scaled.width()) / 2;
         int y = (widgetSize.height() - scaled.height()) / 2;
 
-        QRect phoneRect(x - 4, y - 4, scaled.width() + 8, scaled.height() + 8);
-        painter.setPen(QPen(QColor("#30363d"), 2));
-        painter.setBrush(QColor("#161b22"));
-        painter.drawRoundedRect(phoneRect, 6, 6);
+        QRectF bezelRect(x - 4, y - 4, scaled.width() + 8, scaled.height() + 8);
+        painter.setPen(QPen(QColor("#6D7F9A"), 3.0));
+        painter.setBrush(QColor("#07090E"));
+        painter.drawRoundedRect(bezelRect, 22.0, 22.0);
 
+        QPainterPath clipPath;
+        clipPath.addRoundedRect(QRectF(x, y, scaled.width(), scaled.height()), 18.0, 18.0);
+        painter.save();
+        painter.setClipPath(clipPath);
         painter.drawImage(QRect(x, y, scaled.width(), scaled.height()), m_currentFrame);
+        painter.restore();
     } else {
-        painter.setPen(QColor("#8b949e"));
-        painter.setFont(QFont("Segoe UI", 12, QFont::Bold));
-        painter.drawText(QRect(QPoint(0, 0), widgetSize), Qt::AlignCenter,
-                         "Custom Android Emulator\n[Waiting for QEMU Display Scanout...]");
+        QSize idleSize = QSize(424, 917).scaled(widgetSize - QSize(32, 32), Qt::KeepAspectRatio);
+        int x = (widgetSize.width() - idleSize.width()) / 2;
+        int y = (widgetSize.height() - idleSize.height()) / 2;
+        QRectF phoneRect(x, y, idleSize.width(), idleSize.height());
+
+        painter.setPen(QPen(QColor("#6D7F9A"), 3.0));
+        painter.setBrush(QColor("#07090E"));
+        painter.drawRoundedRect(phoneRect, 26.0, 26.0);
+
+        // Subtle speaker notch detail
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor("#1B1E24"));
+        painter.drawRoundedRect(QRectF(x + idleSize.width() * 0.38, y + 12,
+                                       idleSize.width() * 0.24, 5), 2.5, 2.5);
+
+        painter.setPen(QColor("#ADB4C0"));
+        painter.setFont(QFont("Segoe UI", 11, QFont::DemiBold));
+        painter.drawText(phoneRect.adjusted(12, 0, -12, -16), Qt::AlignCenter,
+                         "Android Display");
+        painter.setPen(QColor("#6D7F9A"));
+        painter.setFont(QFont("Segoe UI", 9));
+        painter.drawText(phoneRect.adjusted(12, 22, -12, 0), Qt::AlignCenter,
+                         "Launch VM to stream framebuffer");
     }
 }

@@ -1,4 +1,5 @@
 #include "ramdisk_preinit_dialog.h"
+#include "studio_theme.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -25,6 +26,7 @@ RamdiskPreInitDialog::RamdiskPreInitDialog(const QString& initialRamdiskPath,
                                            QWidget* parent)
     : QDialog(parent), m_romDir(initialRomDir) {
     setWindowTitle(QStringLiteral("Editable Pre-Init & Ramdisk Studio"));
+    setStyleSheet(StudioTheme::masterStyleSheet());
     resize(980, 700);
     setupUi();
 
@@ -74,8 +76,8 @@ void RamdiskPreInitDialog::setupUi() {
     auto* preLayout = new QVBoxLayout(preTab);
     auto* form = new QFormLayout();
     m_execModeCombo = new QComboBox(preTab);
-    m_execModeCombo->addItem(QStringLiteral("Universal VirtIO (Option B)"), QStringLiteral("virtio_universal"));
-    m_execModeCombo->addItem(QStringLiteral("SoC-Emulated (Option A / SM6150)"), QStringLiteral("soc_emulated"));
+    m_execModeCombo->addItem(QStringLiteral("Universal VirtIO (VirtIO-GPU)"), QStringLiteral("virtio_universal"));
+    m_execModeCombo->addItem(QStringLiteral("SoC-Emulated (Hardware Profile)"), QStringLiteral("soc_emulated"));
 
     m_gfxProfileCombo = new QComboBox(preTab);
     m_gfxProfileCombo->addItems({QStringLiteral("virgl"), QStringLiteral("swiftshader"),

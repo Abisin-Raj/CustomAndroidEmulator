@@ -1,6 +1,8 @@
 #include "detached_display_window.h"
 #include "display_viewport.h"
+#include "studio_theme.h"
 
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
@@ -8,79 +10,117 @@
 
 DetachedDisplayWindow::DetachedDisplayWindow(QWidget* parent)
     : QWidget(parent, Qt::Window) {
-    setWindowTitle(QStringLiteral("Android Display Port (Detached)"));
-    resize(440, 860);
-    setStyleSheet(QStringLiteral(
-        "QWidget { background-color: #181818; color: #F3F3F3; }"
-        "QPushButton { background-color: #2A2A2A; color: #F3F3F3; border: 1px solid #3A3A3A; border-radius: 4px; padding: 4px 8px; }"
-        "QPushButton:hover { background-color: #383838; }"
-        "QPushButton:checked { background-color: #0078D4; border-color: #60CDFF; }"));
+    setWindowTitle(QStringLiteral("Custom Android Emulator · Display Window"));
+    resize(480, 900);
+    setStyleSheet(StudioTheme::masterStyleSheet());
 
     auto* root = new QVBoxLayout(this);
-    root->setContentsMargins(6, 6, 6, 6);
-    root->setSpacing(6);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
 
-    auto* topBar = new QHBoxLayout();
-    topBar->setSpacing(6);
-    m_telemetryLabel = new QLabel(QStringLiteral("0.0 FPS | Waiting"), this);
-    m_telemetryLabel->setStyleSheet(QStringLiteral("color: #4CC2D0; font-weight: 600; font-size: 11px;"));
-    topBar->addWidget(m_telemetryLabel, 1);
+    // Top Studio chrome bar matching .detached view
+    auto* topChrome = new QFrame(this);
+    topChrome->setObjectName(QStringLiteral("studioChrome"));
+    topChrome->setFixedHeight(52);
+    auto* topBar = new QHBoxLayout(topChrome);
+    topBar->setContentsMargins(16, 0, 16, 0);
+    topBar->setSpacing(10);
 
-    auto* aspectBtn = new QPushButton(QStringLiteral("Fit Aspect"), this);
+    auto* titleLbl = new QLabel(QStringLiteral("Display window"), topChrome);
+    titleLbl->setStyleSheet(QStringLiteral("QLabel { font-weight: 650; font-size: 14px; color: #F2F4F8; }"));
+    topBar->addWidget(titleLbl);
+
+    m_telemetryLabel = StudioTheme::makePill(QStringLiteral("0.0 FPS · Waiting"), StudioTheme::PillTone::Gray, topChrome);
+    topBar->addWidget(m_telemetryLabel);
+    topBar->addStretch();
+
+    auto* aspectBtn = StudioTheme::makeStudioButton(QString(), QStringLiteral("Fit Aspect"), QString(), topChrome);
     aspectBtn->setFocusPolicy(Qt::NoFocus);
     connect(aspectBtn, &QPushButton::clicked, this, &DetachedDisplayWindow::onMatchAspectClicked);
     topBar->addWidget(aspectBtn);
 
-    m_pinBtn = new QPushButton(QStringLiteral("Pin Top"), this);
+    m_pinBtn = StudioTheme::makeStudioButton(QString(), QStringLiteral("Pin Top"), QString(), topChrome);
     m_pinBtn->setCheckable(true);
     m_pinBtn->setFocusPolicy(Qt::NoFocus);
     connect(m_pinBtn, &QPushButton::toggled, this, &DetachedDisplayWindow::onAlwaysOnTopToggled);
     topBar->addWidget(m_pinBtn);
 
-    auto* reDockBtn = new QPushButton(QStringLiteral("Re-dock"), this);
+    auto* reDockBtn = StudioTheme::makeStudioButton(QStringLiteral("back"), QStringLiteral("Main Display tab"), QStringLiteral("primary"), topChrome);
     reDockBtn->setFocusPolicy(Qt::NoFocus);
     connect(reDockBtn, &QPushButton::clicked, this, [this]() {
         m_reDockEmitted = true;
         emit reDockRequested();
     });
     topBar->addWidget(reDockBtn);
-    root->addLayout(topBar);
+    root->addWidget(topChrome);
+
+    // Stage area
+    auto* body = new QWidget(this);
+    body->setStyleSheet(QStringLiteral("background-color: #101114;"));
+    auto* bodyLay = new QVBoxLayout(body);
+    bodyLay->setContentsMargins(16, 16, 16, 16);
+    bodyLay->setSpacing(12);
+
+    auto* stageCard = new QFrame(body);
+    stageCard->setObjectName(QStringLiteral("studioStage"));
+    auto* stageLay = new QHBoxLayout(stageCard);
+    stageLay->setContentsMargins(12, 12, 12, 12);
+    stageLay->setSpacing(10);
 
     m_viewportHostLayout = new QVBoxLayout();
     m_viewportHostLayout->setContentsMargins(0, 0, 0, 0);
-    root->addLayout(m_viewportHostLayout, 1);
+    stageLay->addLayout(m_viewportHostLayout, 1);
 
-    auto* navBar = new QHBoxLayout();
-    navBar->setSpacing(6);
-    auto addNav = [this, navBar](const QString& label, const QString& tip, HardwareKey key) {
-        auto* b = new QPushButton(label, this);
+    // Right floating dock inside detached stage
+    auto* dock = new QFrame(stageCard);
+    dock->setObjectName(QStringLiteral("studioFloatingDock"));
+    auto* dockLay = new QVBoxLayout(dock);
+    dockLay->setContentsMargins(6, 6, 6, 6);
+    dockLay->setSpacing(4);
+
+    auto addDock = [this, dock, dockLay](const QString& ico, const QString& tip, HardwareKey key, bool pink = false) {
+        auto* b = new QPushButton(dock);
+        b->setObjectName(QStringLiteral("studioDockBtn"));
+        b->setFixedSize(34, 34);
         b->setToolTip(tip);
+        b->setCursor(Qt::PointingHandCursor);
         b->setFocusPolicy(Qt::NoFocus);
+        b->setIcon(StudioTheme::icon(ico, pink ? QColor(StudioTheme::kAccentPink) : QColor(QStringLiteral("#C5D8F4")), 17));
+        b->setIconSize(QSize(17, 17));
         connect(b, &QPushButton::pressed, this, [this, key]() { emit hardwareKeyTriggered(key, true); });
         connect(b, &QPushButton::released, this, [this, key]() { emit hardwareKeyTriggered(key, false); });
-        navBar->addWidget(b);
+        dockLay->addWidget(b);
+        return b;
     };
 
-    addNav(QStringLiteral("◀ Back"), QStringLiteral("Android Back"), HardwareKey::Back);
-    addNav(QStringLiteral("● Home"), QStringLiteral("Android Home"), HardwareKey::Home);
-    addNav(QStringLiteral("■ Recents"), QStringLiteral("Recent Apps"), HardwareKey::Recents);
-    addNav(QStringLiteral("Vol+"), QStringLiteral("Volume Up"), HardwareKey::VolumeUp);
-    addNav(QStringLiteral("Vol-"), QStringLiteral("Volume Down"), HardwareKey::VolumeDown);
-    addNav(QStringLiteral("Power"), QStringLiteral("Power"), HardwareKey::Power);
+    addDock(QStringLiteral("power"), QStringLiteral("Power"), HardwareKey::Power, true);
+    addDock(QStringLiteral("plus"), QStringLiteral("Volume Up"), HardwareKey::VolumeUp);
+    addDock(QStringLiteral("minus"), QStringLiteral("Volume Down"), HardwareKey::VolumeDown);
+    addDock(QStringLiteral("back"), QStringLiteral("Android Back"), HardwareKey::Back);
+    addDock(QStringLiteral("home"), QStringLiteral("Android Home"), HardwareKey::Home);
+    addDock(QStringLiteral("layers"), QStringLiteral("Recent Apps"), HardwareKey::Recents);
 
-    auto* rotBtn = new QPushButton(QStringLiteral("⟳"), this);
-    rotBtn->setToolTip(QStringLiteral("Rotate Screen"));
+    auto* rotBtn = StudioTheme::makeIconButton(QStringLiteral("refresh"), QStringLiteral("Rotate Display"), 34, dock);
+    rotBtn->setObjectName(QStringLiteral("studioDockBtn"));
     rotBtn->setFocusPolicy(Qt::NoFocus);
     connect(rotBtn, &QPushButton::clicked, this, [this]() { emit hardwareKeyTriggered(HardwareKey::RotateScreen, true); });
-    navBar->addWidget(rotBtn);
+    dockLay->addWidget(rotBtn);
 
-    auto* snapBtn = new QPushButton(QStringLiteral("📷"), this);
-    snapBtn->setToolTip(QStringLiteral("Save Screenshot"));
+    auto* snapBtn = StudioTheme::makeIconButton(QStringLiteral("camera"), QStringLiteral("Screenshot"), 34, dock);
+    snapBtn->setObjectName(QStringLiteral("studioDockBtn"));
     snapBtn->setFocusPolicy(Qt::NoFocus);
     connect(snapBtn, &QPushButton::clicked, this, &DetachedDisplayWindow::screenshotRequested);
-    navBar->addWidget(snapBtn);
+    dockLay->addWidget(snapBtn);
 
-    root->addLayout(navBar);
+    auto* shadeBtn = StudioTheme::makeIconButton(QStringLiteral("shade"), QStringLiteral("Expand Notification Shade"), 34, dock);
+    shadeBtn->setObjectName(QStringLiteral("studioDockBtn"));
+    shadeBtn->setFocusPolicy(Qt::NoFocus);
+    connect(shadeBtn, &QPushButton::clicked, this, [this]() { emit hardwareKeyTriggered(HardwareKey::NotificationShade, true); });
+    dockLay->addWidget(shadeBtn);
+
+    stageLay->addWidget(dock, 0, Qt::AlignVCenter);
+    bodyLay->addWidget(stageCard, 1);
+    root->addWidget(body, 1);
 }
 
 void DetachedDisplayWindow::attachViewport(DisplayViewport* viewport) {
@@ -103,11 +143,12 @@ DisplayViewport* DetachedDisplayWindow::takeViewport() {
 
 void DetachedDisplayWindow::updateTelemetry(double fps, const QSize& fbSize, bool hardwareAccel) {
     if (!m_telemetryLabel) return;
-    m_telemetryLabel->setText(QStringLiteral("%1 FPS | %2x%3 | %4")
+    m_telemetryLabel->setText(QStringLiteral("%1 FPS · %2×%3 · %4")
                                   .arg(fps, 0, 'f', 1)
                                   .arg(fbSize.width())
                                   .arg(fbSize.height())
                                   .arg(hardwareAccel ? QStringLiteral("GL") : QStringLiteral("SW")));
+    StudioTheme::setPillTone(m_telemetryLabel, fps > 1.0 ? StudioTheme::PillTone::Green : StudioTheme::PillTone::Gray);
 }
 
 void DetachedDisplayWindow::onAlwaysOnTopToggled(bool checked) {
@@ -125,8 +166,8 @@ void DetachedDisplayWindow::onMatchAspectClicked() {
     const QSize fb = m_viewport->framebufferSize();
     if (fb.width() <= 0 || fb.height() <= 0) return;
     const int targetW = width();
-    const int chromeH = 74;
-    const int targetH = qMax(360, (targetW * fb.height()) / fb.width() + chromeH);
+    const int chromeH = 96;
+    const int targetH = qMax(420, (targetW * fb.height()) / fb.width() + chromeH);
     resize(targetW, targetH);
 }
 

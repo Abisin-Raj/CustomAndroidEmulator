@@ -1,30 +1,40 @@
 #pragma once
 
-#include <QMainWindow>
+#include <QButtonGroup>
+#include <QCheckBox>
+#include <QCloseEvent>
+#include <QComboBox>
+#include <QEvent>
+#include <QFrame>
+#include <QLabel>
+#include <QLineEdit>
+#include <QList>
 #include <QListWidget>
+#include <QMainWindow>
+#include <QProcess>
+#include <QProgressBar>
+#include <QPushButton>
 #include <QStackedWidget>
+#include <QStringList>
+#include <QSystemTrayIcon>
+#include <QTabWidget>
 #include <QTableWidget>
 #include <QTextEdit>
-#include <QLabel>
-#include <QPushButton>
-#include <QLineEdit>
-#include <QTabWidget>
-#include <QComboBox>
-#include <QCheckBox>
-#include <QProgressBar>
-#include <QCloseEvent>
-#include <QEvent>
-#include <QList>
-#include <QProcess>
-#include <QSystemTrayIcon>
 #include <QThread>
-#include <QStringList>
+#include <QTimer>
+#include <QVBoxLayout>
 #include <functional>
 #include <memory>
+
+#include "boot_events/event_types.h"
 #include "photos_upload_monitor.h"
 #include "rom_manager/rom_manager.h"
 #include "virtual_machine/vm_manager.h"
-#include "boot_events/event_types.h"
+
+namespace StudioTheme {
+class StudioSparklineWidget;
+class StudioStatCard;
+}
 
 class AndroidTaskManager;
 class DetachedDisplayWindow;
@@ -38,7 +48,7 @@ class MainWindow : public QMainWindow {
 public:
     explicit MainWindow(QWidget* parent = nullptr);
     ~MainWindow() override;
-    
+
     void autoLaunchRom(const QString& romName);
 
 protected:
@@ -46,8 +56,9 @@ protected:
     void changeEvent(QEvent* event) override;
 
 private slots:
-    void onSidebarSelectionChanged(QListWidgetItem* current, QListWidgetItem* previous);
-    
+    // Navigation
+    void switchToPage(int index);
+
     // ROM actions
     void onInstallRomClicked();
     void onLaunchClicked();
@@ -55,8 +66,9 @@ private slots:
     void onWipeDataClicked();
     void onRefreshClicked();
     void onRomInfoClicked();
-    
-    // Custom QEMU Path Browser
+    void updateSelectedRomInspector();
+
+    // Custom QEMU / Storage / SD Path Handlers
     void onBrowseQemuClicked();
     void onBrowseSharedFolderClicked();
     void onBrowseSdStorageClicked();
@@ -64,7 +76,6 @@ private slots:
     void updateSdStorageMetrics();
     void onOpenSharedFolderClicked();
     void onCancelSdPreparationClicked();
-    void onSynchronizeSdClicked();
     void onRecreateSdCardClicked();
 
     // Switchable Graphics & Multi-Core Hardware Controls
@@ -82,7 +93,9 @@ private slots:
     void onSnapshotChanged(int index);
     void refreshSnapshotsList();
     void onUseSelectedSnapshotClicked();
+    void updateSelectedSnapshotInspector();
     void onUseSelectedOverlayClicked();
+    void updateSelectedOverlayInspector();
 
     // VM State Slot Callbacks
     void onVmStateChanged(bool running);
@@ -95,7 +108,11 @@ private slots:
 
     // Helpers to update page content
     void refreshLogPanel();
+    void filterLogEntries();
+    void exportLogsToFile();
     void updateDashboardStats();
+    void showWindowsDrivesDialog();
+    void showWindowsHardwareDialog();
 
 private:
     struct SnapshotEntry {
@@ -104,6 +121,14 @@ private:
         QString tag;
         QString vmSize;
         QString date;
+    };
+
+    struct HostDriveInfo {
+        QString driveLetter;
+        QString label;
+        qint64 freeGb = 0;
+        qint64 totalGb = 0;
+        int usedPercent = 0;
     };
 
     void setupUi();
@@ -129,7 +154,7 @@ private:
     void openNavigationPathsDialog();
     void runBootDoctorAnalysis();
     void triggerNavigationPathsForEvent(const QString& triggerName);
-    
+
     void loadRomsList();
     void resetBootChecklist();
     void syncHardwareControlsFromConfig();
@@ -149,41 +174,109 @@ private:
     void launchRomNow(const QString& romName, const QString& romDir,
                       bool showErrors);
 
+    QList<HostDriveInfo> collectHostDrives() const;
+    void refreshDashboardPartitions(const std::vector<RomMetadata>& roms);
+    void refreshDashboardDrives(const QList<HostDriveInfo>& drives);
+    void setGlobalStateBadge(const QString& text, int toneIndex);
+
     std::unique_ptr<RomManager> m_romManager;
     VmManager* m_vmManager = nullptr;
     class DisplayViewport* m_displayViewport = nullptr;
     class HardwareButtonWidget* m_hardwareButtonWidget = nullptr;
-    
-    // UI components
-    QListWidget* m_sidebarList = nullptr;
+
+    // Chrome & Rail Shell
+    QLabel* m_chromeStatePill = nullptr;
+    QLabel* m_footerDot = nullptr;
+    QLabel* m_footerIdentityLabel = nullptr;
+    QButtonGroup* m_railGroup = nullptr;
+    QList<QFrame*> m_railIndicators;
     QStackedWidget* m_stackedWidget = nullptr;
-    
-    // Page 1: Dashboard
-    QLabel* m_dashTotalRomsLabel = nullptr;
-    QLabel* m_dashSummaryText = nullptr;
+
+    // Page 0: Dashboard
+    StudioTheme::StudioStatCard* m_statRomsCard = nullptr;
+    StudioTheme::StudioStatCard* m_statDrivesCard = nullptr;
+    StudioTheme::StudioStatCard* m_statHardwareCard = nullptr;
+    StudioTheme::StudioStatCard* m_statHealthCard = nullptr;
+    QLabel* m_dashPartPill = nullptr;
+    QVBoxLayout* m_dashPartitionsHost = nullptr;
+    QLabel* m_dashDrivesPill = nullptr;
+    QVBoxLayout* m_dashDrivesHost = nullptr;
+    QLabel* m_dashRomPill = nullptr;
+    QLabel* m_dashRomTitleLabel = nullptr;
+    QLabel* m_dashRomSubLabel = nullptr;
+    QList<QLabel*> m_dashRomSpecValues;
+    QLabel* m_dashRuntimePill = nullptr;
+    QLabel* m_dashStoragePathLabel = nullptr;
     QLabel* m_dashBootModeLabel = nullptr;
     QComboBox* m_dashGraphicsCombo = nullptr;
     QComboBox* m_dashCoresCombo = nullptr;
     QComboBox* m_dashSnapshotCombo = nullptr;
     QPushButton* m_dashLaunchBtn = nullptr;
-    
-    // Page 2: Display
+
+    // Page 1: Display
+    QLabel* m_displaySubtitleLabel = nullptr;
     QComboBox* m_displayGraphicsCombo = nullptr;
     QComboBox* m_displayCoresCombo = nullptr;
+    QLabel* m_displayResPill = nullptr;
+    QLabel* m_displayFpsLabel = nullptr;
+    QPushButton* m_displayLaunchBtn = nullptr;
+    QPushButton* m_aotBtn = nullptr;
+    QPushButton* m_detachDisplayBtn = nullptr;
+    QHBoxLayout* m_displayContainerLayout = nullptr;
+    DetachedDisplayWindow* m_detachedDisplayWindow = nullptr;
+    QLabel* m_displayActPill = nullptr;
+    QLabel* m_displayCpuNowLabel = nullptr;
+    StudioTheme::StudioSparklineWidget* m_displayCpuSpark = nullptr;
+    QLabel* m_displayFgLabel = nullptr;
+    QLabel* m_displayMemLabel = nullptr;
+    QLabel* m_displayMemPill = nullptr;
+    QList<double> m_displayCpuHistory;
+    QTimer* m_displayTelemetryTimer = nullptr;
+    QHash<int, quint64> m_displayPrevJiffies;
+    qint64 m_displayLastSampleMs = 0;
+
+    QLabel* m_inspectStatePill = nullptr;
+    QLabel* m_inspectKeyLabel = nullptr;
+    QLabel* m_inspectCodeLabel = nullptr;
+    QLabel* m_inspectIrqLabel = nullptr;
+    QLabel* m_inspectStatusLabel = nullptr;
+
+    // Page 2: ROMs
     QTableWidget* m_romsTable = nullptr;
     QLabel* m_romCountLabel = nullptr;
+    QLabel* m_romSpecTitleLabel = nullptr;
+    QLabel* m_romSpecSubLabel = nullptr;
+    QList<QLabel*> m_romSpecValues;
     QPushButton* m_launchBtn = nullptr;
     QPushButton* m_removeBtn = nullptr;
     QPushButton* m_wipeDataBtn = nullptr;
     QPushButton* m_infoBtn = nullptr;
-    QPushButton* m_displayLaunchBtn = nullptr;
-    QPushButton* m_aotBtn = nullptr;
-    QPushButton* m_detachDisplayBtn = nullptr;
-    QLabel* m_displayFpsLabel = nullptr;
-    QHBoxLayout* m_displayContainerLayout = nullptr;
-    DetachedDisplayWindow* m_detachedDisplayWindow = nullptr;
-    
-    // Page 3: Settings
+
+    // Page 3: Snapshots
+    QTableWidget* m_snapshotsTable = nullptr;
+    QPushButton* m_refreshSnapshotsBtn = nullptr;
+    QPushButton* m_useSnapshotBtn = nullptr;
+    QLabel* m_snapshotStatusLabel = nullptr;
+    QList<QLabel*> m_snapDetailValues;
+    QStringList m_snapshotScanFiles;
+    QList<SnapshotEntry> m_snapshotEntries;
+    int m_snapshotScanIndex = 0;
+    int m_snapshotScanFileCount = 0;
+    QProcess* m_snapshotScanProcess = nullptr;
+
+    // Page 4: Overlays
+    QCheckBox* m_customStorageDirectoryCheckBox = nullptr;
+    QLineEdit* m_storageDirectoryLineEdit = nullptr;
+    QPushButton* m_browseStorageDirectoryBtn = nullptr;
+    QLabel* m_overlayPathsLabel = nullptr;
+    QLabel* m_overlayCountPill = nullptr;
+    QTableWidget* m_overlayInventoryTable = nullptr;
+    QList<QLabel*> m_overlayDetailValues;
+    QPushButton* m_useOverlayBtn = nullptr;
+
+    // Page 5: Settings
+    QButtonGroup* m_settingsNavGroup = nullptr;
+    QStackedWidget* m_settingsStack = nullptr;
     QLineEdit* m_qemuPathLineEdit = nullptr;
     QPushButton* m_browseQemuBtn = nullptr;
     QLineEdit* m_sharedFolderLineEdit = nullptr;
@@ -193,7 +286,6 @@ private:
     QLabel* m_sdStorageMetricsLabel = nullptr;
     QPushButton* m_browseSdStorageBtn = nullptr;
     QPushButton* m_changeSdStorageBtn = nullptr;
-    QPushButton* m_moveSdStorageBtn = nullptr;
     QCheckBox* m_nativeSdSharingCheckBox = nullptr;
     QCheckBox* m_syncToInternalStorageCheckBox = nullptr;
     QCheckBox* m_liveFuseSharingCheckBox = nullptr;
@@ -207,7 +299,6 @@ private:
     QLabel* m_nativeSdStatusLabel = nullptr;
     QProgressBar* m_nativeSdProgressBar = nullptr;
     QPushButton* m_cancelSdPreparationBtn = nullptr;
-    QPushButton* m_syncSdBtn = nullptr;
     QPushButton* m_recreateSdCardBtn = nullptr;
     bool m_nativeSdSyncPending = false;
     class SdCardImagePreparer* m_sdImagePreparer = nullptr;
@@ -237,30 +328,20 @@ private:
     QString m_activeRomDir;
     bool m_rebootRequested = false;
 
-    // Page: Snapshots
-    QTableWidget* m_snapshotsTable = nullptr;
-    QPushButton* m_refreshSnapshotsBtn = nullptr;
-    QPushButton* m_useSnapshotBtn = nullptr;
-    QLabel* m_snapshotStatusLabel = nullptr;
-    QStringList m_snapshotScanFiles;
-    QList<SnapshotEntry> m_snapshotEntries;
-    int m_snapshotScanIndex = 0;
-    int m_snapshotScanFileCount = 0;
-    QProcess* m_snapshotScanProcess = nullptr;
-
-    // Page: Overlays
-    QCheckBox* m_customStorageDirectoryCheckBox = nullptr;
-    QLineEdit* m_storageDirectoryLineEdit = nullptr;
-    QPushButton* m_browseStorageDirectoryBtn = nullptr;
-    QLabel* m_overlayPathsLabel = nullptr;
-    QTableWidget* m_overlayInventoryTable = nullptr;
-    QPushButton* m_useOverlayBtn = nullptr;
-
-    // Page 4: Logs (Split layout)
+    // Page 6: Logs
+    QLineEdit* m_logSearchEdit = nullptr;
+    QComboBox* m_logLevelCombo = nullptr;
+    QLabel* m_logSessionPill = nullptr;
     QListWidget* m_timelineListWidget = nullptr;
+    QLabel* m_selectedEventTitle = nullptr;
+    QLabel* m_selectedEventDetail = nullptr;
+    QLabel* m_selectedEventElapsed = nullptr;
+    QLabel* m_selectedEventConfidence = nullptr;
     QTextEdit* m_logsTextEdit = nullptr;
     QTextEdit* m_crashAnalyzerEdit = nullptr;
+    QWidget* m_crashEmptyState = nullptr;
     QTabWidget* m_logTabWidget = nullptr;
+    QString m_fullLogTextCache;
 
     // Check states checklist labels
     QLabel* m_stateVmStarting = nullptr;
@@ -269,7 +350,7 @@ private:
     QLabel* m_stateSystemServices = nullptr;
     QLabel* m_stateBootComplete = nullptr;
     QLabel* m_bootStatsLabel = nullptr;
-    
+
     // Status Bar
     QLabel* m_statusLabel = nullptr;
 
@@ -285,4 +366,6 @@ private:
     AndroidTaskManager* m_taskManager = nullptr;
     WindowsNotificationBridge* m_notificationBridge = nullptr;
     NavigationPathRunner* m_navPathRunner = nullptr;
+    bool m_lastHealthChecked = false;
+    QString m_lastHealthText = QStringLiteral("Ready");
 };

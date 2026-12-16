@@ -1,4 +1,5 @@
 #include "integrated_shell_panel.h"
+#include "studio_theme.h"
 #include "virtual_machine/vm_manager.h"
 
 #include <QComboBox>
@@ -10,7 +11,6 @@
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
-#include <QInputDialog>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -69,141 +69,172 @@ QString IntegratedShellPanel::stripAnsiSequences(const QString& text) {
     return cleaned;
 }
 
+void IntegratedShellPanel::updateAdbConnectionPill(bool connected, const QString& label) {
+    if (!m_adbStatusPill) return;
+    m_adbStatusPill->setText(label);
+    StudioTheme::setPillTone(m_adbStatusPill,
+                             connected ? StudioTheme::PillTone::Green
+                                       : StudioTheme::PillTone::Gray);
+}
+
 void IntegratedShellPanel::setupUi() {
     auto* root = new QVBoxLayout(this);
-    root->setContentsMargins(10, 10, 10, 10);
-    root->setSpacing(8);
+    root->setContentsMargins(28, 24, 28, 24);
+    root->setSpacing(14);
+
+    auto* addSnippetTopBtn = StudioTheme::makeStudioButton(
+        QStringLiteral("plus"), QStringLiteral("Add snippet"), QStringLiteral("primary"), this);
+    root->addWidget(StudioTheme::makePageHeader(
+        QStringLiteral("Diagnostics / Developer tools"),
+        QStringLiteral("Shells & DB"),
+        QStringLiteral("ADB, PL011 serial and QMP in one workspace."),
+        {addSnippetTopBtn},
+        this));
 
     m_tabs = new QTabWidget(this);
 
     // Tab 1: ADB Shell + Command Database
     auto* adbPage = new QWidget(m_tabs);
     auto* adbPageLayout = new QVBoxLayout(adbPage);
-    adbPageLayout->setContentsMargins(6, 6, 6, 6);
+    adbPageLayout->setContentsMargins(0, 6, 0, 0);
 
     auto* splitter = new QSplitter(Qt::Horizontal, adbPage);
 
-    // Left: Interactive ADB Shell
-    auto* leftPane = new QWidget(splitter);
-    auto* leftLayout = new QVBoxLayout(leftPane);
-    leftLayout->setContentsMargins(0, 0, 4, 0);
+    // Left: Interactive ADB Shell Card
+    m_adbStatusPill = StudioTheme::makePill(QStringLiteral("Disconnected"), StudioTheme::PillTone::Gray, adbPage);
+    QVBoxLayout* adbCardLay = nullptr;
+    auto* leftCard = StudioTheme::makeCard(QStringLiteral("ADB Shell"), m_adbStatusPill, splitter, &adbCardLay);
+    adbCardLay->setSpacing(10);
 
     auto* adbToolbar = new QHBoxLayout();
-    m_adbReconnectBtn = new QPushButton(QStringLiteral("Connect / Start Shell"), leftPane);
-    m_adbReconnectBtn->setObjectName(QStringLiteral("primaryActionButton"));
-    auto* rootBtn = new QPushButton(QStringLiteral("adb root"), leftPane);
-    auto* clearAdbBtn = new QPushButton(QStringLiteral("Clear"), leftPane);
-    auto* stopAdbBtn = new QPushButton(QStringLiteral("Stop Shell"), leftPane);
+    adbToolbar->setSpacing(8);
+    m_adbReconnectBtn = StudioTheme::makeStudioButton(QStringLiteral("play"), QStringLiteral("Connect Shell"), QString(), leftCard);
+    auto* rootBtn = StudioTheme::makeStudioButton(QString(), QStringLiteral("adb root"), QString(), leftCard);
+    auto* stopAdbBtn = StudioTheme::makeStudioButton(QStringLiteral("stop"), QStringLiteral("Stop"), QString(), leftCard);
     adbToolbar->addWidget(m_adbReconnectBtn);
     adbToolbar->addWidget(rootBtn);
-    adbToolbar->addWidget(clearAdbBtn);
     adbToolbar->addWidget(stopAdbBtn);
     adbToolbar->addStretch();
-    leftLayout->addLayout(adbToolbar);
+    adbCardLay->addLayout(adbToolbar);
 
-    m_adbOutput = new QPlainTextEdit(leftPane);
+    m_adbOutput = new QPlainTextEdit(leftCard);
     m_adbOutput->setReadOnly(true);
     m_adbOutput->setMaximumBlockCount(4000);
-    m_adbOutput->setFont(QFont(QStringLiteral("Consolas"), 10));
-    m_adbOutput->setPlaceholderText(QStringLiteral("Click 'Connect / Start Shell' to open an integrated ADB shell..."));
-    leftLayout->addWidget(m_adbOutput, 1);
+    m_adbOutput->setMinimumHeight(300);
+    m_adbOutput->setPlaceholderText(QStringLiteral("Click 'Connect Shell' to open an interactive ADB shell session..."));
+    adbCardLay->addWidget(m_adbOutput, 1);
 
     auto* adbInputRow = new QHBoxLayout();
-    m_adbInput = new QLineEdit(leftPane);
+    adbInputRow->setSpacing(8);
+    m_adbInput = new QLineEdit(leftCard);
     m_adbInput->setPlaceholderText(QStringLiteral("Enter guest shell command (Up/Down for history)..."));
     m_adbInput->installEventFilter(this);
-    auto* sendAdbBtn = new QPushButton(QStringLiteral("Send"), leftPane);
+    auto* sendAdbBtn = StudioTheme::makeStudioButton(QStringLiteral("arrow"), QStringLiteral("Send"), QStringLiteral("primary"), leftCard);
+    auto* clearAdbBtn = StudioTheme::makeIconButton(QStringLiteral("refresh"), QStringLiteral("Clear console"), 36, leftCard);
     adbInputRow->addWidget(m_adbInput, 1);
     adbInputRow->addWidget(sendAdbBtn);
-    leftLayout->addLayout(adbInputRow);
+    adbInputRow->addWidget(clearAdbBtn);
+    adbCardLay->addLayout(adbInputRow);
 
-    // Right: ADB Command Database
-    auto* rightPane = new QWidget(splitter);
-    auto* rightLayout = new QVBoxLayout(rightPane);
-    rightLayout->setContentsMargins(4, 0, 0, 0);
+    // Right: ADB Command Database Card
+    QVBoxLayout* dbCardLay = nullptr;
+    auto* rightCard = StudioTheme::makeCard(QStringLiteral("Command database"), nullptr, splitter, &dbCardLay);
+    dbCardLay->setSpacing(10);
 
     auto* dbFilterRow = new QHBoxLayout();
-    m_dbSearchEdit = new QLineEdit(rightPane);
-    m_dbSearchEdit->setPlaceholderText(QStringLiteral("Search ADB snippets..."));
-    m_dbCategoryCombo = new QComboBox(rightPane);
+    dbFilterRow->setSpacing(8);
+    m_dbSearchEdit = new QLineEdit(rightCard);
+    m_dbSearchEdit->setPlaceholderText(QStringLiteral("Find snippet"));
+    m_dbCategoryCombo = new QComboBox(rightCard);
     m_dbCategoryCombo->addItem(QStringLiteral("All"));
     for (const QString& cat : m_db.categories()) {
         m_dbCategoryCombo->addItem(cat);
     }
     dbFilterRow->addWidget(m_dbSearchEdit, 1);
     dbFilterRow->addWidget(m_dbCategoryCombo);
-    rightLayout->addLayout(dbFilterRow);
+    dbCardLay->addLayout(dbFilterRow);
 
-    m_dbTable = new QTableWidget(rightPane);
+    m_dbTable = new QTableWidget(rightCard);
     m_dbTable->setColumnCount(3);
     m_dbTable->setHorizontalHeaderLabels(
-        {QStringLiteral("Name"), QStringLiteral("Category"), QStringLiteral("Command")});
+        {QStringLiteral("Snippet"), QStringLiteral("Category"), QStringLiteral("Command")});
     m_dbTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     m_dbTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
     m_dbTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    m_dbTable->verticalHeader()->setVisible(false);
     m_dbTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_dbTable->setSelectionMode(QAbstractItemView::SingleSelection);
     m_dbTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    rightLayout->addWidget(m_dbTable, 1);
+    m_dbTable->setShowGrid(false);
+    dbCardLay->addWidget(m_dbTable, 1);
 
     auto* dbBtnRow = new QHBoxLayout();
-    auto* runDbBtn = new QPushButton(QStringLiteral("Run Selected"), rightPane);
-    runDbBtn->setObjectName(QStringLiteral("primaryActionButton"));
-    auto* copyDbBtn = new QPushButton(QStringLiteral("To Input"), rightPane);
-    auto* addDbBtn = new QPushButton(QStringLiteral("+ Add"), rightPane);
-    auto* delDbBtn = new QPushButton(QStringLiteral("Delete"), rightPane);
-    dbBtnRow->addWidget(runDbBtn);
+    dbBtnRow->setSpacing(8);
+    auto* copyDbBtn = StudioTheme::makeStudioButton(QStringLiteral("arrow"), QStringLiteral("To input"), QString(), rightCard);
+    auto* runDbBtn = StudioTheme::makeStudioButton(QStringLiteral("play"), QStringLiteral("Run"), QStringLiteral("primary"), rightCard);
+    auto* delDbBtn = StudioTheme::makeStudioButton(QString(), QStringLiteral("Delete"), QStringLiteral("warn"), rightCard);
     dbBtnRow->addWidget(copyDbBtn);
-    dbBtnRow->addWidget(addDbBtn);
+    dbBtnRow->addWidget(runDbBtn);
+    dbBtnRow->addStretch();
     dbBtnRow->addWidget(delDbBtn);
-    rightLayout->addLayout(dbBtnRow);
+    dbCardLay->addLayout(dbBtnRow);
 
-    splitter->addWidget(leftPane);
-    splitter->addWidget(rightPane);
+    splitter->addWidget(leftCard);
+    splitter->addWidget(rightCard);
     splitter->setStretchFactor(0, 3);
     splitter->setStretchFactor(1, 2);
     adbPageLayout->addWidget(splitter, 1);
-    m_tabs->addTab(adbPage, QStringLiteral("ADB Shell & Command DB"));
+    m_tabs->addTab(adbPage, QStringLiteral("ADB Shell"));
 
     // Tab 2: Live PL011 Serial Console
     auto* serialPage = new QWidget(m_tabs);
     auto* serialLayout = new QVBoxLayout(serialPage);
-    serialLayout->setContentsMargins(6, 6, 6, 6);
+    serialLayout->setContentsMargins(0, 6, 0, 0);
 
-    auto* serialToolRow = new QHBoxLayout();
-    m_serialFilterEdit = new QLineEdit(serialPage);
+    auto* serialActions = new QWidget(serialPage);
+    auto* serialActLay = new QHBoxLayout(serialActions);
+    serialActLay->setContentsMargins(0, 0, 0, 0);
+    serialActLay->setSpacing(8);
+    m_serialFilterEdit = new QLineEdit(serialActions);
     m_serialFilterEdit->setPlaceholderText(QStringLiteral("Filter serial console lines..."));
-    auto* clearSerialBtn = new QPushButton(QStringLiteral("Clear"), serialPage);
-    auto* saveSerialBtn = new QPushButton(QStringLiteral("Export..."), serialPage);
-    serialToolRow->addWidget(m_serialFilterEdit, 1);
-    serialToolRow->addWidget(clearSerialBtn);
-    serialToolRow->addWidget(saveSerialBtn);
-    serialLayout->addLayout(serialToolRow);
+    m_serialFilterEdit->setMinimumWidth(220);
+    auto* clearSerialBtn = StudioTheme::makeStudioButton(QStringLiteral("refresh"), QStringLiteral("Clear"), QString(), serialActions);
+    auto* saveSerialBtn = StudioTheme::makeStudioButton(QStringLiteral("download"), QStringLiteral("Export..."), QString(), serialActions);
+    serialActLay->addWidget(m_serialFilterEdit);
+    serialActLay->addWidget(clearSerialBtn);
+    serialActLay->addWidget(saveSerialBtn);
 
-    m_serialOutput = new QPlainTextEdit(serialPage);
+    QVBoxLayout* serialCardLay = nullptr;
+    auto* serialCard = StudioTheme::makeCard(QStringLiteral("Serial Console (PL011)"), serialActions, serialPage, &serialCardLay);
+
+    m_serialOutput = new QPlainTextEdit(serialCard);
     m_serialOutput->setReadOnly(true);
     m_serialOutput->setMaximumBlockCount(6000);
-    m_serialOutput->setFont(QFont(QStringLiteral("Consolas"), 10));
     m_serialOutput->setPlaceholderText(QStringLiteral("Live PL011 kernel/init serial output appears here when VM is running..."));
-    serialLayout->addWidget(m_serialOutput, 1);
+    serialCardLay->addWidget(m_serialOutput, 1);
 
     auto* serialInputRow = new QHBoxLayout();
-    m_serialInput = new QLineEdit(serialPage);
+    serialInputRow->setSpacing(8);
+    m_serialInput = new QLineEdit(serialCard);
     m_serialInput->setPlaceholderText(QStringLiteral("Send command to serial console..."));
-    auto* serialSendBtn = new QPushButton(QStringLiteral("Send Serial"), serialPage);
+    auto* serialSendBtn = StudioTheme::makeStudioButton(QStringLiteral("arrow"), QStringLiteral("Send Serial"), QStringLiteral("primary"), serialCard);
     serialInputRow->addWidget(m_serialInput, 1);
     serialInputRow->addWidget(serialSendBtn);
-    serialLayout->addLayout(serialInputRow);
-    m_tabs->addTab(serialPage, QStringLiteral("Serial Console (PL011)"));
+    serialCardLay->addLayout(serialInputRow);
+    serialLayout->addWidget(serialCard, 1);
+    m_tabs->addTab(serialPage, QStringLiteral("Serial Console"));
 
     // Tab 3: QMP Monitor
     auto* qmpPage = new QWidget(m_tabs);
     auto* qmpLayout = new QVBoxLayout(qmpPage);
-    qmpLayout->setContentsMargins(6, 6, 6, 6);
+    qmpLayout->setContentsMargins(0, 6, 0, 0);
 
-    auto* qmpQuickRow = new QHBoxLayout();
-    auto addQmpQuick = [this, qmpQuickRow](const QString& label, const QString& json) {
-        auto* btn = new QPushButton(label, m_tabs);
+    auto* qmpQuickBox = new QWidget(qmpPage);
+    auto* qmpQuickRow = new QHBoxLayout(qmpQuickBox);
+    qmpQuickRow->setContentsMargins(0, 0, 0, 0);
+    qmpQuickRow->setSpacing(6);
+    auto addQmpQuick = [this, qmpQuickBox, qmpQuickRow](const QString& label, const QString& json) {
+        auto* btn = StudioTheme::makeStudioButton(QString(), label, QString(), qmpQuickBox);
         connect(btn, &QPushButton::clicked, this, [this, json]() {
             m_qmpInput->setText(json);
             onQmpSendClicked();
@@ -213,21 +244,24 @@ void IntegratedShellPanel::setupUi() {
     addQmpQuick(QStringLiteral("Status"), QStringLiteral("{\"execute\":\"query-status\"}"));
     addQmpQuick(QStringLiteral("Balloon Info"), QStringLiteral("{\"execute\":\"query-balloon\"}"));
     addQmpQuick(QStringLiteral("CPUs"), QStringLiteral("{\"execute\":\"query-cpus-fast\"}"));
-    qmpQuickRow->addStretch();
-    qmpLayout->addLayout(qmpQuickRow);
 
-    m_qmpOutput = new QPlainTextEdit(qmpPage);
+    QVBoxLayout* qmpCardLay = nullptr;
+    auto* qmpCard = StudioTheme::makeCard(QStringLiteral("QMP Monitor"), qmpQuickBox, qmpPage, &qmpCardLay);
+
+    m_qmpOutput = new QPlainTextEdit(qmpCard);
     m_qmpOutput->setReadOnly(true);
-    m_qmpOutput->setFont(QFont(QStringLiteral("Consolas"), 10));
-    qmpLayout->addWidget(m_qmpOutput, 1);
+    m_qmpOutput->setPlaceholderText(QStringLiteral("QMP Monitor output will appear here when commands are executed..."));
+    qmpCardLay->addWidget(m_qmpOutput, 1);
 
     auto* qmpInputRow = new QHBoxLayout();
-    m_qmpInput = new QLineEdit(qmpPage);
+    qmpInputRow->setSpacing(8);
+    m_qmpInput = new QLineEdit(qmpCard);
     m_qmpInput->setPlaceholderText(QStringLiteral("{\"execute\":\"query-status\"}"));
-    auto* qmpSendBtn = new QPushButton(QStringLiteral("Execute QMP"), qmpPage);
+    auto* qmpSendBtn = StudioTheme::makeStudioButton(QStringLiteral("arrow"), QStringLiteral("Execute QMP"), QStringLiteral("primary"), qmpCard);
     qmpInputRow->addWidget(m_qmpInput, 1);
     qmpInputRow->addWidget(qmpSendBtn);
-    qmpLayout->addLayout(qmpInputRow);
+    qmpCardLay->addLayout(qmpInputRow);
+    qmpLayout->addWidget(qmpCard, 1);
     m_tabs->addTab(qmpPage, QStringLiteral("QMP Monitor"));
 
     root->addWidget(m_tabs, 1);
@@ -243,7 +277,7 @@ void IntegratedShellPanel::setupUi() {
     connect(m_dbCategoryCombo, &QComboBox::currentIndexChanged, this, &IntegratedShellPanel::onDbFilterChanged);
     connect(runDbBtn, &QPushButton::clicked, this, &IntegratedShellPanel::onDbRunClicked);
     connect(copyDbBtn, &QPushButton::clicked, this, &IntegratedShellPanel::onDbCopyClicked);
-    connect(addDbBtn, &QPushButton::clicked, this, &IntegratedShellPanel::onDbAddClicked);
+    connect(addSnippetTopBtn, &QPushButton::clicked, this, &IntegratedShellPanel::onDbAddClicked);
     connect(delDbBtn, &QPushButton::clicked, this, &IntegratedShellPanel::onDbDeleteClicked);
     connect(m_dbTable, &QTableWidget::cellDoubleClicked, this, [this](int, int) { onDbRunClicked(); });
 
@@ -297,10 +331,12 @@ void IntegratedShellPanel::reconnectAdbShell() {
     const QString adb = findAdbExecutable();
     if (adb.isEmpty()) {
         m_adbOutput->appendPlainText(QStringLiteral("[ERROR] adb executable not found on PATH or ~/platform-tools."));
+        updateAdbConnectionPill(false, QStringLiteral("ADB missing"));
         return;
     }
     const QString serial = m_vmManager ? m_vmManager->guestAdbSerial() : QStringLiteral("127.0.0.1:5555");
     m_adbOutput->appendPlainText(QStringLiteral("[ADB] Connecting to %1...").arg(serial));
+    updateAdbConnectionPill(false, QStringLiteral("Connecting..."));
 
     auto* connProc = new QProcess(this);
     connProc->setProcessChannelMode(QProcess::MergedChannels);
@@ -327,6 +363,7 @@ void IntegratedShellPanel::startInteractiveAdbShell() {
             this, &IntegratedShellPanel::onAdbProcessFinished);
     m_adbProcess->start(adb, {QStringLiteral("-s"), serial, QStringLiteral("shell")});
     m_adbOutput->appendPlainText(QStringLiteral("[ADB] Interactive shell started for %1.").arg(serial));
+    updateAdbConnectionPill(true, QStringLiteral("Connected · ") + serial);
 }
 
 void IntegratedShellPanel::stopAdbShell() {
@@ -336,6 +373,7 @@ void IntegratedShellPanel::stopAdbShell() {
         m_adbProcess->deleteLater();
         m_adbProcess.clear();
     }
+    updateAdbConnectionPill(false, QStringLiteral("Disconnected"));
 }
 
 void IntegratedShellPanel::onAdbRootClicked() {
@@ -368,6 +406,7 @@ void IntegratedShellPanel::onAdbProcessFinished(int exitCode) {
         m_adbProcess->deleteLater();
         m_adbProcess.clear();
     }
+    updateAdbConnectionPill(false, QStringLiteral("Disconnected"));
 }
 
 void IntegratedShellPanel::onAdbSendClicked() {
@@ -417,6 +456,9 @@ void IntegratedShellPanel::refreshDbTable() {
         m_dbTable->setItem(i, 1, new QTableWidgetItem(e.category));
         m_dbTable->setItem(i, 2, new QTableWidgetItem(e.commandTemplate));
     }
+    if (m_dbTable->rowCount() > 0 && m_dbTable->currentRow() < 0) {
+        m_dbTable->selectRow(0);
+    }
 }
 
 void IntegratedShellPanel::onDbFilterChanged() {
@@ -432,6 +474,7 @@ QString IntegratedShellPanel::resolveCommandPlaceholders(const QString& cmdTempl
 
     QDialog dlg(this);
     dlg.setWindowTitle(QStringLiteral("Command Parameters"));
+    dlg.setStyleSheet(StudioTheme::masterStyleSheet());
     auto* form = new QFormLayout(&dlg);
     QHash<QString, QLineEdit*> fields;
     for (const QString& p : placeholders) {
@@ -484,6 +527,7 @@ void IntegratedShellPanel::onDbCopyClicked() {
 void IntegratedShellPanel::onDbAddClicked() {
     QDialog dlg(this);
     dlg.setWindowTitle(QStringLiteral("Add Custom ADB Command"));
+    dlg.setStyleSheet(StudioTheme::masterStyleSheet());
     auto* form = new QFormLayout(&dlg);
     auto* nameEdit = new QLineEdit(&dlg);
     auto* catEdit = new QLineEdit(QStringLiteral("Custom"), &dlg);

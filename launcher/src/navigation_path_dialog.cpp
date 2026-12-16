@@ -1,4 +1,5 @@
 #include "navigation_path_dialog.h"
+#include "studio_theme.h"
 
 #include <QComboBox>
 #include <QFormLayout>
@@ -16,6 +17,7 @@
 NavigationPathDialog::NavigationPathDialog(NavigationPathRunner* runner, QWidget* parent)
     : QDialog(parent), m_runner(runner) {
     setWindowTitle(QStringLiteral("Headless Window Navigation Paths"));
+    setStyleSheet(StudioTheme::masterStyleSheet());
     resize(880, 560);
 
     auto* root = new QVBoxLayout(this);

@@ -8,6 +8,7 @@
 #include <QWidget>
 
 class QComboBox;
+class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
 class QProcess;
@@ -52,6 +53,7 @@ private:
     void setupUi();
     void startInteractiveAdbShell();
     void refreshDbTable();
+    void updateAdbConnectionPill(bool connected, const QString& label);
     QString resolveCommandPlaceholders(const QString& cmdTemplate, bool* cancelled);
     static QString stripAnsiSequences(const QString& text);
     static QString findAdbExecutable();
@@ -63,6 +65,7 @@ private:
     QTabWidget* m_tabs = nullptr;
 
     // ADB Shell + DB tab
+    QLabel* m_adbStatusPill = nullptr;
     QPlainTextEdit* m_adbOutput = nullptr;
     QLineEdit* m_adbInput = nullptr;
     QPushButton* m_adbReconnectBtn = nullptr;
