@@ -39,8 +39,10 @@
 #define MEDIA_RW_GID     1023
 #define MAX_BUF          (1024 * 1024)
 #define MAX_PATH_LEN     4096
-#define ENTRY_VALID_SECS 5
-#define ATTR_VALID_SECS  3
+#define ENTRY_VALID_SECS 10
+#define ATTR_VALID_SECS  5
+#define SLAB_SIZE        (256U * 1024U)
+#define SLAB_SLOTS       16
 
 static volatile sig_atomic_t g_stop = 0;
 static const char *g_host_ip = NULL;
@@ -54,7 +56,23 @@ static int g_fuse_fd = -1;
 struct inode_entry {
     uint64_t ino;
     char *rel_path;
+    uint64_t last_size;
+    uint64_t last_mtime;
+    uint8_t has_meta;
+    uint8_t meta_changed;
 };
+
+struct read_slab {
+    uint64_t ino;
+    uint64_t offset;
+    uint32_t len;
+    uint64_t lru;
+    int valid;
+    uint8_t data[SLAB_SIZE];
+};
+
+static struct read_slab g_slabs[SLAB_SLOTS];
+static uint64_t g_slab_lru_tick = 1;
 
 static struct inode_entry *g_inodes = NULL;
 static size_t g_inode_count = 0;
@@ -190,6 +208,34 @@ static size_t find_inode_index(uint64_t ino) {
     return SIZE_MAX;
 }
 
+static void invalidate_slab_inode(uint64_t ino) {
+    for (int i = 0; i < SLAB_SLOTS; ++i) {
+        if (g_slabs[i].valid && g_slabs[i].ino == ino) {
+            g_slabs[i].valid = 0;
+        }
+    }
+}
+
+static void invalidate_all_slabs(void) {
+    for (int i = 0; i < SLAB_SLOTS; ++i) {
+        g_slabs[i].valid = 0;
+    }
+}
+
+static void update_inode_meta(uint64_t ino, uint8_t is_dir, uint64_t size, uint64_t mtime) {
+    if (ino == FUSE_ROOT_ID || is_dir) return;
+    size_t idx = find_inode_index(ino);
+    if (idx == SIZE_MAX) return;
+    struct inode_entry *ent = &g_inodes[idx];
+    if (ent->has_meta && (ent->last_size != size || ent->last_mtime != mtime)) {
+        invalidate_slab_inode(ino);
+        ent->meta_changed = 1;
+    }
+    ent->last_size = size;
+    ent->last_mtime = mtime;
+    ent->has_meta = 1;
+}
+
 static void register_inode(uint64_t ino, const char *rel_path) {
     if (ino == FUSE_ROOT_ID) return;
     size_t existing = find_inode_index(ino);
@@ -213,6 +259,7 @@ static void register_inode(uint64_t ino, const char *rel_path) {
     char *dup = strdup(rel_path);
     if (!dup) return;
     size_t idx = g_inode_count++;
+    memset(&g_inodes[idx], 0, sizeof(g_inodes[idx]));
     g_inodes[idx].ino = ino;
     g_inodes[idx].rel_path = dup;
     if (!g_inode_ht || (g_inode_count * 2) >= g_inode_ht_cap) {
@@ -233,6 +280,7 @@ static void remove_inode_by_path(const char *rel_path) {
     int removed = 0;
     for (size_t i = 0; i < g_inode_count; ) {
         if (strcmp(g_inodes[i].rel_path, rel_path) == 0) {
+            invalidate_slab_inode(g_inodes[i].ino);
             free(g_inodes[i].rel_path);
             g_inodes[i] = g_inodes[--g_inode_count];
             removed = 1;
@@ -692,6 +740,7 @@ static void handle_rename(const struct fuse_in_header *ih, uint64_t newdir,
     uint32_t new_len = (uint32_t)strlen(new_rel);
     rc = rpc_simple_status(OP_RENAME, old_rel, 0, new_len, new_rel, new_len, 0);
     if (rc == 0) {
+        invalidate_all_slabs();
         rename_inode_prefix(old_rel, new_rel);
         invalidate_dir_handles(ih->nodeid);
         if (newdir != ih->nodeid) invalidate_dir_handles(newdir);
@@ -779,6 +828,7 @@ static void handle_readdir_common(const struct fuse_in_header *ih,
             char child[MAX_PATH_LEN];
             if (join_child_path(rel, name, child, sizeof(child)) == 0) {
                 register_inode(ino, child);
+                update_inode_meta(ino, is_dir, fsize, mtime);
             }
         }
 
@@ -868,6 +918,7 @@ static void handle_fuse_request(const uint8_t *buf, ssize_t nread) {
             fuse_reply(ih->unique, rc, NULL, 0);
             break;
         }
+        update_inode_meta(ih->nodeid, is_dir, size, mtime);
         struct fuse_attr_out ao;
         memset(&ao, 0, sizeof(ao));
         ao.attr_valid = ATTR_VALID_SECS;
@@ -888,6 +939,7 @@ static void handle_fuse_request(const uint8_t *buf, ssize_t nread) {
         const struct fuse_setattr_in *in = (const struct fuse_setattr_in *)arg;
         int rc = 0;
         if (in->valid & FATTR_SIZE) {
+            invalidate_slab_inode(ih->nodeid);
             rc = rpc_simple_status(OP_TRUNCATE, rel, in->size, 0, NULL, 0, 1);
         }
         if (rc == 0 && (in->valid & (FATTR_MTIME | FATTR_MTIME_NOW))) {
@@ -942,6 +994,7 @@ static void handle_fuse_request(const uint8_t *buf, ssize_t nread) {
             break;
         }
         register_inode(ino, child);
+        update_inode_meta(ino, is_dir, size, mtime);
         struct fuse_entry_out eo;
         memset(&eo, 0, sizeof(eo));
         eo.nodeid = ino;
@@ -996,6 +1049,7 @@ static void handle_fuse_request(const uint8_t *buf, ssize_t nread) {
             break;
         }
         if (!g_readonly && (in->flags & O_TRUNC)) {
+            invalidate_slab_inode(ih->nodeid);
             int rc = rpc_simple_status(OP_TRUNCATE, rel, 0, 0, NULL, 0, 1);
             if (rc < 0) {
                 fuse_reply(ih->unique, rc, NULL, 0);
@@ -1006,6 +1060,20 @@ static void handle_fuse_request(const uint8_t *buf, ssize_t nread) {
         memset(&oo, 0, sizeof(oo));
         oo.fh = ih->nodeid;
         oo.open_flags = 0;
+        if (acc == O_RDONLY) {
+            size_t idx = find_inode_index(ih->nodeid);
+            if (idx != SIZE_MAX) {
+                if (g_inodes[idx].meta_changed) {
+                    g_inodes[idx].meta_changed = 0;
+                } else {
+                    oo.open_flags = FOPEN_KEEP_CACHE;
+                }
+            } else {
+                oo.open_flags = FOPEN_KEEP_CACHE;
+            }
+        } else {
+            invalidate_slab_inode(ih->nodeid);
+        }
         fuse_reply(ih->unique, 0, &oo, sizeof(oo));
         break;
     }
@@ -1053,6 +1121,7 @@ static void handle_fuse_request(const uint8_t *buf, ssize_t nread) {
             break;
         }
         register_inode(ino, child);
+        invalidate_slab_inode(ino);
         invalidate_dir_handles(ih->nodeid);
         struct {
             struct fuse_entry_out entry;
@@ -1080,6 +1149,63 @@ static void handle_fuse_request(const uint8_t *buf, ssize_t nread) {
         uint8_t *data = malloc(rlen ? rlen : 1);
         if (!data) {
             fuse_reply(ih->unique, -ENOMEM, NULL, 0);
+            break;
+        }
+        if (rlen > 0 && rlen <= SLAB_SIZE) {
+            uint32_t copied = 0;
+            int err = 0;
+            while (copied < rlen) {
+                uint64_t cur_off = in->offset + copied;
+                uint64_t slab_off = cur_off & ~((uint64_t)SLAB_SIZE - 1ULL);
+                uint32_t in_slab_off = (uint32_t)(cur_off - slab_off);
+                uint32_t want = rlen - copied;
+                if (want > SLAB_SIZE - in_slab_off) want = SLAB_SIZE - in_slab_off;
+
+                int slot = -1;
+                int victim = 0;
+                uint64_t best_lru = UINT64_MAX;
+                for (int i = 0; i < SLAB_SLOTS; ++i) {
+                    if (g_slabs[i].valid && g_slabs[i].ino == ih->nodeid &&
+                        g_slabs[i].offset == slab_off) {
+                        slot = i;
+                        break;
+                    }
+                    if (!g_slabs[i].valid) {
+                        victim = i;
+                        best_lru = 0;
+                    } else if (g_slabs[i].lru < best_lru) {
+                        best_lru = g_slabs[i].lru;
+                        victim = i;
+                    }
+                }
+                if (slot < 0) {
+                    uint32_t slab_got = 0;
+                    int rrc = rpc_read(rel, slab_off, SLAB_SIZE, g_slabs[victim].data, &slab_got);
+                    if (rrc < 0) {
+                        err = rrc;
+                        break;
+                    }
+                    g_slabs[victim].ino = ih->nodeid;
+                    g_slabs[victim].offset = slab_off;
+                    g_slabs[victim].len = slab_got;
+                    g_slabs[victim].valid = 1;
+                    slot = victim;
+                }
+                g_slabs[slot].lru = g_slab_lru_tick++;
+                if (in_slab_off >= g_slabs[slot].len) {
+                    break;
+                }
+                uint32_t avail = g_slabs[slot].len - in_slab_off;
+                uint32_t take = (want < avail) ? want : avail;
+                memcpy(data + copied, g_slabs[slot].data + in_slab_off, take);
+                copied += take;
+                if (take < want || g_slabs[slot].len < SLAB_SIZE) {
+                    break;
+                }
+            }
+            if (err < 0) fuse_reply(ih->unique, err, NULL, 0);
+            else fuse_reply(ih->unique, 0, data, copied);
+            free(data);
             break;
         }
         uint32_t got = 0;
@@ -1111,6 +1237,7 @@ static void handle_fuse_request(const uint8_t *buf, ssize_t nread) {
             break;
         }
         uint32_t written = 0;
+        invalidate_slab_inode(ih->nodeid);
         int rc = rpc_write(rel, in->offset, data, in->size, &written);
         if (rc < 0) {
             fuse_reply(ih->unique, rc, NULL, 0);
@@ -1162,6 +1289,7 @@ static void handle_fuse_request(const uint8_t *buf, ssize_t nread) {
             break;
         }
         register_inode(ino, child);
+        invalidate_slab_inode(ino);
         invalidate_dir_handles(ih->nodeid);
         struct fuse_entry_out eo;
         memset(&eo, 0, sizeof(eo));

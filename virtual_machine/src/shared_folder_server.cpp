@@ -264,13 +264,13 @@ bool SharedFolderServer::start(const QString& rootDirectory,
 }
 
 void SharedFolderServer::closeCachedReadFile() {
-    if (m_cachedReadFile) {
-        m_cachedReadFile->close();
-        delete m_cachedReadFile;
-        m_cachedReadFile = nullptr;
+    for (CachedReadEntry& entry : m_readCache) {
+        if (entry.file) {
+            entry.file->close();
+            delete entry.file;
+        }
     }
-    m_cachedReadPath.clear();
-    m_cachedReadRel.clear();
+    m_readCache.clear();
 }
 
 void SharedFolderServer::closeCachedWriteFile() {
@@ -596,10 +596,15 @@ void SharedFolderServer::dispatchRequest(ClientState* state, quint8 op,
     bool fastCachedHit = false;
     if ((op == OpRead || op == OpWrite) &&
         normalizeLexicalRel(relRaw, &normRel, false)) {
-        if (op == OpRead && m_cachedReadFile && m_cachedReadFile->isOpen() &&
-            !m_cachedReadRel.isEmpty() && normRel == m_cachedReadRel) {
-            fullPath = m_cachedReadPath;
-            fastCachedHit = true;
+        if (op == OpRead) {
+            for (const CachedReadEntry& entry : m_readCache) {
+                if (entry.file && entry.file->isOpen() && !entry.normRel.isEmpty() &&
+                    normRel == entry.normRel) {
+                    fullPath = entry.fullPath;
+                    fastCachedHit = true;
+                    break;
+                }
+            }
         } else if (op == OpWrite && m_writable && m_cachedWriteFile && m_cachedWriteFile->isOpen() &&
                    !m_cachedWriteRel.isEmpty() && normRel == m_cachedWriteRel) {
             fullPath = m_cachedWritePath;
@@ -647,29 +652,75 @@ void SharedFolderServer::dispatchRequest(ClientState* state, quint8 op,
             sendStatus(sock, kLinuxEnotdir);
             return;
         }
+        struct ListItem {
+            QString name;
+            quint8 isDir;
+            quint64 size;
+            quint64 mtime;
+        };
+        QVector<ListItem> items;
+#ifdef Q_OS_WIN
+        const QString searchPattern = QDir::toNativeSeparators(fullPath) + QStringLiteral("\\*");
+        WIN32_FIND_DATAW fd;
+        HANDLE hFind = FindFirstFileW(reinterpret_cast<LPCWSTR>(searchPattern.utf16()), &fd);
+        if (hFind != INVALID_HANDLE_VALUE) {
+            do {
+                if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) {
+                    continue;
+                }
+                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+                    continue;
+                }
+                ListItem item;
+                item.name = QString::fromWCharArray(fd.cFileName);
+                item.isDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ? 1 : 0;
+                item.size = item.isDir
+                                ? 0
+                                : ((static_cast<quint64>(fd.nFileSizeHigh) << 32) |
+                                   static_cast<quint64>(fd.nFileSizeLow));
+                const quint64 ft = (static_cast<quint64>(fd.ftLastWriteTime.dwHighDateTime) << 32) |
+                                   static_cast<quint64>(fd.ftLastWriteTime.dwLowDateTime);
+                constexpr quint64 kWinToUnixEpoch100ns = 116444736000000000ULL;
+                item.mtime = (ft > kWinToUnixEpoch100ns)
+                                 ? ((ft - kWinToUnixEpoch100ns) / 10000000ULL)
+                                 : 0;
+                items.append(std::move(item));
+            } while (FindNextFileW(hFind, &fd));
+            FindClose(hFind);
+        }
+        std::sort(items.begin(), items.end(), [](const ListItem& a, const ListItem& b) {
+            return a.name < b.name;
+        });
+#else
         QDir dir(fullPath);
         const QFileInfoList entries = dir.entryInfoList(
             QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System,
             QDir::Name);
-        QByteArray payload;
-        payload.reserve(entries.size() * 64);
-        quint32 count = 0;
+        items.reserve(entries.size());
         for (const QFileInfo& entry : entries) {
             if (isReparsePointOrSymlink(entry.absoluteFilePath())) {
                 continue;
             }
-            const QString name = entry.fileName();
+            ListItem item;
+            item.name = entry.fileName();
+            item.isDir = entry.isDir() ? 1 : 0;
+            item.size = item.isDir ? 0 : static_cast<quint64>(qMax<qint64>(0, entry.size()));
+            item.mtime = fileMtimeSecs(entry);
+            items.append(std::move(item));
+        }
+#endif
+        QByteArray payload;
+        payload.reserve(items.size() * 64);
+        quint32 count = 0;
+        for (const ListItem& item : items) {
             const QString childNorm = normRel.isEmpty()
-                                          ? name
-                                          : (normRel + QLatin1Char('/') + name);
-            const quint8 isDir = entry.isDir() ? 1 : 0;
-            const quint64 size = isDir ? 0 : static_cast<quint64>(qMax<qint64>(0, entry.size()));
-            const quint64 mtime = fileMtimeSecs(entry);
+                                          ? item.name
+                                          : (normRel + QLatin1Char('/') + item.name);
             const quint64 ino = cachedStableInode(childNorm);
-            const QByteArray nameBytes = name.toUtf8();
-            appendU8(payload, isDir);
-            appendBe64(payload, size);
-            appendBe64(payload, mtime);
+            const QByteArray nameBytes = item.name.toUtf8();
+            appendU8(payload, item.isDir);
+            appendBe64(payload, item.size);
+            appendBe64(payload, item.mtime);
             appendBe64(payload, ino);
             appendBe32(payload, static_cast<quint32>(nameBytes.size()));
             payload.append(nameBytes);
@@ -688,8 +739,15 @@ void SharedFolderServer::dispatchRequest(ClientState* state, quint8 op,
         if (m_cachedWriteFile && m_cachedWritePath == fullPath) {
             closeCachedWriteFile();
         }
-        if (!m_cachedReadFile || m_cachedReadPath != fullPath || !m_cachedReadFile->isOpen()) {
-            closeCachedReadFile();
+        int cacheIdx = -1;
+        for (int i = 0; i < m_readCache.size(); ++i) {
+            if (m_readCache[i].file && m_readCache[i].fullPath == fullPath &&
+                m_readCache[i].file->isOpen()) {
+                cacheIdx = i;
+                break;
+            }
+        }
+        if (cacheIdx < 0) {
             QFileInfo fi(fullPath);
             if (!fi.exists()) {
                 sendStatus(sock, kLinuxEnoent);
@@ -705,18 +763,40 @@ void SharedFolderServer::dispatchRequest(ClientState* state, quint8 op,
                 sendStatus(sock, kLinuxEacces);
                 return;
             }
-            m_cachedReadFile = file;
-            m_cachedReadPath = fullPath;
-            m_cachedReadRel = normRel;
+            constexpr int kMaxReadCacheEntries = 8;
+            if (m_readCache.size() >= kMaxReadCacheEntries) {
+                int evictIdx = 0;
+                for (int i = 1; i < m_readCache.size(); ++i) {
+                    if (m_readCache[i].lastUseTick < m_readCache[evictIdx].lastUseTick) {
+                        evictIdx = i;
+                    }
+                }
+                if (m_readCache[evictIdx].file) {
+                    m_readCache[evictIdx].file->close();
+                    delete m_readCache[evictIdx].file;
+                }
+                m_readCache.removeAt(evictIdx);
+            }
+            CachedReadEntry entry;
+            entry.file = file;
+            entry.fullPath = fullPath;
+            entry.normRel = normRel;
+            entry.lastUseTick = m_readCacheTick++;
+            m_readCache.append(entry);
+            cacheIdx = m_readCache.size() - 1;
         }
+        m_readCache[cacheIdx].lastUseTick = m_readCacheTick++;
+        QFile* readFile = m_readCache[cacheIdx].file;
         const qint64 readOff = static_cast<qint64>(offset);
-        if (readOff < 0 || !m_cachedReadFile->seek(readOff)) {
-            closeCachedReadFile();
+        if (readOff < 0 || !readFile->seek(readOff)) {
+            readFile->close();
+            delete readFile;
+            m_readCache.removeAt(cacheIdx);
             sendStatus(sock, kLinuxEio);
             return;
         }
         const quint32 clamped = qMin(length, kMaxPayloadBytes);
-        const QByteArray data = m_cachedReadFile->read(clamped);
+        const QByteArray data = readFile->read(clamped);
         if (m_cacheIdleTimer) m_cacheIdleTimer->start();
         QByteArray out;
         out.reserve(8 + data.size());
@@ -732,8 +812,15 @@ void SharedFolderServer::dispatchRequest(ClientState* state, quint8 op,
             sendStatus(sock, kLinuxErofs);
             return;
         }
-        if (m_cachedReadFile && m_cachedReadPath == fullPath) {
-            closeCachedReadFile();
+        for (int i = 0; i < m_readCache.size(); ++i) {
+            if (m_readCache[i].fullPath == fullPath) {
+                if (m_readCache[i].file) {
+                    m_readCache[i].file->close();
+                    delete m_readCache[i].file;
+                }
+                m_readCache.removeAt(i);
+                break;
+            }
         }
         if (!m_cachedWriteFile || m_cachedWritePath != fullPath || !m_cachedWriteFile->isOpen()) {
             closeCachedWriteFile();

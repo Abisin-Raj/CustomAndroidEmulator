@@ -81,11 +81,17 @@ private:
     void closeCachedReadFile();
     void closeCachedWriteFile();
 
+    struct CachedReadEntry {
+        QFile* file = nullptr;
+        QString fullPath;
+        QString normRel;
+        quint64 lastUseTick = 0;
+    };
+
     QTcpServer* m_server = nullptr;
     QVector<ClientState*> m_clients;
-    QFile* m_cachedReadFile = nullptr;
-    QString m_cachedReadPath;
-    QString m_cachedReadRel;
+    QVector<CachedReadEntry> m_readCache;
+    quint64 m_readCacheTick = 1;
     QFile* m_cachedWriteFile = nullptr;
     QString m_cachedWritePath;
     QString m_cachedWriteRel;
