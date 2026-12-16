@@ -15,6 +15,7 @@
 #include <QLineEdit>
 #include <QProcess>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QShowEvent>
 #include <QSplitter>
 #include <QStandardPaths>
@@ -143,8 +144,13 @@ void AndroidTaskManager::setupUi() {
     m_table->horizontalHeader()->setSortIndicator(m_sortCol, m_sortOrder);
     tableCardLay->addWidget(m_table, 1);
 
-    // Right sidebar: Activity History + Process Details
-    auto* rightPane = new QWidget(split);
+    // Right sidebar: Activity History + Process Details inside scrollable pane
+    auto* rightScroll = new QScrollArea(split);
+    rightScroll->setWidgetResizable(true);
+    rightScroll->setFrameShape(QFrame::NoFrame);
+    rightScroll->setMinimumWidth(300);
+
+    auto* rightPane = new QWidget(rightScroll);
     auto* rightLay = new QVBoxLayout(rightPane);
     rightLay->setContentsMargins(10, 0, 0, 0);
     rightLay->setSpacing(14);
@@ -153,13 +159,18 @@ void AndroidTaskManager::setupUi() {
     auto* livePill = StudioTheme::makePill(QStringLiteral("Live history"), StudioTheme::PillTone::Blue, rightPane);
     QVBoxLayout* histLay = nullptr;
     auto* histCard = StudioTheme::makeCard(QStringLiteral("Process activity over time"), livePill, rightPane, &histLay);
+    QWidget* histBody = histLay->parentWidget();
 
     auto* timingHead = new QHBoxLayout();
     timingHead->setSpacing(10);
-    auto* intCol = new QVBoxLayout();
-    auto* intLbl = new QLabel(QStringLiteral("Interval"), histCard);
+
+    auto* intWrap = new QWidget(histBody);
+    auto* intCol = new QVBoxLayout(intWrap);
+    intCol->setContentsMargins(0, 0, 0, 0);
+    intCol->setSpacing(4);
+    auto* intLbl = new QLabel(QStringLiteral("Sample every"), intWrap);
     intLbl->setStyleSheet(QStringLiteral("color: #ADB4C0; font-size: 11px;"));
-    m_intervalCombo = new QComboBox(histCard);
+    m_intervalCombo = new QComboBox(intWrap);
     m_intervalCombo->addItem(QStringLiteral("1 second"), 1);
     m_intervalCombo->addItem(QStringLiteral("2 seconds"), 2);
     m_intervalCombo->addItem(QStringLiteral("5 seconds"), 5);
@@ -167,26 +178,30 @@ void AndroidTaskManager::setupUi() {
     intCol->addWidget(intLbl);
     intCol->addWidget(m_intervalCombo);
 
-    auto* rngCol = new QVBoxLayout();
-    auto* rngLbl = new QLabel(QStringLiteral("History"), histCard);
+    auto* rngWrap = new QWidget(histBody);
+    auto* rngCol = new QVBoxLayout(rngWrap);
+    rngCol->setContentsMargins(0, 0, 0, 0);
+    rngCol->setSpacing(4);
+    auto* rngLbl = new QLabel(QStringLiteral("History"), rngWrap);
     rngLbl->setStyleSheet(QStringLiteral("color: #ADB4C0; font-size: 11px;"));
-    m_rangeCombo = new QComboBox(histCard);
+    m_rangeCombo = new QComboBox(rngWrap);
     m_rangeCombo->addItem(QStringLiteral("30 seconds"), 30);
     m_rangeCombo->addItem(QStringLiteral("60 seconds"), 60);
     m_rangeCombo->addItem(QStringLiteral("5 minutes"), 300);
     m_rangeCombo->setCurrentIndex(1);
     rngCol->addWidget(rngLbl);
     rngCol->addWidget(m_rangeCombo);
-    timingHead->addLayout(intCol);
-    timingHead->addLayout(rngCol);
+
+    timingHead->addWidget(intWrap);
+    timingHead->addWidget(rngWrap);
     timingHead->addStretch();
     histLay->addLayout(timingHead);
 
     // Selected process CPU sparkline
     auto* cpuHead = new QHBoxLayout();
-    m_procCpuTitle = new QLabel(QStringLiteral("CPU"), histCard);
+    m_procCpuTitle = new QLabel(QStringLiteral("CPU"), histBody);
     m_procCpuTitle->setStyleSheet(QStringLiteral("font-weight: 600; font-size: 13px;"));
-    m_procCpuNow = new QLabel(QStringLiteral("0.0%"), histCard);
+    m_procCpuNow = new QLabel(QStringLiteral("0.0%"), histBody);
     m_procCpuNow->setStyleSheet(QStringLiteral("color: #8AB7FF; font-weight: 700;"));
     cpuHead->addWidget(m_procCpuTitle, 1);
     cpuHead->addWidget(m_procCpuNow);
@@ -194,23 +209,27 @@ void AndroidTaskManager::setupUi() {
 
     auto* cpuChartRow = new QHBoxLayout();
     auto* cpuAxisY = new QVBoxLayout();
-    m_procCpuMax = new QLabel(QStringLiteral("20%"), histCard);
+    m_procCpuMax = new QLabel(QStringLiteral("20%"), histBody);
     m_procCpuMax->setStyleSheet(QStringLiteral("color: #ADB4C0; font-size: 10px;"));
-    auto* cpuMin = new QLabel(QStringLiteral("0%"), histCard);
+    m_procCpuMax->setFixedWidth(44);
+    m_procCpuMax->setAlignment(Qt::AlignRight);
+    auto* cpuMin = new QLabel(QStringLiteral("0%"), histBody);
     cpuMin->setStyleSheet(QStringLiteral("color: #ADB4C0; font-size: 10px;"));
+    cpuMin->setFixedWidth(44);
+    cpuMin->setAlignment(Qt::AlignRight);
     cpuAxisY->addWidget(m_procCpuMax);
     cpuAxisY->addStretch();
     cpuAxisY->addWidget(cpuMin);
-    m_procCpuSpark = new StudioTheme::StudioSparklineWidget(QColor(StudioTheme::kAccentBlue), histCard);
+    m_procCpuSpark = new StudioTheme::StudioSparklineWidget(QColor(StudioTheme::kAccentBlue), histBody);
     cpuChartRow->addLayout(cpuAxisY);
     cpuChartRow->addWidget(m_procCpuSpark, 1);
     histLay->addLayout(cpuChartRow);
 
     // Selected process Memory sparkline
     auto* memHead = new QHBoxLayout();
-    auto* memLbl = new QLabel(QStringLiteral("Resident memory"), histCard);
+    auto* memLbl = new QLabel(QStringLiteral("Resident memory"), histBody);
     memLbl->setStyleSheet(QStringLiteral("font-weight: 600; font-size: 13px;"));
-    m_procMemNow = new QLabel(QStringLiteral("0.0 MiB"), histCard);
+    m_procMemNow = new QLabel(QStringLiteral("0.0 MiB"), histBody);
     m_procMemNow->setStyleSheet(QStringLiteral("color: #F5D0DF; font-weight: 700;"));
     memHead->addWidget(memLbl, 1);
     memHead->addWidget(m_procMemNow);
@@ -218,25 +237,29 @@ void AndroidTaskManager::setupUi() {
 
     auto* memChartRow = new QHBoxLayout();
     auto* memAxisY = new QVBoxLayout();
-    m_procMemMax = new QLabel(QStringLiteral("256 MiB"), histCard);
+    m_procMemMax = new QLabel(QStringLiteral("256 MiB"), histBody);
     m_procMemMax->setStyleSheet(QStringLiteral("color: #ADB4C0; font-size: 10px;"));
-    auto* memMin = new QLabel(QStringLiteral("0 MiB"), histCard);
+    m_procMemMax->setFixedWidth(44);
+    m_procMemMax->setAlignment(Qt::AlignRight);
+    auto* memMin = new QLabel(QStringLiteral("0 MiB"), histBody);
     memMin->setStyleSheet(QStringLiteral("color: #ADB4C0; font-size: 10px;"));
+    memMin->setFixedWidth(44);
+    memMin->setAlignment(Qt::AlignRight);
     memAxisY->addWidget(m_procMemMax);
     memAxisY->addStretch();
     memAxisY->addWidget(memMin);
-    m_procMemSpark = new StudioTheme::StudioSparklineWidget(QColor(StudioTheme::kAccentPink), histCard);
+    m_procMemSpark = new StudioTheme::StudioSparklineWidget(QColor(StudioTheme::kAccentPink), histBody);
     memChartRow->addLayout(memAxisY);
     memChartRow->addWidget(m_procMemSpark, 1);
     histLay->addLayout(memChartRow);
 
     auto* axisX = new QHBoxLayout();
-    axisX->setContentsMargins(42, 0, 0, 0);
-    m_procAxisStart = new QLabel(QStringLiteral("-60 s"), histCard);
+    axisX->setContentsMargins(50, 0, 0, 0);
+    m_procAxisStart = new QLabel(QStringLiteral("-60 s"), histBody);
     m_procAxisStart->setStyleSheet(QStringLiteral("color: #ADB4C0; font-size: 10px;"));
-    m_procAxisMid = new QLabel(QStringLiteral("-30 s"), histCard);
+    m_procAxisMid = new QLabel(QStringLiteral("-30 s"), histBody);
     m_procAxisMid->setStyleSheet(QStringLiteral("color: #ADB4C0; font-size: 10px;"));
-    auto* axisNow = new QLabel(QStringLiteral("Now"), histCard);
+    auto* axisNow = new QLabel(QStringLiteral("Now"), histBody);
     axisNow->setStyleSheet(QStringLiteral("color: #ADB4C0; font-size: 10px;"));
     axisX->addWidget(m_procAxisStart);
     axisX->addStretch();
@@ -249,11 +272,12 @@ void AndroidTaskManager::setupUi() {
     // Card 2: Process details
     QVBoxLayout* detLay = nullptr;
     auto* detCard = StudioTheme::makeCard(QStringLiteral("Process details"), nullptr, rightPane, &detLay);
+    QWidget* detBody = detLay->parentWidget();
 
     auto* detHeader = new QHBoxLayout();
     detHeader->setSpacing(10);
-    detHeader->addWidget(StudioTheme::makeTileIcon(QStringLiteral("task"), true, 34, detCard));
-    m_detailNameLabel = new QLabel(QStringLiteral("No process selected"), detCard);
+    detHeader->addWidget(StudioTheme::makeTileIcon(QStringLiteral("task"), true, 34, detBody));
+    m_detailNameLabel = new QLabel(QStringLiteral("No process selected"), detBody);
     m_detailNameLabel->setStyleSheet(QStringLiteral("font-weight: 700; font-size: 14px;"));
     m_detailNameLabel->setWordWrap(true);
     detHeader->addWidget(m_detailNameLabel, 1);
@@ -265,7 +289,7 @@ void AndroidTaskManager::setupUi() {
          {QStringLiteral("State"), QStringLiteral("—")},
          {QStringLiteral("CPU"), QStringLiteral("—")},
          {QStringLiteral("Memory"), QStringLiteral("—")}},
-        detCard, &detVals));
+        detBody, &detVals));
     m_detailPidLabel = detVals[0];
     m_detailStateLabel = detVals[1];
     m_detailCpuLabel = detVals[2];
@@ -273,25 +297,26 @@ void AndroidTaskManager::setupUi() {
 
     auto* detBtnRow1 = new QHBoxLayout();
     detBtnRow1->setSpacing(8);
-    auto* useInDbBtn = StudioTheme::makeStudioButton(QStringLiteral("shell"), QStringLiteral("Use in ADB"), QString(), detCard);
-    auto* logcatBtn = StudioTheme::makeStudioButton(QStringLiteral("logs"), QStringLiteral("Logcat"), QString(), detCard);
+    auto* useInDbBtn = StudioTheme::makeStudioButton(QStringLiteral("shell"), QStringLiteral("Use in ADB"), QString(), detBody);
+    auto* logcatBtn = StudioTheme::makeStudioButton(QStringLiteral("logs"), QStringLiteral("Logcat"), QString(), detBody);
     detBtnRow1->addWidget(useInDbBtn, 1);
     detBtnRow1->addWidget(logcatBtn, 1);
     detLay->addLayout(detBtnRow1);
 
     auto* detBtnRow2 = new QHBoxLayout();
     detBtnRow2->setSpacing(8);
-    auto* forceStopBtn = StudioTheme::makeStudioButton(QStringLiteral("stop"), QStringLiteral("Force stop"), QString(), detCard);
-    auto* killBtn = StudioTheme::makeStudioButton(QStringLiteral("stop"), QStringLiteral("Kill (-9)"), QStringLiteral("warn"), detCard);
+    auto* forceStopBtn = StudioTheme::makeStudioButton(QStringLiteral("stop"), QStringLiteral("Force stop"), QString(), detBody);
+    auto* killBtn = StudioTheme::makeStudioButton(QStringLiteral("stop"), QStringLiteral("Kill (-9)"), QStringLiteral("warn"), detBody);
     detBtnRow2->addWidget(forceStopBtn, 1);
     detBtnRow2->addWidget(killBtn, 1);
     detLay->addLayout(detBtnRow2);
 
     rightLay->addWidget(detCard);
     rightLay->addStretch();
+    rightScroll->setWidget(rightPane);
 
     split->addWidget(tableCard);
-    split->addWidget(rightPane);
+    split->addWidget(rightScroll);
     split->setStretchFactor(0, 2);
     split->setStretchFactor(1, 1);
     procTabLay->addWidget(split, 1);

@@ -155,12 +155,11 @@ void IntegratedShellPanel::setupUi() {
     dbCardLay->addLayout(dbFilterRow);
 
     m_dbTable = new QTableWidget(rightCard);
-    m_dbTable->setColumnCount(3);
+    m_dbTable->setColumnCount(2);
     m_dbTable->setHorizontalHeaderLabels(
-        {QStringLiteral("Snippet"), QStringLiteral("Category"), QStringLiteral("Command")});
-    m_dbTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+        {QStringLiteral("Snippet"), QStringLiteral("Category")});
+    m_dbTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     m_dbTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    m_dbTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
     m_dbTable->verticalHeader()->setVisible(false);
     m_dbTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_dbTable->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -451,10 +450,9 @@ void IntegratedShellPanel::refreshDbTable() {
         const auto& e = m_visibleDbEntries[i];
         m_dbTable->insertRow(i);
         auto* nameItem = new QTableWidgetItem(e.pinned ? QStringLiteral("★ ") + e.name : e.name);
-        nameItem->setToolTip(e.description);
+        nameItem->setToolTip(e.commandTemplate + (e.description.isEmpty() ? QString() : QStringLiteral("\n") + e.description));
         m_dbTable->setItem(i, 0, nameItem);
         m_dbTable->setItem(i, 1, new QTableWidgetItem(e.category));
-        m_dbTable->setItem(i, 2, new QTableWidgetItem(e.commandTemplate));
     }
     if (m_dbTable->rowCount() > 0 && m_dbTable->currentRow() < 0) {
         m_dbTable->selectRow(0);

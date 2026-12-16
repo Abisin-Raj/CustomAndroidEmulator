@@ -250,7 +250,7 @@ QString masterStyleSheet() {
         border: 1px solid #30343E;
         border-radius: 13px;
         text-align: left;
-        padding: 15px 16px;
+        padding: 0;
     }
     QPushButton#studioStatBlue:hover {
         border-color: #5C749A;
@@ -260,7 +260,7 @@ QString masterStyleSheet() {
         border: 1px solid #30343E;
         border-radius: 13px;
         text-align: left;
-        padding: 15px 16px;
+        padding: 0;
     }
     QPushButton#studioStatPink:hover {
         border-color: #846072;
@@ -814,7 +814,7 @@ QFrame* makeCard(const QString& title,
 
     auto* body = new QWidget(card);
     auto* bodyLay = new QVBoxLayout(body);
-    bodyLay->setContentsMargins(18, 14, 18, 16);
+    bodyLay->setContentsMargins(18, 14, 18, 18);
     bodyLay->setSpacing(10);
     cardLay->addWidget(body, 1);
 
@@ -829,8 +829,9 @@ QWidget* makeSettingRow(const QString& label,
                         QLabel** labelOut,
                         QLabel** descOut) {
     auto* row = new QFrame(parent);
+    row->setObjectName(QStringLiteral("studioRowDivider"));
     row->setStyleSheet(QStringLiteral(
-        "QFrame { border: 0; border-bottom: 1px solid #2C3038; background: transparent; }"));
+        "QFrame#studioRowDivider { border: 0; border-bottom: 1px solid #2C3038; background: transparent; }"));
     auto* lay = new QHBoxLayout(row);
     lay->setContentsMargins(0, 10, 0, 10);
     lay->setSpacing(14);
@@ -867,9 +868,10 @@ QWidget* makeListRow(const QString& title,
                      bool showBottomDivider,
                      QWidget* parent) {
     auto* row = new QFrame(parent);
+    row->setObjectName(QStringLiteral("studioRowDivider"));
     row->setStyleSheet(showBottomDivider
-        ? QStringLiteral("QFrame { border: 0; border-bottom: 1px solid #2C3038; background: transparent; }")
-        : QStringLiteral("QFrame { border: 0; background: transparent; }"));
+        ? QStringLiteral("QFrame#studioRowDivider { border: 0; border-bottom: 1px solid #2C3038; background: transparent; }")
+        : QStringLiteral("QFrame#studioRowDivider { border: 0; background: transparent; }"));
     auto* lay = new QHBoxLayout(row);
     lay->setContentsMargins(0, 10, 0, 10);
     lay->setSpacing(12);
@@ -1003,11 +1005,11 @@ StudioStatCard::StudioStatCard(const QString& caption,
     setObjectName(pinkAccent ? QStringLiteral("studioStatPink")
                              : QStringLiteral("studioStatBlue"));
     setCursor(Qt::PointingHandCursor);
-    setMinimumHeight(106);
-    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    setMinimumHeight(112);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
 
     auto* lay = new QVBoxLayout(this);
-    lay->setContentsMargins(2, 0, 2, 0);
+    lay->setContentsMargins(16, 14, 16, 14);
     lay->setSpacing(4);
 
     auto* topRow = new QHBoxLayout();
@@ -1036,6 +1038,16 @@ StudioStatCard::StudioStatCard(const QString& caption,
         "QLabel { font-size: 12px; color: #ADB4C0; }"));
     m_subLabel->setWordWrap(true);
     lay->addWidget(m_subLabel);
+}
+
+QSize StudioStatCard::sizeHint() const {
+    const QSize lsh = layout() ? layout()->sizeHint() : QSize(200, 112);
+    return lsh.expandedTo(QSize(180, 112));
+}
+
+QSize StudioStatCard::minimumSizeHint() const {
+    const QSize lms = layout() ? layout()->minimumSize() : QSize(140, 112);
+    return lms.expandedTo(QSize(140, 112));
 }
 
 void StudioStatCard::setStatData(const QString& value, const QString& subtitle) {
@@ -1151,12 +1163,18 @@ StudioSwitch::StudioSwitch(const QString& text, QWidget* parent)
     : QCheckBox(text, parent) {
     setCursor(Qt::PointingHandCursor);
     setMinimumHeight(24);
+    setSizePolicy(text.isEmpty() ? QSizePolicy::Fixed : QSizePolicy::Preferred,
+                  QSizePolicy::Fixed);
 }
 
 QSize StudioSwitch::sizeHint() const {
-    const QSize base = QCheckBox::sizeHint();
-    return QSize(text().isEmpty() ? 40 : std::max(base.width() + 26, 44),
-                 std::max(base.height(), 24));
+    const int textW = text().isEmpty() ? 0 : (10 + fontMetrics().horizontalAdvance(text()) + 4);
+    const int h = std::max(24, fontMetrics().height() + 4);
+    return QSize(40 + textW, h);
+}
+
+QSize StudioSwitch::minimumSizeHint() const {
+    return sizeHint();
 }
 
 bool StudioSwitch::hitButton(const QPoint& pos) const {
@@ -1171,10 +1189,11 @@ void StudioSwitch::paintEvent(QPaintEvent* event) {
     const bool on = isChecked();
     const bool enabled = isEnabled();
 
-    const qreal trackW = 38.0;
-    const qreal trackH = 21.0;
+    const qreal trackW = 36.0;
+    const qreal trackH = 20.0;
+    const qreal trackX = 1.0;
     const qreal y = (height() - trackH) * 0.5;
-    const QRectF track(0.0, y, trackW, trackH);
+    const QRectF track(trackX, y, trackW, trackH);
 
     QColor trackColor = on ? QColor(QStringLiteral("#8AB7FF"))
                            : QColor(QStringLiteral("#3A404B"));
@@ -1187,10 +1206,10 @@ void StudioSwitch::paintEvent(QPaintEvent* event) {
 
     p.setPen(Qt::NoPen);
     p.setBrush(trackColor);
-    p.drawRoundedRect(track, 10.5, 10.5);
+    p.drawRoundedRect(track, trackH * 0.5, trackH * 0.5);
 
-    const qreal thumbSize = 13.0;
-    const qreal thumbX = on ? (trackW - thumbSize - 4.0) : 4.0;
+    const qreal thumbSize = 14.0;
+    const qreal thumbX = on ? (trackX + trackW - thumbSize - 3.0) : (trackX + 3.0);
     const qreal thumbY = y + (trackH - thumbSize) * 0.5;
     p.setBrush(thumbColor);
     p.drawEllipse(QRectF(thumbX, thumbY, thumbSize, thumbSize));
@@ -1198,8 +1217,8 @@ void StudioSwitch::paintEvent(QPaintEvent* event) {
     if (!text().isEmpty()) {
         QColor textColor(enabled ? kTextPrimary : kTextMuted);
         p.setPen(textColor);
-        const QRect textRect(static_cast<int>(trackW + 10), 0,
-                             width() - static_cast<int>(trackW + 10), height());
+        const int textStart = static_cast<int>(trackX + trackW + 10.0);
+        const QRect textRect(textStart, 0, width() - textStart, height());
         p.drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, text());
     }
 }

@@ -943,6 +943,7 @@ void MainWindow::setupDashboardPage() {
   auto *partFooter = new QHBoxLayout();
   auto *partHint = new QLabel(QStringLiteral("Live capacity from active ROM partitions & persistent storage"), partCard);
   partHint->setObjectName(QStringLiteral("studioMuted"));
+  partHint->setWordWrap(true);
   auto *healthBtn = StudioTheme::makeStudioButton(QStringLiteral("health"), QStringLiteral("View health check"), QString(), partCard);
   connect(healthBtn, &QPushButton::clicked, this, &MainWindow::openStorageHealthDialog);
   partFooter->addWidget(partHint, 1);
@@ -961,6 +962,7 @@ void MainWindow::setupDashboardPage() {
   auto *drivesFooter = new QHBoxLayout();
   auto *drivesHint = new QLabel(QStringLiteral("Host free space, not Android filesystem capacity"), drivesCard);
   drivesHint->setObjectName(QStringLiteral("studioMuted"));
+  drivesHint->setWordWrap(true);
   auto *driveDetailsBtn = StudioTheme::makeStudioButton(QStringLiteral("open"), QStringLiteral("Drive details"), QString(), drivesCard);
   connect(driveDetailsBtn, &QPushButton::clicked, this, &MainWindow::showWindowsDrivesDialog);
   drivesFooter->addWidget(drivesHint, 1);
@@ -1015,47 +1017,45 @@ void MainWindow::setupDashboardPage() {
   m_dashRuntimePill = StudioTheme::makePill(QStringLiteral("Configured"), StudioTheme::PillTone::Gray, page);
   QVBoxLayout *rtBody = nullptr;
   auto *rtCard = StudioTheme::makeCard(QStringLiteral("Guest runtime"), m_dashRuntimePill, page, &rtBody);
+  QWidget *rtHost = rtBody->parentWidget();
 
   rtBody->addWidget(StudioTheme::makeListRow(
       QStringLiteral("QEMU · TCG / MTTCG"),
       QStringLiteral("Windows x64 host → ARM64 guest"),
-      StudioTheme::makeTileIcon(QStringLiteral("chip"), false, 34, rtCard),
-      nullptr, true, rtCard));
+      StudioTheme::makeTileIcon(QStringLiteral("chip"), false, 34, rtHost),
+      nullptr, true, rtHost));
 
-  m_dashStoragePathLabel = new QLabel(QStringLiteral("persistantStorage.qcow2"), rtCard);
-  m_dashStoragePathLabel->setStyleSheet(QStringLiteral("color: #ADB4C0; font-size: 12px;"));
-  m_dashStoragePathLabel->setWordWrap(true);
   auto *storRow = StudioTheme::makeListRow(
       QStringLiteral("Active storage"),
       QFileInfo(AndroidStorageManager::configuredMainOverlayPath()).fileName(),
-      StudioTheme::makeTileIcon(QStringLiteral("layers"), true, 34, rtCard),
-      nullptr, true, rtCard);
+      StudioTheme::makeTileIcon(QStringLiteral("layers"), true, 34, rtHost),
+      nullptr, true, rtHost);
   rtBody->addWidget(storRow);
 
-  m_dashGraphicsCombo = new QComboBox(rtCard);
+  m_dashGraphicsCombo = new QComboBox(rtHost);
   populateGraphicsCombo(m_dashGraphicsCombo);
   connect(m_dashGraphicsCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
           this, &MainWindow::onGraphicsModeChanged);
   rtBody->addWidget(StudioTheme::makeSettingRow(
       QStringLiteral("Graphics"), QStringLiteral("GPU renderer backend"),
-      m_dashGraphicsCombo, rtCard));
+      m_dashGraphicsCombo, rtHost));
 
-  m_dashCoresCombo = new QComboBox(rtCard);
+  m_dashCoresCombo = new QComboBox(rtHost);
   populateCoresCombo(m_dashCoresCombo);
   connect(m_dashCoresCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
           this, &MainWindow::onCpuCoresChanged);
   rtBody->addWidget(StudioTheme::makeSettingRow(
       QStringLiteral("Virtual CPU cores"), QStringLiteral("PSCI SMP count"),
-      m_dashCoresCombo, rtCard));
+      m_dashCoresCombo, rtHost));
 
-  m_dashSnapshotCombo = new QComboBox(rtCard);
+  m_dashSnapshotCombo = new QComboBox(rtHost);
   connect(m_dashSnapshotCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
           this, &MainWindow::onSnapshotChanged);
   rtBody->addWidget(StudioTheme::makeSettingRow(
       QStringLiteral("Snapshot target"), QStringLiteral("Applies in development mode"),
-      m_dashSnapshotCombo, rtCard));
+      m_dashSnapshotCombo, rtHost));
 
-  m_dashBootModeLabel = new QLabel(QString(), rtCard);
+  m_dashBootModeLabel = new QLabel(QString(), rtHost);
   m_dashBootModeLabel->setObjectName(QStringLiteral("studioMuted"));
   m_dashBootModeLabel->setWordWrap(true);
   rtBody->addWidget(m_dashBootModeLabel);
@@ -1155,9 +1155,10 @@ void MainWindow::refreshDashboardPartitions(const std::vector<RomMetadata> &roms
     if (r.present) ++okCount;
 
     auto *rowFrame = new QFrame();
+    rowFrame->setObjectName(QStringLiteral("studioRowDivider"));
     rowFrame->setStyleSheet(i + 1 < rows.size()
-        ? QStringLiteral("QFrame { border: 0; border-bottom: 1px solid #2C3038; background: transparent; }")
-        : QStringLiteral("QFrame { border: 0; background: transparent; }"));
+        ? QStringLiteral("QFrame#studioRowDivider { border: 0; border-bottom: 1px solid #2C3038; background: transparent; }")
+        : QStringLiteral("QFrame#studioRowDivider { border: 0; background: transparent; }"));
     auto *grid = new QHBoxLayout(rowFrame);
     grid->setContentsMargins(0, 10, 0, 10);
     grid->setSpacing(12);
@@ -1231,9 +1232,10 @@ void MainWindow::refreshDashboardDrives(const QList<HostDriveInfo> &drives) {
   for (int i = 0; i < showCount; ++i) {
     const HostDriveInfo &d = drives[i];
     auto *rowFrame = new QFrame();
+    rowFrame->setObjectName(QStringLiteral("studioRowDivider"));
     rowFrame->setStyleSheet(i + 1 < showCount
-        ? QStringLiteral("QFrame { border: 0; border-bottom: 1px solid #2C3038; background: transparent; }")
-        : QStringLiteral("QFrame { border: 0; background: transparent; }"));
+        ? QStringLiteral("QFrame#studioRowDivider { border: 0; border-bottom: 1px solid #2C3038; background: transparent; }")
+        : QStringLiteral("QFrame#studioRowDivider { border: 0; background: transparent; }"));
     auto *rowLay = new QHBoxLayout(rowFrame);
     rowLay->setContentsMargins(0, 10, 0, 10);
     rowLay->setSpacing(10);
@@ -2705,7 +2707,9 @@ void MainWindow::setupSettingsPage() {
       {QStringLiteral("Logging & diagnostics"),QStringLiteral("logs")}
   };
   for (int i = 0; i < cats.size(); ++i) {
-    auto *btn = new QPushButton(cats[i].first, navCard);
+    QString btnText = cats[i].first;
+    btnText.replace(QLatin1Char('&'), QLatin1String("&&"));
+    auto *btn = new QPushButton(btnText, navCard);
     btn->setObjectName(QStringLiteral("settingsCatButton"));
     btn->setCheckable(true);
     btn->setChecked(i == 0);
@@ -2819,11 +2823,15 @@ void MainWindow::setupSettingsPage() {
   bootRtLay->addWidget(StudioTheme::makeSettingRow(
       QStringLiteral("Snapshot target"), QStringLiteral("Choose the initial boot state in development mode"), m_settingsSnapshotCombo, bootRtCard));
 
-  m_settingsBootStrategyLabel = new QLabel(bootRtCard);
+  m_settingsBootStrategyLabel = new QLabel(bootRtLay->parentWidget());
   m_settingsBootStrategyLabel->setObjectName(QStringLiteral("studioMuted"));
   m_settingsBootStrategyLabel->setWordWrap(true);
+  m_settingsBootStrategyLabel->setMinimumWidth(220);
+  m_settingsBootStrategyLabel->setMaximumWidth(340);
+  m_settingsBootStrategyLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+  m_settingsBootStrategyLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
   bootRtLay->addWidget(StudioTheme::makeSettingRow(
-      QStringLiteral("Resolved strategy"), QStringLiteral("Active storage, GPU and network mode"), m_settingsBootStrategyLabel, bootRtCard));
+      QStringLiteral("Resolved strategy"), QStringLiteral("Active storage, GPU and network mode"), m_settingsBootStrategyLabel, bootRtLay->parentWidget()));
 
   m_rebootVmBtn = StudioTheme::makeStudioButton(QStringLiteral("refresh"), QStringLiteral("Reboot VM"), QStringLiteral("warn"), bootRtCard);
   m_rebootVmBtn->setEnabled(false);
@@ -3542,12 +3550,18 @@ void MainWindow::setupOverlaysPage() {
   const bool useCustom = settings.value("useCustomAndroidStorageDirectory", false).toBool();
   const QString configured = settings.value("androidStorageDirectory").toString().trimmed();
 
-  auto *locCtrl = new QWidget(page);
-  auto *locLay = new QHBoxLayout(locCtrl);
-  locLay->setContentsMargins(0, 0, 0, 0);
-  locLay->setSpacing(8);
-  m_customStorageDirectoryCheckBox = new StudioTheme::StudioSwitch(QStringLiteral("Custom folder"), locCtrl);
+  m_customStorageDirectoryCheckBox = new StudioTheme::StudioSwitch(QStringLiteral("Custom folder"), page);
   m_customStorageDirectoryCheckBox->setChecked(useCustom);
+
+  QVBoxLayout *folderCardLay = nullptr;
+  auto *folderCard = StudioTheme::makeCard(
+      QStringLiteral("Custom storage folder"), m_customStorageDirectoryCheckBox, page, &folderCardLay);
+  QWidget *folderHost = folderCardLay->parentWidget();
+
+  auto *locCtrl = new QWidget(folderHost);
+  auto *locLay = new QHBoxLayout(locCtrl);
+  locLay->setContentsMargins(0, 0, 0, 4);
+  locLay->setSpacing(8);
   m_storageDirectoryLineEdit = new QLineEdit(
       configured.isEmpty() ? AndroidStorageManager::defaultDataDirectory() : configured, locCtrl);
   m_storageDirectoryLineEdit->setMinimumWidth(240);
@@ -3555,14 +3569,11 @@ void MainWindow::setupOverlaysPage() {
   m_browseStorageDirectoryBtn = StudioTheme::makeStudioButton(
       QStringLiteral("folder"), QStringLiteral("Browse"), QString(), locCtrl);
   m_browseStorageDirectoryBtn->setEnabled(useCustom);
-  locLay->addWidget(m_customStorageDirectoryCheckBox);
   locLay->addWidget(m_storageDirectoryLineEdit, 1);
   locLay->addWidget(m_browseStorageDirectoryBtn);
+  folderCardLay->addWidget(locCtrl);
 
-  QVBoxLayout *folderCardLay = nullptr;
-  auto *folderCard = StudioTheme::makeCard(QStringLiteral("Custom storage folder"), locCtrl, page, &folderCardLay);
-
-  m_overlayPathsLabel = new QLabel(folderCard);
+  m_overlayPathsLabel = new QLabel(folderHost);
   m_overlayPathsLabel->setWordWrap(true);
   m_overlayPathsLabel->setObjectName(QStringLiteral("pathSummary"));
   auto refreshPaths = [this]() {
@@ -3592,10 +3603,10 @@ void MainWindow::setupOverlaysPage() {
   m_overlayInventoryTable = new QTableWidget(invCard);
   m_overlayInventoryTable->setColumnCount(3);
   m_overlayInventoryTable->setHorizontalHeaderLabels(
-      {QStringLiteral("Type"), QStringLiteral("QCOW2 image"), QStringLiteral("Subfolder / Path")});
+      {QStringLiteral("Type"), QStringLiteral("QCOW2 image"), QStringLiteral("Subfolder")});
   m_overlayInventoryTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-  m_overlayInventoryTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-  m_overlayInventoryTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+  m_overlayInventoryTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+  m_overlayInventoryTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
   m_overlayInventoryTable->verticalHeader()->setVisible(false);
   m_overlayInventoryTable->setSelectionBehavior(QAbstractItemView::SelectRows);
   m_overlayInventoryTable->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -3675,7 +3686,13 @@ void MainWindow::updateSelectedOverlayInspector() {
     return;
   }
   auto cell = [this, row](int col) {
-    return m_overlayInventoryTable->item(row, col) ? m_overlayInventoryTable->item(row, col)->text() : QStringLiteral("—");
+    QTableWidgetItem *item = m_overlayInventoryTable->item(row, col);
+    if (!item) return QStringLiteral("—");
+    if (col == 2) {
+      const QString fullPath = item->data(Qt::UserRole).toString();
+      if (!fullPath.isEmpty()) return fullPath;
+    }
+    return item->text();
   };
   m_overlayDetailValues[0]->setText(cell(1));
   m_overlayDetailValues[1]->setText(cell(0));
@@ -3706,10 +3723,14 @@ void MainWindow::refreshOverlayInventory() {
   for (int row = 0; row < images.size(); ++row) {
     m_overlayInventoryTable->setItem(row, 0,
         new QTableWidgetItem(images[row].type));
-    m_overlayInventoryTable->setItem(row, 1,
-        new QTableWidgetItem(images[row].file.fileName()));
-    m_overlayInventoryTable->setItem(row, 2,
-        new QTableWidgetItem(images[row].file.absoluteFilePath()));
+    auto *imgItem = new QTableWidgetItem(images[row].file.fileName());
+    imgItem->setToolTip(images[row].file.absoluteFilePath());
+    m_overlayInventoryTable->setItem(row, 1, imgItem);
+    const QString folderLabel = images[row].file.dir().dirName();
+    auto *locItem = new QTableWidgetItem(folderLabel.isEmpty() ? images[row].file.absolutePath() : folderLabel);
+    locItem->setData(Qt::UserRole, images[row].file.absoluteFilePath());
+    locItem->setToolTip(images[row].file.absoluteFilePath());
+    m_overlayInventoryTable->setItem(row, 2, locItem);
   }
   if (m_overlayCountPill) {
     m_overlayCountPill->setText(QStringLiteral("%1 images").arg(images.size()));
@@ -3725,13 +3746,15 @@ void MainWindow::onUseSelectedOverlayClicked() {
       (m_vmManager && m_vmManager->isVmRunning()))
     return;
   const int row = m_overlayInventoryTable->currentRow();
-  if (row < 0 || !m_overlayInventoryTable->item(row, 2)) {
+  QTableWidgetItem *locItem = (row >= 0) ? m_overlayInventoryTable->item(row, 2) : nullptr;
+  if (!locItem) {
     QMessageBox::information(this, "Choose an overlay",
                              "Select a QCOW2 overlay from the list first.");
     return;
   }
 
-  const QString path = m_overlayInventoryTable->item(row, 2)->text();
+  QString path = locItem->data(Qt::UserRole).toString();
+  if (path.isEmpty()) path = locItem->text();
   if (!QFileInfo(path).isFile()) {
     QMessageBox::warning(this, "Overlay unavailable",
                          "The selected QCOW2 image no longer exists.");
@@ -3853,7 +3876,18 @@ void MainWindow::processNextSnapshotFile() {
                   continue;
                 const QStringList cols =
                     trimmed.split(QRegularExpression("\\s+"));
-                if (cols.size() >= 5) {
+                static const QStringList kSizeUnits = {
+                    QStringLiteral("B"),   QStringLiteral("K"),
+                    QStringLiteral("M"),   QStringLiteral("G"),
+                    QStringLiteral("T"),   QStringLiteral("KiB"),
+                    QStringLiteral("MiB"), QStringLiteral("GiB"),
+                    QStringLiteral("TiB")};
+                if (cols.size() >= 6 && kSizeUnits.contains(cols[3])) {
+                  m_snapshotEntries.push_back(
+                      {fileName, fullPath, cols[1],
+                       cols[2] + " " + cols[3],
+                       cols[4] + " " + cols[5]});
+                } else if (cols.size() >= 5) {
                   m_snapshotEntries.push_back(
                       {fileName, fullPath, cols[1], cols[2],
                        cols[3] + " " + cols[4]});
@@ -4155,10 +4189,9 @@ void MainWindow::updateLaunchSummary() {
   if (m_settingsBootStrategyLabel)
     m_settingsBootStrategyLabel->setText(strategy + QString(" · Network %1").arg(networkBackend));
   if (m_dashLaunchBtn && !m_vmManager->isVmRunning()) {
-    m_dashLaunchBtn->setText(QString("Launch Android VM (%1 · %2 %3)")
+    m_dashLaunchBtn->setText(QString("Launch VM (%1 · %2c)")
                                  .arg(graphicsDisplayName(mode))
-                                 .arg(cores)
-                                 .arg(cores == 1 ? "Core" : "Cores"));
+                                 .arg(cores));
   }
 }
 

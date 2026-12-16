@@ -66,7 +66,7 @@ DisplayViewport::DisplayViewport(QWidget* parent)
     : QWidget(parent) {
     setMinimumSize(270, 480);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    setStyleSheet("background-color: #14161B; border: 0; border-radius: 13px;");
+    setStyleSheet("background: transparent; border: 0;");
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
     m_fpsClock.start();

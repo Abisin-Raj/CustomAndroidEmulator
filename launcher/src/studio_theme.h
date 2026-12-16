@@ -104,6 +104,8 @@ public:
                             QWidget* parent = nullptr);
 
     void setStatData(const QString& value, const QString& subtitle);
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override;
 
 private:
     QLabel* m_valueLabel = nullptr;
@@ -149,6 +151,7 @@ class StudioSwitch : public QCheckBox {
 public:
     explicit StudioSwitch(const QString& text = QString(), QWidget* parent = nullptr);
     QSize sizeHint() const override;
+    QSize minimumSizeHint() const override;
 
 protected:
     void paintEvent(QPaintEvent* event) override;
