@@ -68,9 +68,12 @@ target_link_libraries(test_vnc_display_pipeline PRIVATE
     virtual_machine
     Qt6::Core
     Qt6::Gui
+    Qt6::GuiPrivate
     Qt6::Widgets
     Qt6::OpenGLWidgets
     Qt6::Network
+    $<$<PLATFORM_ID:Windows>:d3d11>
+    $<$<PLATFORM_ID:Windows>:dxgi>
 )
 add_test(NAME test_vnc_display_pipeline COMMAND test_vnc_display_pipeline)
 set_tests_properties(test_vnc_display_pipeline PROPERTIES
@@ -174,13 +177,28 @@ target_link_libraries(test_nextgen_features PRIVATE
     virtual_machine
     Qt6::Core
     Qt6::Gui
+    Qt6::GuiPrivate
     Qt6::Widgets
     Qt6::OpenGLWidgets
     Qt6::Network
     Qt6::Sql
+    $<$<PLATFORM_ID:Windows>:d3d11>
+    $<$<PLATFORM_ID:Windows>:dxgi>
 )
 add_test(NAME test_nextgen_features COMMAND test_nextgen_features)
 set_tests_properties(test_nextgen_features PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     TIMEOUT 60
 )
+
+add_executable(test_shared_display_receiver
+    test_shared_display_receiver.cpp
+)
+target_link_libraries(test_shared_display_receiver PRIVATE
+    core
+    qemu_backend
+    Qt6::Core
+    Qt6::Test
+)
+add_test(NAME test_shared_display_receiver COMMAND test_shared_display_receiver)
+set_tests_properties(test_shared_display_receiver PROPERTIES TIMEOUT 30)

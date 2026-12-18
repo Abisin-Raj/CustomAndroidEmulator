@@ -12,15 +12,18 @@ $backup = Join-Path $dist ('CustomAndroidEmulator.rollback-' + (Get-Date -Format
 $externalRoot = 'Z:/AndroidEmulator/executables'
 $noLoggingBuild = Join-Path $repo 'build_no_logging'
 $storageRoot = 'Z:/AndroidEmulator/data'
-$qemuRoot = 'Z:/Projects/CustomAndroidQEMU/build'
+$qemuRoot = 'Z:/Projects/CustomAndroidQEMU/build_pgo'
 $qemuSource = Join-Path $qemuRoot 'qemu-system-aarch64.exe'
-$qemuExpected = 'FBBCC6F629C4AB75E988979D2966CB4EB813DFF448A25EE21B81254E19E1D122'
+$qemuExpected = 'EA4E6F9EF23419C45DE60D6CF9EAB063B8A8528E3AF2A2D4B67278B2364C436E'
 $romSource = Join-Path $repo 'build/launcher/roms/PixelExperience_violet-13.0-20240127-0711-OFFICIAL'
 $bootAssets = 'Z:/Projects/qemu_work/boot_assets/phase813_optimized'
 $bootAssetHashes = @{
     'kernel_virtio_gpu.img' = '10C387ACE98FC7AE734A6C1A1FFBB8D991C2E4263EA98A8698818F4776477052'
-    'boot_ramdisk_phase813_optimized.gz' = '8DF7D91A6A63639C58CEEBBBD4EFC747D15D10AC336646FF12244F605D4163F1'
+    'boot_ramdisk_phase813_optimized.gz' = '14E9C485249D6CA783F21F298430844FF0525321F9EF8EB2ED127C2BDE678F06'
     'virt_virtio_gpu_4core.dtb' = '9B3D08A415D82B793E9CF459143EE245A559D9DDF2F1F0134E970FB243604987'
+    'virt_virtio_gpu_6core.dtb' = 'E90812186E030EFF58EDBF38A3648DDB3208DC8DE2604C67C9E165E78831D0D6'
+    'virt_virtio_gpu_7core.dtb' = '83B1ADB6BED5087CB2F4B6C4DC8E463E17C25B17D965861B0F3171363C12A6DD'
+    'virt_virtio_gpu_8core.dtb' = 'CAD3B4ACDDBE8BB48A8EBF4B4042493965D2A7E9164D0E25835DA94F446D9AFE'
 }
 $objdump = 'C:/msys64/mingw64/bin/objdump.exe'
 $mingwBin = 'C:/msys64/mingw64/bin'
@@ -80,7 +83,7 @@ try {
     if ($SkipTests) {
         cmake --build build --target launcher -j 4
     } else {
-        cmake --build build --target launcher test_vnc_display_pipeline test_drm_discovery_cancellation test_runtime_storage_config test_tap_dhcp_server -j 4
+        cmake --build build --target launcher test_vnc_display_pipeline test_drm_discovery_cancellation test_runtime_storage_config test_tap_dhcp_server test_photos_upload_monitor test_shared_display_receiver -j 4
     }
     if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
 
@@ -102,7 +105,7 @@ try {
     & cmake --build $noLoggingBuild --target launcher -j 4
     if ($LASTEXITCODE -ne 0) { throw 'No-logging launcher build failed.' }
     if (-not $SkipTests) {
-        foreach ($test in @('test_vnc_display_pipeline','test_drm_discovery_cancellation','test_runtime_storage_config','test_tap_dhcp_server')) {
+        foreach ($test in @('test_vnc_display_pipeline','test_drm_discovery_cancellation','test_runtime_storage_config','test_tap_dhcp_server','test_photos_upload_monitor','test_shared_display_receiver')) {
             $testPath = Join-Path $repo "build/tests/$test.exe"
             & $testPath
             if ($LASTEXITCODE -ne 0) { throw "Regression test failed: $test" }
@@ -126,7 +129,12 @@ try {
     Copy-PeDependencyClosure $qemu $qemuDir
     Copy-Item -LiteralPath (Join-Path $mingwBin 'qemu-img.exe') -Destination (Join-Path $qemuDir 'qemu-img.exe')
     Copy-PeDependencyClosure (Join-Path $qemuDir 'qemu-img.exe') $qemuDir
-    Get-ChildItem -LiteralPath (Join-Path $qemuRoot 'pc-bios') -Force |
+    $biosSource = if (Test-Path -LiteralPath (Join-Path $qemuRoot 'pc-bios/edk2-aarch64-code.fd')) {
+        Join-Path $qemuRoot 'pc-bios'
+    } else {
+        'Z:/Projects/CustomAndroidQEMU/build/pc-bios'
+    }
+    Get-ChildItem -LiteralPath $biosSource -Force |
         Copy-Item -Destination $biosDir -Recurse
     foreach ($firmware in @('efi-virtio.rom','pxe-virtio.rom')) {
         $firmwareSource = Join-Path 'C:/msys64/mingw64/share/qemu' $firmware
@@ -165,7 +173,7 @@ try {
     if (Test-Path -LiteralPath (Join-Path $repo 'build/launcher/notification_bridge')) {
         Copy-Item -LiteralPath (Join-Path $repo 'build/launcher/notification_bridge') -Destination $candidate -Recurse
     }
-    foreach ($name in @('kernel_virtio_gpu.img','virt_virtio_gpu_4core.dtb','boot_ramdisk_phase813_optimized.gz')) {
+    foreach ($name in @('kernel_virtio_gpu.img','virt_virtio_gpu_4core.dtb','virt_virtio_gpu_6core.dtb','virt_virtio_gpu_7core.dtb','virt_virtio_gpu_8core.dtb','boot_ramdisk_phase813_optimized.gz')) {
         if (-not (Test-Path -LiteralPath (Join-Path $bootAssets $name))) { throw "Missing stable boot asset: $name" }
     }
 
@@ -177,6 +185,9 @@ try {
         virtio_gpu_kernel = @{path='Z:/Projects/qemu_work/boot_assets/phase813_optimized/kernel_virtio_gpu.img'; purpose='Verified VirtIO-GPU kernel'; required=$true; sha256=(Get-FileHash (Join-Path $bootAssets 'kernel_virtio_gpu.img') -Algorithm SHA256).Hash; architecture='ARM64 Android 13'; compatibility_group='phase813-optimized'}
         virtio_gpu_ramdisk = @{path='Z:/Projects/qemu_work/boot_assets/phase813_optimized/boot_ramdisk_phase813_optimized.gz'; purpose='Phase 8.13 optimized no-overlay ramdisk'; required=$true; sha256=(Get-FileHash (Join-Path $bootAssets 'boot_ramdisk_phase813_optimized.gz') -Algorithm SHA256).Hash; architecture='ARM64 Android 13'; compatibility_group='phase813-optimized'}
         virtio_gpu_dtb = @{path='Z:/Projects/qemu_work/boot_assets/phase813_optimized/virt_virtio_gpu_4core.dtb'; purpose='Matching four-core VirtIO-GPU device tree'; required=$true; sha256=(Get-FileHash (Join-Path $bootAssets 'virt_virtio_gpu_4core.dtb') -Algorithm SHA256).Hash; architecture='ARM64 Android 13'; compatibility_group='phase813-optimized'}
+        virtio_gpu_dtb_6core = @{path='Z:/Projects/qemu_work/boot_assets/phase813_optimized/virt_virtio_gpu_6core.dtb'; purpose='Matching six-core VirtIO-GPU device tree'; required=$true; sha256=(Get-FileHash (Join-Path $bootAssets 'virt_virtio_gpu_6core.dtb') -Algorithm SHA256).Hash; architecture='ARM64 Android 13'; compatibility_group='phase813-optimized'}
+        virtio_gpu_dtb_7core = @{path='Z:/Projects/qemu_work/boot_assets/phase813_optimized/virt_virtio_gpu_7core.dtb'; purpose='Matching seven-core VirtIO-GPU device tree (N+1 split)'; required=$true; sha256=(Get-FileHash (Join-Path $bootAssets 'virt_virtio_gpu_7core.dtb') -Algorithm SHA256).Hash; architecture='ARM64 Android 13'; compatibility_group='phase813-optimized'}
+        virtio_gpu_dtb_8core = @{path='Z:/Projects/qemu_work/boot_assets/phase813_optimized/virt_virtio_gpu_8core.dtb'; purpose='Matching eight-core VirtIO-GPU device tree'; required=$true; sha256=(Get-FileHash (Join-Path $bootAssets 'virt_virtio_gpu_8core.dtb') -Algorithm SHA256).Hash; architecture='ARM64 Android 13'; compatibility_group='phase813-optimized'}
         persistent_storage = @{path="$storageRoot/overlays/persistantStorage.qcow2"; purpose='Normal persistent Android writable overlay'; required=$true; sha256='external; never copied or rewritten by deployment'; architecture='QCOW2 ARM64 Android 13'; compatibility_group='phase712x-phase813-optimized'}
         emmc_base = @{path='Z:/Projects/qemu_work/emmc.img'; purpose='Read-only eMMC backing image'; required=$true; sha256='external; backing chain preserved'; architecture='raw ARM64 Android 13'; compatibility_group='phase712x-phase813-optimized'}
         rom_boot_image = @{path='roms/PixelExperience_violet-13.0-20240127-0711-OFFICIAL/boot.img'; purpose='Selected ROM boot image'; required=$true; sha256=(Get-FileHash (Join-Path $romDir 'boot.img') -Algorithm SHA256).Hash; architecture='ARM64 Android 13'; compatibility_group='violet-13.0-20240127'}
@@ -188,14 +199,18 @@ try {
     $manifestJson = @{schema_version=1; generated_utc=[DateTime]::UtcNow.ToString('o'); assets=$assets} |
         ConvertTo-Json -Depth 8
     [IO.File]::WriteAllText((Join-Path $candidate 'runtime_assets.json'), $manifestJson, $jsonEncoding)
-    @{
-        qemu_path='runtime/qemu/bin/qemu-system-aarch64.exe'
-        graphics_mode='angle_d3d11'
-        cpu_cores=4
-        mttcg_enabled=$true
-        tb_size=2048
-    } | ConvertTo-Json -Depth 4 | ForEach-Object {
-        [IO.File]::WriteAllText((Join-Path $candidate 'settings.json'), $_, $jsonEncoding)
+    if (-not (Test-Path -LiteralPath (Join-Path $candidate 'settings.json'))) {
+        @{
+            qemu_path='runtime/qemu/bin/qemu-system-aarch64.exe'
+            graphics_mode='angle_d3d11'
+            cpu_cores=7
+            memory_mb=4096
+            split_display_core=$true
+            mttcg_enabled=$true
+            tb_size=1024
+        } | ConvertTo-Json -Depth 4 | ForEach-Object {
+            [IO.File]::WriteAllText((Join-Path $candidate 'settings.json'), $_, $jsonEncoding)
+        }
     }
 
     $hash = (Get-FileHash $qemu -Algorithm SHA256).Hash

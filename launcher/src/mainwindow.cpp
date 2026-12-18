@@ -90,16 +90,17 @@ void populateGraphicsCombo(QComboBox *combo) {
 void populateCoresCombo(QComboBox *combo) {
   combo->addItem("1 Core (Single)", 1);
   combo->addItem("2 Cores (PSCI SMP)", 2);
-  combo->addItem("4 Cores (Recommended)", 4);
-  combo->addItem("6 Cores (Balanced)", 6);
-  combo->addItem("8 Cores (Octa)", 8);
+  combo->addItem("4 Cores (Balanced)", 4);
+  combo->addItem("6 Cores (6+1 Split)", 6);
+  combo->addItem("7 Cores (7+1 Split Recommended)", 7);
+  combo->addItem("8 Cores (All-Core)", 8);
 }
 
 void populateResolutionCombo(QComboBox *combo) {
   combo->addItem("720x1560 (HD+ Native, 293 dpi)", "720x1560");
   combo->addItem("540x1170 (qHD+ ~44% fewer px, 220 dpi)", "540x1170");
   combo->addItem("480x1040 (~56% fewer px, 195 dpi)", "480x1040");
-  combo->addItem("360x780 (~75% fewer px, 147 dpi)", "360x780");
+  combo->addItem("360x780 (~75% fewer px, 160 dpi)", "360x780");
 }
 
 QString resolvedQemuImgPath() {
@@ -270,30 +271,52 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
           &DisplayViewport::updateFramebuffer);
   connect(m_vmManager, &VmManager::frameBufferReady, m_displayViewport,
           &DisplayViewport::updateFramebufferBytes);
+  connect(m_vmManager, &VmManager::sharedD3dFrameReady, m_displayViewport,
+          &DisplayViewport::updateSharedD3DFrame);
+  connect(m_displayViewport, &DisplayViewport::zeroCopyStatusChanged, m_vmManager,
+          &VmManager::confirmSharedD3DZeroCopy);
   connect(m_displayViewport, &DisplayViewport::pointerEvent, m_vmManager,
           &VmManager::sendPointerEvent);
   connect(m_displayViewport, &DisplayViewport::keyEvent, m_vmManager,
           &VmManager::sendKeyEvent);
-  connect(m_displayViewport, &DisplayViewport::fpsUpdated, this,
-          [this](double fps, int) {
+  connect(m_displayViewport, &DisplayViewport::telemetryUpdated, this,
+          [this](double guestFps, double outputFps, int fgMode, bool zeroCopy, int) {
             if (m_displayFpsLabel && m_displayViewport) {
               const QSize fb = m_displayViewport->framebufferSize();
-              m_displayFpsLabel->setText(
-                  QStringLiteral("%1 FPS · %2")
-                      .arg(fps, 0, 'f', 1)
-                      .arg(m_displayViewport->isHardwareAccelerated()
-                               ? QStringLiteral("GL")
-                               : QStringLiteral("SW")));
+              const QString backendTag =
+                  zeroCopy
+                      ? QStringLiteral("D3D11")
+                      : (m_displayViewport->isHardwareAccelerated()
+                             ? QStringLiteral("RHI")
+                             : QStringLiteral("SW"));
+              QString text;
+              if (fgMode > 0 && zeroCopy) {
+                text = QStringLiteral("%1→%2 FPS · %3x FG · %4")
+                           .arg(guestFps, 0, 'f', 0)
+                           .arg(outputFps, 0, 'f', 0)
+                           .arg(fgMode == 2 ? 3 : 2)
+                           .arg(backendTag);
+              } else if (fgMode > 0) {
+                text = QStringLiteral("%1 FPS · %2x FG · %3")
+                           .arg(outputFps, 0, 'f', 1)
+                           .arg(fgMode == 2 ? 3 : 2)
+                           .arg(backendTag);
+              } else {
+                text = QStringLiteral("%1 FPS · %2")
+                           .arg(outputFps, 0, 'f', 1)
+                           .arg(backendTag);
+              }
+              m_displayFpsLabel->setText(text);
               StudioTheme::setPillTone(m_displayFpsLabel,
-                                       fps > 1.0 ? StudioTheme::PillTone::Green
-                                                 : StudioTheme::PillTone::Gray);
+                                       outputFps > 1.0 ? StudioTheme::PillTone::Green
+                                                       : StudioTheme::PillTone::Gray);
               if (m_displayResPill && fb.width() > 0 && fb.height() > 0) {
                 m_displayResPill->setText(QStringLiteral("%1 × %2").arg(fb.width()).arg(fb.height()));
               }
             }
             if (m_detachedDisplayWindow && m_displayViewport) {
               m_detachedDisplayWindow->updateTelemetry(
-                  fps, m_displayViewport->framebufferSize(),
+                  outputFps, m_displayViewport->framebufferSize(),
                   m_displayViewport->isHardwareAccelerated());
             }
           });
@@ -327,39 +350,62 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     triggerNavigationPathsForEvent(QStringLiteral("after_boot"));
   });
 
-  connect(m_vmManager, &VmManager::guestProcessSnapshotReady, this,
+  connect(m_vmManager, &VmManager::guestSystemSnapshotReady, this,
           [this](const QString &rawOutput) {
-            QList<AndroidTaskManager::ProcessEntry> parsed;
             qint64 totalKb = 0, availKb = 0;
-            QString load;
-            if (!AndroidTaskManager::parseProcStatSnapshot(rawOutput, totalKb, availKb, load, parsed))
-              return;
-            const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
-            const double dtSec = (m_displayLastSampleMs > 0 && nowMs > m_displayLastSampleMs)
-                ? static_cast<double>(nowMs - m_displayLastSampleMs) / 1000.0
-                : 0.0;
-            QHash<int, quint64> nextJiffies;
-            double totalCpu = 0.0;
-            for (const auto &entry : parsed) {
-              nextJiffies.insert(entry.pid, entry.cpuJiffies);
-              if (dtSec > 0.05 && m_displayPrevJiffies.contains(entry.pid)) {
-                const quint64 prev = m_displayPrevJiffies.value(entry.pid);
-                if (entry.cpuJiffies >= prev) {
-                  totalCpu += static_cast<double>(entry.cpuJiffies - prev) / dtSec;
+            bool hasCpu = false;
+            quint64 busyJiffies = 0, totalJiffies = 0;
+            const QStringList lines = rawOutput.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+            for (const QString &line : lines) {
+              const QString t = line.trimmed();
+              if (t.startsWith(QStringLiteral("MEM "))) {
+                const QStringList parts = t.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+                if (parts.size() >= 3) {
+                  totalKb = parts[1].toLongLong();
+                  availKb = parts[2].toLongLong();
+                }
+              } else if (t.startsWith(QStringLiteral("CPU "))) {
+                const QStringList parts = t.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+                if (parts.size() >= 5) {
+                  const quint64 cu = parts[1].toULongLong();
+                  const quint64 cn = parts[2].toULongLong();
+                  const quint64 cs = parts[3].toULongLong();
+                  const quint64 ci = parts[4].toULongLong();
+                  const quint64 cw = parts.size() > 5 ? parts[5].toULongLong() : 0;
+                  const quint64 cr = parts.size() > 6 ? parts[6].toULongLong() : 0;
+                  const quint64 cso = parts.size() > 7 ? parts[7].toULongLong() : 0;
+                  const quint64 cst = parts.size() > 8 ? parts[8].toULongLong() : 0;
+                  busyJiffies = cu + cn + cs + cr + cso + cst;
+                  totalJiffies = busyJiffies + ci + cw;
+                  hasCpu = true;
                 }
               }
             }
-            m_displayPrevJiffies = std::move(nextJiffies);
-            m_displayLastSampleMs = nowMs;
-            const int vcpus = qMax(1, core::ConfigManager::getCpuCores());
-            const double cpuNorm = std::clamp(totalCpu / static_cast<double>(vcpus), 0.0, 100.0);
-            m_displayCpuHistory.append(cpuNorm);
-            if (m_displayCpuHistory.size() > 60) m_displayCpuHistory.removeFirst();
-
-            if (m_displayCpuNowLabel)
-              m_displayCpuNowLabel->setText(QStringLiteral("%1%").arg(cpuNorm, 0, 'f', 1));
-            if (m_displayCpuSpark)
-              m_displayCpuSpark->setSamples(m_displayCpuHistory, 100.0);
+            if (!hasCpu && totalKb <= 0) {
+              return;
+            }
+            double cpuNorm = 0.0;
+            bool haveSample = false;
+            if (hasCpu) {
+              if (m_displayPrevTotalJiffies > 0 &&
+                  totalJiffies > m_displayPrevTotalJiffies &&
+                  busyJiffies >= m_displayPrevBusyJiffies) {
+                const double dBusy = static_cast<double>(busyJiffies - m_displayPrevBusyJiffies);
+                const double dTot = static_cast<double>(totalJiffies - m_displayPrevTotalJiffies);
+                cpuNorm = std::clamp((100.0 * dBusy) / dTot, 0.0, 100.0);
+                haveSample = true;
+              }
+              m_displayPrevBusyJiffies = busyJiffies;
+              m_displayPrevTotalJiffies = totalJiffies;
+            }
+            if (haveSample) {
+              m_displayCpuHistory.append(cpuNorm);
+              if (m_displayCpuHistory.size() > 60) m_displayCpuHistory.removeFirst();
+              if (m_displayCpuNowLabel)
+                m_displayCpuNowLabel->setText(QStringLiteral("%1%").arg(cpuNorm, 0, 'f', 1));
+              if (m_displayCpuSpark)
+                m_displayCpuSpark->setSamples(m_displayCpuHistory, 100.0);
+            }
             if (totalKb > 0) {
               const double totGb = static_cast<double>(totalKb) / (1024.0 * 1024.0);
               const double usedGb = static_cast<double>(qMax<qint64>(0, totalKb - availKb)) / (1024.0 * 1024.0);
@@ -379,7 +425,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
         m_vmManager->getPipelineManager() &&
         static_cast<int>(m_vmManager->getPipelineManager()->getContext().currentState) >=
             static_cast<int>(BootState::USERSPACE_STARTING)) {
-      m_vmManager->requestGuestProcessSnapshot();
+      m_vmManager->requestGuestSystemSnapshot();
     }
   });
 
@@ -635,7 +681,7 @@ void MainWindow::switchToPage(int index) {
   } else if (index == 1) {
     if (m_displayTelemetryTimer && m_vmManager && m_vmManager->isVmRunning()) {
       m_displayTelemetryTimer->start();
-      m_vmManager->requestGuestProcessSnapshot();
+      m_vmManager->requestGuestSystemSnapshot();
     }
   } else if (index == 2) {
     loadRomsList();
@@ -717,6 +763,15 @@ void MainWindow::setupDisplayPage() {
 
   m_displayFpsLabel = StudioTheme::makePill(QStringLiteral("0.0 FPS · SW"), StudioTheme::PillTone::Gray, toolbarCard);
   barLay->addWidget(m_displayFpsLabel);
+
+  m_displayFrameGenCombo = new QComboBox(toolbarCard);
+  m_displayFrameGenCombo->addItem(QStringLiteral("FG: Off"), 0);
+  m_displayFrameGenCombo->addItem(QStringLiteral("FG: 2x"), 1);
+  m_displayFrameGenCombo->addItem(QStringLiteral("FG: 3x"), 2);
+  m_displayFrameGenCombo->setToolTip(QStringLiteral("Host GPU optical-flow frame generation (Off / 2x / 3x)"));
+  connect(m_displayFrameGenCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+          this, &MainWindow::onFrameGenModeChanged);
+  barLay->addWidget(m_displayFrameGenCombo);
 
   barLay->addStretch();
 
@@ -2272,6 +2327,9 @@ void MainWindow::onVmStateChanged(bool running) {
                         syncError.toStdString());
     }
   }
+  if (!running && m_displayViewport) {
+    m_displayViewport->clearSharedD3DState();
+  }
   if (!running && m_notificationBridge) {
     m_notificationBridge->stop();
   }
@@ -2856,6 +2914,21 @@ void MainWindow::setupSettingsPage() {
   connect(m_mttcgCheckBox, &QCheckBox::toggled, this, &MainWindow::onMttcgToggled);
   computeLay->addWidget(StudioTheme::makeSettingRow(
       QStringLiteral("Multi-threaded TCG"), QStringLiteral("One host execution thread per vCPU where supported"), m_mttcgCheckBox, computeCard));
+
+  m_splitDisplayCoreCheckBox = new StudioTheme::StudioSwitch(QString(), computeCard);
+  connect(m_splitDisplayCoreCheckBox, &QCheckBox::toggled, this, &MainWindow::onSplitDisplayCoreToggled);
+  computeLay->addWidget(StudioTheme::makeSettingRow(
+      QStringLiteral("Split Display Core (N + 1)"), QStringLiteral("Pin N TCG translation threads on dedicated cores and isolate 1 core solely for Display/VirGL"), m_splitDisplayCoreCheckBox, computeCard));
+
+  m_settingsTbSizeCombo = new QComboBox(computeCard);
+  m_settingsTbSizeCombo->addItem(QStringLiteral("512 MB"), 512);
+  m_settingsTbSizeCombo->addItem(QStringLiteral("1024 MB (Recommended)"), 1024);
+  m_settingsTbSizeCombo->addItem(QStringLiteral("2048 MB"), 2048);
+  m_settingsTbSizeCombo->setToolTip(QStringLiteral("QEMU JIT translation block cache size (applied on next launch)"));
+  connect(m_settingsTbSizeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+          this, &MainWindow::onTbSizeChanged);
+  computeLay->addWidget(StudioTheme::makeSettingRow(
+      QStringLiteral("JIT code cache"), QStringLiteral("QEMU TCG translation buffer size (tb-size)"), m_settingsTbSizeCombo, computeCard));
   vmLay->addWidget(computeCard);
 
   QVBoxLayout *bootRtLay = nullptr;
@@ -2902,6 +2975,15 @@ void MainWindow::setupSettingsPage() {
   connect(m_settingsResolutionCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &MainWindow::onDisplayResolutionChanged);
   gfxCardLay->addWidget(StudioTheme::makeSettingRow(
       QStringLiteral("Resolution"), QStringLiteral("Guest display resolution (upscaled in viewport)"), m_settingsResolutionCombo, gfxCard));
+
+  m_settingsFrameGenCombo = new QComboBox(gfxCard);
+  m_settingsFrameGenCombo->addItem(QStringLiteral("Off (Native Guest FPS)"), 0);
+  m_settingsFrameGenCombo->addItem(QStringLiteral("2x Optical Flow"), 1);
+  m_settingsFrameGenCombo->addItem(QStringLiteral("3x Optical Flow"), 2);
+  connect(m_settingsFrameGenCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+          this, &MainWindow::onFrameGenModeChanged);
+  gfxCardLay->addWidget(StudioTheme::makeSettingRow(
+      QStringLiteral("Frame generation"), QStringLiteral("Host RTX GPU motion-compensated smoothing"), m_settingsFrameGenCombo, gfxCard));
 
   m_disableAnimationsCheckBox = new StudioTheme::StudioSwitch(QString(), gfxCard);
   connect(m_disableAnimationsCheckBox, &QCheckBox::toggled, this, &MainWindow::onDisableAnimationsToggled);
@@ -3382,6 +3464,13 @@ void MainWindow::onMttcgToggled(bool checked) {
   updateDashboardStats();
 }
 
+void MainWindow::onSplitDisplayCoreToggled(bool checked) {
+  core::ConfigManager::setSplitDisplayCore(checked);
+  LOG_LAUNCHER_INFO("Split Display Core (N+1) set to: {}", checked);
+  updateLaunchSummary();
+  updateDashboardStats();
+}
+
 void MainWindow::onNetworkBackendChanged(int index) {
   if (!m_settingsNetworkCombo || index < 0) return;
   const std::string backend =
@@ -3432,6 +3521,31 @@ void MainWindow::onMemoryChanged(int index) {
 
   updateLaunchSummary();
   updateDashboardStats();
+}
+
+void MainWindow::onTbSizeChanged(int index) {
+  if (!m_settingsTbSizeCombo || index < 0) return;
+  const int tbMb = m_settingsTbSizeCombo->itemData(index).toInt();
+  core::ConfigManager::setTcgTbSizeMb(tbMb);
+  LOG_LAUNCHER_INFO("TCG tb_size set to {} MiB", tbMb);
+  updateLaunchSummary();
+}
+
+void MainWindow::onFrameGenModeChanged(int index) {
+  QComboBox* senderCombo = qobject_cast<QComboBox*>(sender());
+  if (!senderCombo || index < 0) return;
+  const int fgMode = std::clamp(senderCombo->itemData(index).toInt(), 0, 2);
+  core::ConfigManager::setFrameGenMode(fgMode);
+  for (QComboBox* combo : {m_displayFrameGenCombo, m_settingsFrameGenCombo}) {
+    if (!combo || combo == senderCombo) continue;
+    QSignalBlocker blocker(combo);
+    const int idx = combo->findData(fgMode);
+    if (idx >= 0) combo->setCurrentIndex(idx);
+  }
+  if (m_displayViewport) {
+    m_displayViewport->setFrameGenMode(
+        static_cast<DisplayViewport::FrameGenMode>(fgMode));
+  }
 }
 
 void MainWindow::onRebootVmClicked() {
@@ -4106,6 +4220,15 @@ void MainWindow::syncHardwareControlsFromConfig() {
 
   setComboByData(m_settingsRamCombo,
                  core::ConfigManager::getMemoryMb());
+  setComboByData(m_settingsTbSizeCombo,
+                 core::ConfigManager::getTcgTbSizeMb());
+  const int fgMode = core::ConfigManager::getFrameGenMode();
+  setComboByData(m_displayFrameGenCombo, fgMode);
+  setComboByData(m_settingsFrameGenCombo, fgMode);
+  if (m_displayViewport) {
+    m_displayViewport->setFrameGenMode(
+        static_cast<DisplayViewport::FrameGenMode>(fgMode));
+  }
   setComboByData(m_settingsNetworkCombo,
                  QString::fromStdString(core::ConfigManager::getNetworkBackend()));
   if (m_tapAdapterNameEdit) {
@@ -4140,6 +4263,11 @@ void MainWindow::syncHardwareControlsFromConfig() {
     QSignalBlocker blocker(m_mttcgCheckBox);
     m_mttcgCheckBox->setChecked(mttcg);
     m_mttcgCheckBox->setEnabled(cores > 1 && !m_vmManager->isVmRunning());
+  }
+  if (m_splitDisplayCoreCheckBox) {
+    QSignalBlocker blocker(m_splitDisplayCoreCheckBox);
+    m_splitDisplayCoreCheckBox->setChecked(core::ConfigManager::getSplitDisplayCore());
+    m_splitDisplayCoreCheckBox->setEnabled(!m_vmManager->isVmRunning());
   }
 
   if (m_displayResPill) {
@@ -4179,6 +4307,8 @@ void MainWindow::setHardwareControlsEnabled(bool enabled) {
     m_disableAnimationsCheckBox->setEnabled(enabled);
   if (m_settingsRamCombo)
     m_settingsRamCombo->setEnabled(enabled);
+  if (m_settingsTbSizeCombo)
+    m_settingsTbSizeCombo->setEnabled(enabled);
   if (m_settingsNetworkCombo)
     m_settingsNetworkCombo->setEnabled(enabled);
   if (m_tapAdapterNameEdit)
@@ -4193,6 +4323,8 @@ void MainWindow::setHardwareControlsEnabled(bool enabled) {
   if (m_mttcgCheckBox)
     m_mttcgCheckBox->setEnabled(enabled &&
                                 core::ConfigManager::getCpuCores() > 1);
+  if (m_splitDisplayCoreCheckBox)
+    m_splitDisplayCoreCheckBox->setEnabled(enabled);
 }
 
 void MainWindow::updateLaunchSummary() {

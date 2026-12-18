@@ -7,6 +7,7 @@ add_library(qemu_backend STATIC
     include/qemu_backend/qemu_cpu_wake_backend.h
     include/qemu_backend/smc_interceptor.h
     include/qemu_backend/vnc_frame_receiver.h
+    include/qemu_backend/shared_display_receiver.h
     include/qemu_backend/tap_dhcp_server.h
     src/qemu_detector.cpp
     src/qemu_arguments.cpp
@@ -15,6 +16,7 @@ add_library(qemu_backend STATIC
     src/qemu_cpu_wake_backend.cpp
     src/smc_interceptor.cpp
     src/vnc_frame_receiver.cpp
+    src/shared_display_receiver.cpp
     src/tap_dhcp_server.cpp
 )
 

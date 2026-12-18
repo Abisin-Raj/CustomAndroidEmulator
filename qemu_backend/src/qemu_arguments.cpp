@@ -45,8 +45,13 @@ QStringList QemuArguments::build(const QemuConfigParameters& params) {
     }
 
     args << "-M" << QString::fromStdString(params.machine);
+    const int tbSizeMb = (params.tcgTbSizeMb >= 256 && params.tcgTbSizeMb <= 4096)
+                             ? params.tcgTbSizeMb
+                             : 1024;
     if (params.enableMttcg && !params.smp.empty() && params.smp != "1") {
-        args << "-accel" << "tcg,thread=multi,tb-size=512";
+        args << "-accel" << QString("tcg,thread=multi,tb-size=%1").arg(tbSizeMb);
+    } else if (params.tcgTbSizeMb > 0) {
+        args << "-accel" << QString("tcg,tb-size=%1").arg(tbSizeMb);
     }
     args << "-cpu" << QString::fromStdString(params.cpu);
     if (!params.smp.empty()) {

@@ -391,6 +391,9 @@ int main(int argc, char **argv, char **envp) {
     if (access("/system_hw_init.rc", F_OK) == 0) {
         bind_override("/system_hw_init.rc", "/system/etc/init/hw/init.rc");
     }
+    if (access("/surfaceflinger.rc", F_OK) == 0) {
+        bind_override("/surfaceflinger.rc", "/system/etc/init/surfaceflinger.rc");
+    }
     /* Ensure HALs restart if hwservicemanager ever restarts (prevents startMemtrackProxyService Watchdog) */
     bind_override("/hwservicemanager.rc", "/system/etc/init/hwservicemanager.rc");
 

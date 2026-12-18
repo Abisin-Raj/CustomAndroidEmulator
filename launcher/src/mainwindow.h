@@ -84,9 +84,12 @@ private slots:
     void onDisplayResolutionChanged(int index);
     void onDisableAnimationsToggled(bool checked);
     void onMttcgToggled(bool checked);
+    void onSplitDisplayCoreToggled(bool checked);
     void onNetworkBackendChanged(int index);
     void onTapAdapterNameChanged();
     void onMemoryChanged(int index);
+    void onTbSizeChanged(int index);
+    void onFrameGenModeChanged(int index);
     void onRebootVmClicked();
     void onLoggingSettingsChanged();
     void onBrowsePl011CaptureClicked();
@@ -216,6 +219,7 @@ private:
     QLabel* m_displaySubtitleLabel = nullptr;
     QComboBox* m_displayGraphicsCombo = nullptr;
     QComboBox* m_displayCoresCombo = nullptr;
+    QComboBox* m_displayFrameGenCombo = nullptr;
     QLabel* m_displayResPill = nullptr;
     QLabel* m_displayFpsLabel = nullptr;
     QPushButton* m_displayLaunchBtn = nullptr;
@@ -231,8 +235,8 @@ private:
     QLabel* m_displayMemPill = nullptr;
     QList<double> m_displayCpuHistory;
     QTimer* m_displayTelemetryTimer = nullptr;
-    QHash<int, quint64> m_displayPrevJiffies;
-    qint64 m_displayLastSampleMs = 0;
+    quint64 m_displayPrevBusyJiffies = 0;
+    quint64 m_displayPrevTotalJiffies = 0;
 
     QLabel* m_inspectStatePill = nullptr;
     QLabel* m_inspectKeyLabel = nullptr;
@@ -307,8 +311,10 @@ private:
     QComboBox* m_settingsGraphicsCombo = nullptr;
     QComboBox* m_settingsCoresCombo = nullptr;
     QComboBox* m_settingsResolutionCombo = nullptr;
+    QComboBox* m_settingsFrameGenCombo = nullptr;
     QCheckBox* m_disableAnimationsCheckBox = nullptr;
     QComboBox* m_settingsRamCombo = nullptr;
+    QComboBox* m_settingsTbSizeCombo = nullptr;
     QComboBox* m_settingsNetworkCombo = nullptr;
     QLineEdit* m_tapAdapterNameEdit = nullptr;
     QComboBox* m_settingsSnapshotCombo = nullptr;
@@ -321,6 +327,7 @@ private:
     QLineEdit* m_pl011CapturePathEdit = nullptr;
     QPushButton* m_browsePl011CaptureBtn = nullptr;
     QCheckBox* m_mttcgCheckBox = nullptr;
+    QCheckBox* m_splitDisplayCoreCheckBox = nullptr;
     QLabel* m_settingsBootStrategyLabel = nullptr;
     QPushButton* m_rebootVmBtn = nullptr;
     QString m_activeRomName;

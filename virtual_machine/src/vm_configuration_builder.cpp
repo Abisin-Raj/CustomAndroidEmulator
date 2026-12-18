@@ -97,6 +97,8 @@ VmLaunchOptions VmLaunchOptions::fromSettings() {
     opts.networkBackend = core::ConfigManager::getNetworkBackend();
     opts.tapAdapterName = core::ConfigManager::getTapAdapterName();
     opts.enableMttcg = core::ConfigManager::getMttcgEnabled();
+    opts.splitDisplayCore = core::ConfigManager::getSplitDisplayCore();
+    opts.tcgTbSizeMb = core::ConfigManager::getTcgTbSizeMb();
     opts.snapshotOverlayPath = core::ConfigManager::getSelectedSnapshotOverlay();
     opts.snapshotName = core::ConfigManager::getSelectedSnapshotName();
     opts.coldBoot = (opts.snapshotOverlayPath == "__cold_boot__");
@@ -178,6 +180,9 @@ QemuConfigParameters VmConfigurationBuilder::build(
     params.machine = "virt,gic-version=3";
     params.smp = std::to_string(cores);
     params.enableMttcg = options.enableMttcg && (cores > 1);
+    params.tcgTbSizeMb = (options.tcgTbSizeMb >= 256 && options.tcgTbSizeMb <= 4096)
+                             ? options.tcgTbSizeMb
+                             : 1024;
     params.memory = std::to_string(options.memoryMb);
     params.enableBalloon = (options.memoryMb >= 2048);
     params.nographic = false;
@@ -293,6 +298,22 @@ QemuConfigParameters VmConfigurationBuilder::build(
                 params.dtbPath = selected8;
             } else {
                 LOG_QEMU_WARN("VmConfigurationBuilder: Requested {} vCPUs but virt_virtio_gpu_8core.dtb was not found; falling back to {}",
+                              cores, virtioDtb);
+                params.dtbPath = virtioDtb;
+            }
+        } else if (cores == 7) {
+            const std::string virtioDtb7Sibling =
+                QDir(QFileInfo(QString::fromStdString(virtioDtb)).dir())
+                    .filePath(QStringLiteral("virt_virtio_gpu_7core.dtb"))
+                    .toStdString();
+            const std::string selected7 = firstExistingPath({
+                virtioDtb7Sibling,
+                "Z:/Projects/qemu_work/virt_virtio_gpu_7core.dtb"
+            });
+            if (!selected7.empty()) {
+                params.dtbPath = selected7;
+            } else {
+                LOG_QEMU_WARN("VmConfigurationBuilder: Requested {} vCPUs but virt_virtio_gpu_7core.dtb was not found; falling back to {}",
                               cores, virtioDtb);
                 params.dtbPath = virtioDtb;
             }
@@ -437,9 +458,9 @@ QemuConfigParameters VmConfigurationBuilder::build(
     params.logging.pl011CapturePath = options.logging.pl011CapturePath;
 
     if (isDrmMode) {
-        params.cmdline = "rdinit=/init nokaslr norandmaps androidboot.bootdevice=7c4000.sdhci console=ttyAMA0,115200 earlycon=pl011,0x09000000 printk.devkmsg=on androidboot.mode=normal androidboot.bootmode=normal androidboot.force_normal_boot=1 androidboot.debug_level=0x4f4c androidboot.selinux=permissive enforcing=0 androidboot.crypto_state=unencrypted androidboot.hardware=qcom androidboot.hardware.platform=sm6150 ro.crypto.state=unencrypted";
+        params.cmdline = "rdinit=/init nokaslr norandmaps androidboot.bootdevice=7c4000.sdhci console=ttyAMA0,115200 earlycon=pl011,0x09000000 printk.devkmsg=on androidboot.mode=normal androidboot.bootmode=normal androidboot.force_normal_boot=1 androidboot.debug_level=0x4f4c androidboot.selinux=permissive enforcing=0 androidboot.crypto_state=unencrypted androidboot.hardware=qcom androidboot.hardware.platform=sm6150 ro.crypto.state=unencrypted audit=0";
     } else {
-        params.cmdline = "init=/init nokaslr norandmaps androidboot.bootdevice=7c4000.sdhci console=ttyAMA0,115200 printk.devkmsg=on androidboot.debug_level=0x4f4c androidboot.selinux=permissive enforcing=0 androidboot.crypto_state=unencrypted androidboot.hardware=qcom androidboot.hardware.platform=sm6150 ro.crypto.state=unencrypted";
+        params.cmdline = "init=/init nokaslr norandmaps androidboot.bootdevice=7c4000.sdhci console=ttyAMA0,115200 printk.devkmsg=on androidboot.debug_level=0x4f4c androidboot.selinux=permissive enforcing=0 androidboot.crypto_state=unencrypted androidboot.hardware=qcom androidboot.hardware.platform=sm6150 ro.crypto.state=unencrypted audit=0";
     }
 
     return params;

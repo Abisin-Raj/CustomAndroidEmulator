@@ -16,6 +16,8 @@ struct VmLaunchOptions {
     std::string networkBackend = "user";
     std::string tapAdapterName = "OpenVPN TAP-Windows6";
     bool enableMttcg = true;                  // -accel tcg,thread=multi when cpuCores > 1
+    bool splitDisplayCore = true;             // N+1 split: N translation cores + 1 Display core
+    int tcgTbSizeMb = 1024;                   // TCG JIT translation block cache size in MiB
     bool coldBoot = false;                    // Force cold boot instead of -loadvm
     bool persistentMode = true;               // Use the configured storage directory across runs
     bool nativeSdSharingEnabled = false;

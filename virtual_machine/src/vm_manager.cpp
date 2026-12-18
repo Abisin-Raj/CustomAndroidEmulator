@@ -43,8 +43,10 @@
 #include <QPointer>
 #include <QElapsedTimer>
 #include <chrono>
+#include <cstdint>
 #include <deque>
 #include <fstream>
+#include <vector>
 #include <nlohmann/json.hpp>
 
 #ifdef Q_OS_WIN
@@ -230,15 +232,69 @@ void applyHostQemuLowResourceMode(qint64 pid, bool lowResource) {
     return;
   }
   SetPriorityClass(proc, lowResource ? BELOW_NORMAL_PRIORITY_CLASS
-                                     : NORMAL_PRIORITY_CLASS);
+                                     : HIGH_PRIORITY_CLASS);
+  PROCESS_POWER_THROTTLING_STATE pptState{};
+  pptState.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+  if (lowResource) {
+    pptState.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+    pptState.StateMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+  } else {
+    pptState.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED |
+                           PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+    pptState.StateMask = 0;
+  }
+  SetProcessInformation(proc, ProcessPowerThrottling, &pptState, sizeof(pptState));
   updateHostQemuCpuCap(proc, pid, lowResource);
   CloseHandle(proc);
   LOG_QEMU_INFO("VmManager: QEMU PID {} set to {} priority ({}).",
-                pid, lowResource ? "BelowNormal" : "Normal",
-                lowResource ? "CPU capped" : "CPU uncapped");
+                pid, lowResource ? "BelowNormal" : "High",
+                lowResource ? "CPU capped / EcoQoS on" : "CPU uncapped / EcoQoS off");
 #else
   Q_UNUSED(pid);
   Q_UNUSED(lowResource);
+#endif
+}
+
+void applyHostGuiSplitDisplayCore(bool enable) {
+#ifdef Q_OS_WIN
+  DWORD len = 0;
+  if (!GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &len) &&
+      GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
+    return;
+  }
+  std::vector<uint8_t> buf(len);
+  auto *ptr = reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buf.data());
+  if (!GetLogicalProcessorInformationEx(RelationProcessorCore, ptr, &len)) {
+    return;
+  }
+  KAFFINITY allMask = 0;
+  KAFFINITY displayMask = 0;
+  int coreCount = 0;
+  DWORD offset = 0;
+  while (offset < len) {
+    auto *cur = reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buf.data() + offset);
+    if (cur->Relationship == RelationProcessorCore && cur->Processor.GroupCount >= 1) {
+      const KAFFINITY m = cur->Processor.GroupMask[0].Mask;
+      if (m != 0 && cur->Processor.GroupMask[0].Group == 0) {
+        allMask |= m;
+        displayMask = m;
+        ++coreCount;
+      }
+    }
+    if (cur->Size == 0) break;
+    offset += cur->Size;
+  }
+  if (enable && coreCount >= 3 && displayMask != 0) {
+    SetThreadAffinityMask(GetCurrentThread(), displayMask);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    LOG_QEMU_INFO("VmManager: Host Display/FrameGen GUI thread pinned to dedicated core mask 0x{:X}.",
+                  static_cast<unsigned long long>(displayMask));
+  } else if (allMask != 0) {
+    SetThreadAffinityMask(GetCurrentThread(), allMask);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+  }
+#else
+  Q_UNUSED(enable);
 #endif
 }
 
@@ -250,21 +306,36 @@ VmManager::VmManager(QObject *parent)
       m_pipelineManager(new BootPipelineManager(m_dispatcher)),
       m_vncThread(new QThread(this)),
       m_vncReceiver(new qemu_backend::VncFrameReceiver(nullptr)),
+      m_sharedDisplayReceiver(new qemu_backend::SharedDisplayReceiver(this)),
       m_smcDispatcher(new firmware::SmcDispatcher()), m_isRunning(false) {
   m_displayFallbackTimer = new QTimer(this);
   m_displayFallbackTimer->setInterval(500);
   connect(m_displayFallbackTimer, &QTimer::timeout, this, [this]() {
+    if (!m_launcher || !m_launcher->isRunning()) {
+      if (m_displayFallbackTimer) {
+        m_displayFallbackTimer->stop();
+      }
+      return;
+    }
     if (m_displayBackend.load() != DisplayBackendState::Drm) return;
+    if (m_sharedDisplayReceiver &&
+        (m_sharedDisplayReceiver->isConsumerZeroCopyActive() ||
+         m_sharedDisplayReceiver->isActive())) {
+      return;
+    }
     const qint64 lastFrameMs = m_lastDrmFrameMs.load();
     const qint64 nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
     if (lastFrameMs > 0 && nowMs - lastFrameMs > 1500) {
       m_displayBackend.store(DisplayBackendState::Vnc);
+      if (m_vncReceiver && !m_lowResourceTrayMode) {
+        QMetaObject::invokeMethod(m_vncReceiver, "setPaused",
+                                  Qt::QueuedConnection, Q_ARG(bool, false));
+      }
       LOG_QEMU_WARN(
           "VmManager: DRM frames stalled; presentation returned to the connected VNC source.");
     }
   });
-  m_displayFallbackTimer->start();
   m_stopTimeoutTimer = new QTimer(this);
   m_stopTimeoutTimer->setSingleShot(true);
   connect(m_stopTimeoutTimer, &QTimer::timeout, this, [this]() {
@@ -336,6 +407,61 @@ VmManager::VmManager(QObject *parent)
               emit frameBufferReady(width, height, stride, pixels);
             }
           }, Qt::QueuedConnection);
+
+  connect(m_sharedDisplayReceiver,
+          &qemu_backend::SharedDisplayReceiver::d3dFrameAvailable,
+          this, [this]() {
+            qemu_backend::SharedD3DFrameInfo info;
+            if (!m_sharedDisplayReceiver ||
+                !m_sharedDisplayReceiver->takeLatestD3DFrame(info)) {
+              return;
+            }
+            m_lastDrmFrameMs.store(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch())
+                    .count());
+            if (m_pipelineManager && (info.width * info.height) > (640U * 480U)) {
+              m_pipelineManager->advanceToState(
+                  BootState::KERNEL_RUNNING, m_timer.elapsed() / 1000.0,
+                  "Guest kernel & D3D11 shared display active");
+            }
+            emit sharedD3dFrameReady(info);
+          },
+          Qt::QueuedConnection);
+
+  connect(m_sharedDisplayReceiver,
+          &qemu_backend::SharedDisplayReceiver::bgraFrameAvailable,
+          this, [this]() {
+            int w = 0, h = 0, stride = 0;
+            QByteArray pixels;
+            if (!m_sharedDisplayReceiver ||
+                !m_sharedDisplayReceiver->takeLatestBgraFrame(w, h, stride, pixels)) {
+              return;
+            }
+            m_lastDrmFrameMs.store(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch())
+                    .count());
+            if (m_sharedDisplayReceiver->isConsumerZeroCopyActive()) {
+              m_sharedDisplayReceiver->setConsumerZeroCopyActive(false);
+            }
+            if (m_displayBackend.load() != DisplayBackendState::Drm &&
+                !m_lowResourceTrayMode) {
+              m_displayBackend.store(DisplayBackendState::Drm);
+              if (m_vncReceiver) {
+                QMetaObject::invokeMethod(m_vncReceiver, "setPaused",
+                                          Qt::QueuedConnection,
+                                          Q_ARG(bool, true));
+              }
+            }
+            if (m_pipelineManager && (w * h) > (640 * 480)) {
+              m_pipelineManager->advanceToState(
+                  BootState::KERNEL_RUNNING, m_timer.elapsed() / 1000.0,
+                  "Guest kernel & shared memory display active");
+            }
+            emit frameBufferReady(w, h, stride, pixels);
+          },
+          Qt::QueuedConnection);
 }
 
 VmManager::~VmManager() {
@@ -927,10 +1053,26 @@ bool VmManager::startVm(const std::string &romName,
       m_guestSyncPort = configuredPort("CUSTOM_ANDROID_INPUT_SYNC_HOST_PORT", 7778);
     }
 
+    m_launcher->setExtraEnvironment(
+        QStringLiteral("CUSTOM_ANDROID_SPLIT_CORE"),
+        launchOptions.splitDisplayCore ? QStringLiteral("1") : QStringLiteral("0"));
+    if (m_sharedDisplayReceiver) {
+      if (!params.nographic && params.enableVnc) {
+        const QString shmName = m_sharedDisplayReceiver->start();
+        m_launcher->setExtraEnvironment(QStringLiteral("CUSTOM_ANDROID_SHM_DISPLAY"), shmName);
+      } else {
+        m_sharedDisplayReceiver->stop();
+        m_launcher->setExtraEnvironment(QStringLiteral("CUSTOM_ANDROID_SHM_DISPLAY"), QString());
+      }
+    }
+
     m_timer.start();
     LOG_QEMU_INFO("VmManager: Launching QEMU with display backend='{}', VNC={}, QMP={}",
                   params.displayDevice, params.enableVnc, params.enableQmp);
     if (!m_launcher->start(qemuPath, args)) {
+      if (m_sharedDisplayReceiver) {
+        m_sharedDisplayReceiver->stop();
+      }
       if (m_tapDhcpServer) {
         m_tapDhcpServer->stop();
       }
@@ -954,6 +1096,11 @@ bool VmManager::startVm(const std::string &romName,
     }
     LOG_QEMU_INFO("VmManager: QEMU process started {} ms after launch sequence began.",
                   m_timer.elapsed());
+    m_lastDrmFrameMs.store(0);
+    m_displayBackend.store(DisplayBackendState::Vnc);
+    if (m_displayFallbackTimer) {
+      m_displayFallbackTimer->start();
+    }
     m_storageLock = std::move(selectedStorageLock);
     m_liveFuseMounted = false;
     m_liveFuseBinaryPushed = false;
@@ -967,6 +1114,8 @@ bool VmManager::startVm(const std::string &romName,
     m_autoLaunchPhotosInFlight = false;
     m_autoLaunchPhotosAttempts = 0;
     m_lowResourceTrayMode = false;
+    applyHostQemuLowResourceMode(m_launcher->processId(), false);
+    applyHostGuiSplitDisplayCore(launchOptions.splitDisplayCore);
     m_displayPowerJarPushed = false;
     m_guestDisplayOff = false;
     m_displayPowerAttempted = false;
@@ -1156,6 +1305,18 @@ bool VmManager::startVm(const std::string &romName,
       m_inputSocket->abort();
       delete m_inputSocket;
       m_inputSocket = nullptr;
+    }
+    if (m_displayFallbackTimer) {
+      m_displayFallbackTimer->stop();
+    }
+    m_lastDrmFrameMs.store(0);
+    m_displayBackend.store(DisplayBackendState::Vnc);
+    if (m_sharedDisplayReceiver) {
+      m_sharedDisplayReceiver->stop();
+    }
+    applyHostGuiSplitDisplayCore(false);
+    if (m_launcher) {
+      m_launcher->clearExtraEnvironment();
     }
     if (m_vncReceiver) {
       QMetaObject::invokeMethod(m_vncReceiver, "disconnectFromServer",
@@ -1467,6 +1628,7 @@ bool VmManager::startVm(const std::string &romName,
                     if (m_guestAwakeRetryTimer)
                       m_guestAwakeRetryTimer->stop();
                     m_guestClockSynced = true;
+                    applyGuestCpusetAllocation(m_lowResourceTrayMode);
                     if (m_liveFuseSharingEnabled && m_liveFusePort != 0 && !m_liveFuseMounted) {
                       m_bootWaitingForInitialLiveFuse = true;
                       triggerLiveFuseMount();
@@ -2502,6 +2664,7 @@ bool VmManager::startVm(const std::string &romName,
                           .arg(deltaCount)
                           .arg(deltaCount == 1 ? "" : "s"));
                 }
+                preseedPhotosMediaStoreHashes(stepGen);
               } else if (scanProc->property("scanTimedOut").toBool()) {
                 LOG_QEMU_WARN("VmManager: MediaStore {} scan timed out after {} s (Android may still finish scanning in the background).",
                               deltaCount < 0 ? "full" : "delta/verify",
@@ -2598,6 +2761,26 @@ bool VmManager::startVm(const std::string &romName,
     });
   }
 
+  void VmManager::confirmSharedD3DZeroCopy(bool active) {
+    if (m_sharedDisplayReceiver) {
+      m_sharedDisplayReceiver->setConsumerZeroCopyActive(active);
+    }
+    if (active) {
+      m_displayBackend.store(DisplayBackendState::Drm);
+      if (m_vncReceiver) {
+        QMetaObject::invokeMethod(m_vncReceiver, "setPaused",
+                                  Qt::QueuedConnection, Q_ARG(bool, true));
+      }
+    } else if (!m_lowResourceTrayMode) {
+      if (m_displayBackend.load() != DisplayBackendState::Drm) {
+        if (m_vncReceiver) {
+          QMetaObject::invokeMethod(m_vncReceiver, "setPaused",
+                                    Qt::QueuedConnection, Q_ARG(bool, false));
+        }
+      }
+    }
+  }
+
   void VmManager::setLowResourceTrayMode(bool active) {
     if (m_lowResourceTrayMode == active) {
       return;
@@ -2605,19 +2788,81 @@ bool VmManager::startVm(const std::string &romName,
     m_lowResourceTrayMode = active;
     ++m_trayModeGeneration;
     if (m_vncReceiver) {
+      const bool pauseVnc = active || (m_displayBackend.load() == DisplayBackendState::Drm);
       QMetaObject::invokeMethod(m_vncReceiver, "setPaused",
-                                Qt::QueuedConnection, Q_ARG(bool, active));
+                                Qt::QueuedConnection, Q_ARG(bool, pauseVnc));
     }
     if (m_launcher && m_launcher->isRunning()) {
       applyHostQemuLowResourceMode(m_launcher->processId(), active);
+      applyHostGuiSplitDisplayCore(!active && core::ConfigManager::getSplitDisplayCore());
     }
     if (active) {
       if (m_guestClockSynced && !m_guestDisplayOff) {
         applyGuestScreenPowerState(true);
       }
-    } else if (m_guestDisplayOff || m_displayPowerAttempted || m_trayPowerProcess) {
-      applyGuestScreenPowerState(false);
+      if (m_guestClockSynced) {
+        applyGuestCpusetAllocation(true);
+      }
+    } else {
+      if (m_guestDisplayOff || m_displayPowerAttempted || m_trayPowerProcess) {
+        applyGuestScreenPowerState(false);
+      }
+      if (m_guestClockSynced) {
+        applyGuestCpusetAllocation(false);
+      }
     }
+  }
+
+  void VmManager::applyGuestCpusetAllocation(bool trayMode) {
+    if (!m_launcher || !m_launcher->isRunning()) {
+      return;
+    }
+    const QString adb = findAdbExecutable();
+    if (adb.isEmpty()) {
+      return;
+    }
+    const int cores = std::clamp(m_activeCpuCores, 4, 8);
+    QString topApp, bg, media;
+    if (trayMode) {
+      if (cores <= 4) {
+        topApp = QStringLiteral("0"); bg = QStringLiteral("1-2"); media = QStringLiteral("3");
+      } else if (cores <= 6) {
+        topApp = QStringLiteral("0"); bg = QStringLiteral("1-4"); media = QStringLiteral("5");
+      } else if (cores == 7) {
+        topApp = QStringLiteral("0"); bg = QStringLiteral("1-5"); media = QStringLiteral("6");
+      } else {
+        topApp = QStringLiteral("0"); bg = QStringLiteral("1-5"); media = QStringLiteral("6-7");
+      }
+    } else {
+      if (cores <= 4) {
+        topApp = QStringLiteral("0-1"); bg = QStringLiteral("2"); media = QStringLiteral("3");
+      } else if (cores <= 6) {
+        topApp = QStringLiteral("0-2"); bg = QStringLiteral("3-4"); media = QStringLiteral("5");
+      } else if (cores == 7) {
+        topApp = QStringLiteral("0-3"); bg = QStringLiteral("4-5"); media = QStringLiteral("6");
+      } else {
+        topApp = QStringLiteral("0-3"); bg = QStringLiteral("4-5"); media = QStringLiteral("6-7");
+      }
+    }
+    const QString cmd = QStringLiteral(
+        "mkdir -p /dev/cpuset/media; "
+        "echo %1 > /dev/cpuset/top-app/cpus; "
+        "echo %1 > /dev/cpuset/foreground/cpus; "
+        "echo %2 > /dev/cpuset/background/cpus; "
+        "echo %3 > /dev/cpuset/media/cpus; "
+        "echo 0 > /dev/cpuset/media/mems 2>/dev/null || true; "
+        "echo %3 > /dev/cpuset/system-background/cpus; "
+        "for p in $(pidof com.google.android.apps.photos:mediametadataservice com.android.providers.media.module 2>/dev/null); do "
+        "echo $p > /dev/cpuset/media/tasks 2>/dev/null || true; done")
+        .arg(topApp, bg, media);
+
+    auto* proc = new QProcess(this);
+    connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+            proc, &QObject::deleteLater);
+    proc->start(adb, {QStringLiteral("-s"), guestAdbSerial(), QStringLiteral("shell"), cmd});
+    LOG_QEMU_INFO("VmManager: Applied dynamic cpuset ({} cores, tray={}): top-app={}, bg={}, media={}",
+                  cores, trayMode ? "on" : "off",
+                  topApp.toStdString(), bg.toStdString(), media.toStdString());
   }
 
   void VmManager::scheduleDynamicBalloonUpdate(bool shrink, uint64_t trayGen, uint64_t vmGen) {
@@ -2791,11 +3036,19 @@ bool VmManager::startVm(const std::string &romName,
         ? QStringLiteral(
               "dumpsys deviceidle whitelist +com.google.android.apps.photos >/dev/null 2>&1 || true; "
               "logcat -G 64K >/dev/null 2>&1 || true; "
+              "echo emu_keepalive > /sys/power/wake_lock 2>/dev/null || true; "
+              "settings put global stay_on_while_plugged_in 0 >/dev/null 2>&1 || true; "
+              "settings put system screen_off_timeout 15000 >/dev/null 2>&1 || true; "
+              "input keyevent 223 >/dev/null 2>&1 || true; "
               "for p in $(pidof com.android.providers.media.module 2>/dev/null); do "
               "ni=$(awk '{print $19}' /proc/$p/stat 2>/dev/null || echo 0); "
               "[ \"$ni\" -ge 0 ] 2>/dev/null && renice -n -5 $p >/dev/null 2>&1 || true; done; "
               "CLASSPATH=/data/local/tmp/display_power.jar app_process / DisplayPower 0")
-        : QStringLiteral("CLASSPATH=/data/local/tmp/display_power.jar app_process / DisplayPower 2");
+        : QStringLiteral(
+              "settings put system screen_off_timeout 2147483647 >/dev/null 2>&1 || true; "
+              "settings put global stay_on_while_plugged_in 7 >/dev/null 2>&1 || true; "
+              "input keyevent 224 >/dev/null 2>&1 || true; "
+              "CLASSPATH=/data/local/tmp/display_power.jar app_process / DisplayPower 2");
     connect(proc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
             this, [this, proc, sleep, bootGen, trayGen](int exitCode, QProcess::ExitStatus status) {
               const QString out = QString::fromUtf8(proc->readAll()).trimmed();
@@ -3405,6 +3658,54 @@ bool VmManager::startVm(const std::string &romName,
     }).detach();
   }
 
+  void VmManager::requestGuestSystemSnapshot() {
+    if (!isVmRunning()) {
+      emit guestSystemSnapshotReady(QString());
+      return;
+    }
+    if (m_sysSnapshotInFlight.exchange(true)) {
+      return;
+    }
+    const QString controlHost = m_guestControlHost;
+    const quint16 inputPort = m_guestInputPort;
+    QPointer<VmManager> guard(this);
+    std::thread([guard, controlHost, inputPort]() {
+      QString collected;
+      {
+        QTcpSocket sock;
+        sock.connectToHost(controlHost, inputPort);
+        if (sock.waitForConnected(1500)) {
+          sock.write("STAT_MEM\n");
+          sock.flush();
+          QElapsedTimer timer;
+          timer.start();
+          while (timer.elapsed() < 1500) {
+            if (sock.waitForReadyRead(250)) {
+              collected += QString::fromUtf8(sock.readAll());
+              if (collected.contains(QStringLiteral("PROC_STAT_END"))) {
+                break;
+              }
+            } else if (sock.state() != QAbstractSocket::ConnectedState) {
+              break;
+            }
+          }
+          sock.disconnectFromHost();
+          if (sock.state() != QAbstractSocket::UnconnectedState) {
+            sock.waitForDisconnected(300);
+          }
+        }
+      }
+      if (guard) {
+        guard->m_sysSnapshotInFlight.store(false);
+        QMetaObject::invokeMethod(guard, [guard, collected]() {
+          if (guard) {
+            emit guard->guestSystemSnapshotReady(collected);
+          }
+        }, Qt::QueuedConnection);
+      }
+    }).detach();
+  }
+
   static int keysymToLinuxEvKey(uint32_t keysym) {
     switch (keysym) {
     case 0xff08: return 14;  // KEY_BACKSPACE
@@ -3744,4 +4045,122 @@ bool VmManager::startVm(const std::string &romName,
     if (m_drmThread.joinable()) {
       m_drmThread.join();
     }
+  }
+
+  void VmManager::preseedPhotosMediaStoreHashes(uint64_t bootGen) {
+    if (m_hashPreseedInFlight.exchange(true)) {
+      return;
+    }
+    const QString adb = findAdbExecutable();
+    const QString serial = guestAdbSerial();
+    const QString hostRoot = QDir::cleanPath(m_sharedFolderPath.trimmed());
+    if (adb.isEmpty() || serial.isEmpty() || hostRoot.isEmpty() ||
+        !QFileInfo(hostRoot).isDir()) {
+      m_hashPreseedInFlight.store(false);
+      return;
+    }
+
+    std::thread([this, bootGen, adb, serial, hostRoot]() {
+      struct Guard {
+        std::atomic<bool>& flag;
+        ~Guard() { flag.store(false); }
+      } guard{m_hashPreseedInFlight};
+
+      if (bootGen != m_vmGeneration || !m_launcher || !m_launcher->isRunning()) {
+        return;
+      }
+
+      const QString queryScript = QStringLiteral(
+          "prefs='/data/data/com.google.android.apps.photos/shared_prefs/photos.backup.backup_prefs.xml'; "
+          "mse='/data/data/com.google.android.apps.photos/databases/media_store_extras'; "
+          "[ -f \"$prefs\" ] && [ -f \"$mse\" ] || exit 0; "
+          "acct=$(sed -n 's/.*name=\"backup_prefs_account_id\" value=\"\\([0-9][0-9]*\\)\".*/\\1/p' \"$prefs\" | head -n 1); "
+          "db=\"/data/data/com.google.android.apps.photos/databases/gphotos${acct}.db\"; "
+          "[ -f \"$db\" ] || exit 0; "
+          "sqlite3 \"file:${mse}?mode=ro\" \"ATTACH 'file:${db}?mode=ro' AS gp; "
+          "SELECT lm.media_store_id || '|' || lm.filepath FROM gp.local_media lm "
+          "LEFT JOIN media_store_extension m ON lm.media_store_id = m.id "
+          "WHERE lm.filepath LIKE '/storage/emulated/0/DCIM/Shared/%' "
+          "AND (m.fingerprint IS NULL OR m.fingerprint = '');\"");
+
+      QProcess listProc;
+      listProc.setProcessChannelMode(QProcess::MergedChannels);
+      listProc.start(adb, QStringList() << QStringLiteral("-s") << serial
+                                        << QStringLiteral("shell") << queryScript);
+      if (!listProc.waitForFinished(30000) || listProc.exitCode() != 0) {
+        return;
+      }
+
+      const QString prefix = QStringLiteral("/storage/emulated/0/DCIM/Shared/");
+      const QStringList lines = QString::fromUtf8(listProc.readAll())
+                                    .split(QRegularExpression(QStringLiteral("\\r?\\n")),
+                                           Qt::SkipEmptyParts);
+      if (lines.isEmpty()) {
+        return;
+      }
+
+      QString sql;
+      sql.reserve(lines.size() * 140);
+      sql.append(QStringLiteral("PRAGMA busy_timeout=5000;\nBEGIN IMMEDIATE;\n"));
+      int seeded = 0;
+
+      for (const QString& line : lines) {
+        if (bootGen != m_vmGeneration) {
+          return;
+        }
+        const int sep = line.indexOf(QLatin1Char('|'));
+        if (sep <= 0) {
+          continue;
+        }
+        bool idOk = false;
+        const qint64 mediaStoreId = line.left(sep).toLongLong(&idOk);
+        const QString guestPath = line.mid(sep + 1).trimmed();
+        if (!idOk || !guestPath.startsWith(prefix)) {
+          continue;
+        }
+        const QString relPath = guestPath.mid(prefix.size());
+        const QString hostPath = QDir(hostRoot).filePath(relPath);
+        QFile f(hostPath);
+        if (!f.open(QIODevice::ReadOnly)) {
+          continue;
+        }
+        QCryptographicHash hasher(QCryptographicHash::Sha1);
+        QByteArray buf(65536, Qt::Uninitialized);
+        while (!f.atEnd()) {
+          const qint64 n = f.read(buf.data(), buf.size());
+          if (n <= 0) break;
+          hasher.addData(QByteArrayView(buf.constData(), n));
+        }
+        const QByteArray sha1Hex = hasher.result().toHex().toUpper();
+        const qint64 fileSize = f.size();
+        sql.append(QStringLiteral(
+                       "INSERT INTO media_store_extension(id, date_modified, populated_columns, fingerprint, fingerprint_size) "
+                       "VALUES(%1, 0, 0, X'%2', %3) "
+                       "ON CONFLICT(id) DO UPDATE SET fingerprint=X'%2', fingerprint_size=%3;\n")
+                       .arg(mediaStoreId)
+                       .arg(QString::fromLatin1(sha1Hex))
+                       .arg(fileSize));
+        ++seeded;
+      }
+
+      if (seeded == 0 || bootGen != m_vmGeneration) {
+        return;
+      }
+      sql.append(QStringLiteral("COMMIT;\n"));
+
+      QProcess applyProc;
+      applyProc.setProcessChannelMode(QProcess::MergedChannels);
+      applyProc.start(adb, QStringList()
+                               << QStringLiteral("-s") << serial
+                               << QStringLiteral("shell")
+                               << QStringLiteral("sqlite3 /data/data/com.google.android.apps.photos/databases/media_store_extras"));
+      if (applyProc.waitForStarted(5000)) {
+        applyProc.write(sql.toUtf8());
+        applyProc.closeWriteChannel();
+        if (applyProc.waitForFinished(60000) && applyProc.exitCode() == 0) {
+          LOG_QEMU_INFO("VmManager: Host pre-seeded {} SHA-1 fingerprint(s) into media_store_extras.",
+                        seeded);
+        }
+      }
+    }).detach();
   }

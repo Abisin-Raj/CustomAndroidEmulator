@@ -91,6 +91,17 @@ int main(int argc, char* argv[]) {
                  "empty library summary format");
     }
 
+    // Guest SQL query counts fake:<id> placeholder dedup keys as unhashed
+    {
+        const QByteArray script = PhotosUploadMonitor::buildGuestQueryScript();
+        expect(script.contains("l.dedup_key LIKE 'fake:%'"),
+               "guest query must count fake:% keys as unhashed");
+        expect(script.contains("l.dedup_key NOT LIKE 'fake:%'"),
+               "guest query must exclude fake:% keys from in-flight uploads");
+        expect(script.contains("mse.media_store_extension"),
+               "guest query must check media_store_extras fingerprints");
+    }
+
     // Reject impossible count (remaining > total)
     {
         const auto s = PhotosUploadMonitor::parseQueryOutput(

@@ -54,6 +54,7 @@ int ConfigManager::normalizeCpuCores(int cores) {
     if (cores == 2) return 2;
     if (cores <= 4) return 4;
     if (cores <= 6) return 6;
+    if (cores == 7) return 7;
     return 8;
 }
 
@@ -79,7 +80,7 @@ void ConfigManager::parseDisplayResolution(const std::string& resolution,
     } else if (norm == "360x780") {
         widthOut = 360;
         heightOut = 780;
-        densityOut = 147;
+        densityOut = 160;
     } else {
         widthOut = 720;
         heightOut = 1560;
@@ -165,7 +166,7 @@ void ConfigManager::setGraphicsMode(const std::string& mode) {
 
 int ConfigManager::getCpuCores() {
     auto j = readJsonOrEmpty(getSettingsFilePath());
-    return normalizeCpuCores(j.value("cpu_cores", 4));
+    return normalizeCpuCores(j.value("cpu_cores", 7));
 }
 
 void ConfigManager::setCpuCores(int cores) {
@@ -201,7 +202,7 @@ void ConfigManager::setDisableAnimations(bool disabled) {
 
 int ConfigManager::getMemoryMb() {
     auto j = readJsonOrEmpty(getSettingsFilePath());
-    const int value = j.value("memory_mb", 2048);
+    const int value = j.value("memory_mb", 4096);
     switch (value) {
     case 1024:
     case 2048:
@@ -209,7 +210,7 @@ int ConfigManager::getMemoryMb() {
     case 4096:
         return value;
     default:
-        return 2048;
+        return 4096;
     }
 }
 
@@ -239,6 +240,53 @@ void ConfigManager::setMttcgEnabled(bool enabled) {
     auto filepath = getSettingsFilePath();
     auto j = readJsonOrEmpty(filepath);
     j["mttcg_enabled"] = enabled;
+    writeJson(filepath, j);
+}
+
+bool ConfigManager::getSplitDisplayCore() {
+    auto j = readJsonOrEmpty(getSettingsFilePath());
+    return j.value("split_display_core", true);
+}
+
+void ConfigManager::setSplitDisplayCore(bool enabled) {
+    auto filepath = getSettingsFilePath();
+    auto j = readJsonOrEmpty(filepath);
+    j["split_display_core"] = enabled;
+    writeJson(filepath, j);
+}
+
+int ConfigManager::getTcgTbSizeMb() {
+    auto j = readJsonOrEmpty(getSettingsFilePath());
+    const int value = j.contains("tb_size")
+                          ? j.value("tb_size", 1024)
+                          : j.value("tcg_tb_size_mb", 1024);
+    if (value == 512 || value == 1024 || value == 2048) {
+        return value;
+    }
+    return 1024;
+}
+
+void ConfigManager::setTcgTbSizeMb(int tbSizeMb) {
+    auto filepath = getSettingsFilePath();
+    auto j = readJsonOrEmpty(filepath);
+    const int norm = (tbSizeMb == 512 || tbSizeMb == 1024 || tbSizeMb == 2048)
+                         ? tbSizeMb
+                         : 1024;
+    j["tb_size"] = norm;
+    j.erase("tcg_tb_size_mb");
+    writeJson(filepath, j);
+}
+
+int ConfigManager::getFrameGenMode() {
+    auto j = readJsonOrEmpty(getSettingsFilePath());
+    const int mode = j.value("frame_gen_mode", 0);
+    return (mode >= 0 && mode <= 2) ? mode : 0;
+}
+
+void ConfigManager::setFrameGenMode(int mode) {
+    auto filepath = getSettingsFilePath();
+    auto j = readJsonOrEmpty(filepath);
+    j["frame_gen_mode"] = (mode >= 0 && mode <= 2) ? mode : 0;
     writeJson(filepath, j);
 }
 
@@ -367,7 +415,15 @@ void ConfigManager::initializeDefaultConfigs() {
         settingsDirty = true;
     }
     if (!settingsJson.contains("cpu_cores")) {
-        settingsJson["cpu_cores"] = 4;
+        settingsJson["cpu_cores"] = 7;
+        settingsDirty = true;
+    }
+    if (!settingsJson.contains("split_display_core")) {
+        settingsJson["split_display_core"] = true;
+        settingsDirty = true;
+    }
+    if (!settingsJson.contains("memory_mb")) {
+        settingsJson["memory_mb"] = 4096;
         settingsDirty = true;
     }
     if (!settingsJson.contains("display_resolution")) {
@@ -380,6 +436,14 @@ void ConfigManager::initializeDefaultConfigs() {
     }
     if (!settingsJson.contains("mttcg_enabled")) {
         settingsJson["mttcg_enabled"] = true;
+        settingsDirty = true;
+    }
+    if (!settingsJson.contains("tb_size") && !settingsJson.contains("tcg_tb_size_mb")) {
+        settingsJson["tb_size"] = 1024;
+        settingsDirty = true;
+    }
+    if (!settingsJson.contains("frame_gen_mode")) {
+        settingsJson["frame_gen_mode"] = 0;
         settingsDirty = true;
     }
     if (!settingsJson.contains("logging") || !settingsJson["logging"].is_object()) {

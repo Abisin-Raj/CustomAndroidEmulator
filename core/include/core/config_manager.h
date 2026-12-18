@@ -56,6 +56,12 @@ public:
 
     static bool getMttcgEnabled();
     static void setMttcgEnabled(bool enabled);
+    static bool getSplitDisplayCore();
+    static void setSplitDisplayCore(bool enabled);
+    static int getTcgTbSizeMb();
+    static void setTcgTbSizeMb(int tbSizeMb);
+    static int getFrameGenMode();
+    static void setFrameGenMode(int mode);
     static std::string getNetworkBackend();
     static void setNetworkBackend(const std::string& backend);
     static std::string getTapAdapterName();

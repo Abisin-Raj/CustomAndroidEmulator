@@ -50,6 +50,9 @@ target_link_libraries(launcher PRIVATE
     Qt6::Widgets
     Qt6::OpenGLWidgets
     Qt6::Sql
+    Qt6::GuiPrivate
+    $<$<PLATFORM_ID:Windows>:d3d11>
+    $<$<PLATFORM_ID:Windows>:dxgi>
     core
     models
     image_parser

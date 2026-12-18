@@ -2,6 +2,7 @@
 #include "core/hardware_keys.h"
 #include "virtual_machine/vm_configuration_builder.h"
 #include "gles_remoting/angle_host_server.h"
+#include "qemu_backend/shared_display_receiver.h"
 #include <QObject>
 #include <QLockFile>
 #include <QElapsedTimer>
@@ -54,6 +55,7 @@ public:
     bool isAutoLaunchPhotosEnabled() const { return m_autoLaunchPhotosEnabled; }
     void setLowResourceTrayMode(bool active);
     bool isLowResourceTrayMode() const { return m_lowResourceTrayMode; }
+    void confirmSharedD3DZeroCopy(bool active);
     void setDisposableDevelopmentStorage(bool enabled) { m_disposableDevelopmentStorage = enabled; }
     void triggerSharedFolderSync();
     void triggerLiveFuseMount();
@@ -95,6 +97,7 @@ public:
     void sendSerialCommand(const QByteArray& data);
     bool executeQmpCommand(const QString& qmpCommandJson, QString* replyOut = nullptr, int timeoutMs = 3000);
     void requestGuestProcessSnapshot();
+    void requestGuestSystemSnapshot();
     void requestAdbReconnect();
 
     QString guestControlHost() const { return m_guestControlHost; }
@@ -114,9 +117,11 @@ signals:
     void liveFuseStatusChanged(const QString& status);
     void frameReady(int width, int height, int stride, const uint8_t* pixels);
     void frameBufferReady(int width, int height, int stride, const QByteArray& pixels);
+    void sharedD3dFrameReady(const qemu_backend::SharedD3DFrameInfo& info);
     void serialLineReceived(const QString& line);
     void guestBootReady();
     void guestProcessSnapshotReady(const QString& rawOutput);
+    void guestSystemSnapshotReady(const QString& rawOutput);
 
 private slots:
     void onLauncherStateChanged(bool running);
@@ -149,6 +154,8 @@ private:
     void runTargetedMediaScan(bool announceIfClean);
     void maybeAutoLaunchPhotos(uint64_t bootGen, int delayMs = 0);
     void applyGuestScreenPowerState(bool sleep);
+    void applyGuestCpusetAllocation(bool trayMode);
+    void preseedPhotosMediaStoreHashes(uint64_t bootGen);
     void scheduleDynamicBalloonUpdate(bool shrink, uint64_t trayGen, uint64_t vmGen);
     void teardownRuntimeConnections();
     bool tryQmpQuit(int waitMs = 5000);
@@ -159,6 +166,7 @@ private:
     BootPipelineManager* m_pipelineManager = nullptr;
     QThread*                        m_vncThread      = nullptr;
     qemu_backend::VncFrameReceiver* m_vncReceiver = nullptr;
+    qemu_backend::SharedDisplayReceiver* m_sharedDisplayReceiver = nullptr;
 
     // Firmware compatibility layer — intercepts SMC calls via QEMU GDB stub
     firmware::SmcDispatcher*        m_smcDispatcher  = nullptr;
@@ -228,6 +236,7 @@ private:
     bool m_adbReconnectInFlight = false;
     qint64 m_lastAdbReconnectMs = 0;
     std::atomic<bool> m_procSnapshotInFlight{false};
+    std::atomic<bool> m_sysSnapshotInFlight{false};
     int m_liveFuseRootAttempts = 0;
     qint64 m_lastLiveFuseRootAttemptMs = 0;
     QString m_liveFuseLocalSha256;
@@ -266,6 +275,7 @@ private:
     std::atomic<bool> m_sharedSyncStop{false};
     std::atomic<bool> m_sharedSyncBusy{false};
     std::atomic<bool> m_sharedSyncPending{false};
+    std::atomic<bool> m_hashPreseedInFlight{false};
     bool m_allowLegacyTcpFolderSync = false;
     std::thread m_sharedSyncThread;
 };

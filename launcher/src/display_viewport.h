@@ -9,12 +9,19 @@
 #include <cstdint>
 
 #include "hardware_keys.h"
+#include "qemu_backend/shared_display_receiver.h"
 
-class QOpenGLWidget;
+class DisplayD3D11RhiCanvas;
 
 class DisplayViewport : public QWidget {
     Q_OBJECT
 public:
+    enum class FrameGenMode {
+        Off = 0,
+        X2 = 1,
+        X3 = 2
+    };
+
     explicit DisplayViewport(QWidget* parent = nullptr);
     ~DisplayViewport() override = default;
 
@@ -23,15 +30,24 @@ public:
      */
     void updateFramebuffer(int width, int height, int stride, const uint8_t* pixels);
     void updateFramebufferBytes(int width, int height, int stride, const QByteArray& pixels);
+    void updateSharedD3DFrame(const qemu_backend::SharedD3DFrameInfo& info);
+    void clearSharedD3DState();
+
+    void setFrameGenMode(FrameGenMode mode);
+    FrameGenMode frameGenMode() const { return m_frameGenMode; }
+
     int displayedFrameCount() const;
     double currentFps() const;
+    double guestFps() const;
+    double outputFps() const;
     QSize framebufferSize() const;
     void setTargetResolution(const QSize& size);
     QSize targetResolution() const;
     QSize effectivePhoneSize() const;
     QImage currentFrameSnapshot() const;
     bool lastUpdateRanOnWidgetThread() const;
-    bool isHardwareAccelerated() const { return m_glCanvas != nullptr; }
+    bool isHardwareAccelerated() const;
+    bool isD3D11ZeroCopyActive() const;
     void setRenderPaused(bool paused);
     bool isRenderPaused() const { return m_renderPaused; }
     void setBorderlessMode(bool enabled);
@@ -43,6 +59,9 @@ signals:
     void keyEvent(uint32_t keysym, bool down);
     void hardwareKeyEvent(HardwareKey key, bool pressed);
     void fpsUpdated(double fps, int totalFrames);
+    void zeroCopyStatusChanged(bool active);
+    void telemetryUpdated(double guestFps, double outputFps, int frameGenMode,
+                          bool zeroCopy, int totalFrames);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -56,9 +75,10 @@ protected:
     void focusOutEvent(QFocusEvent* event) override;
 
 private:
-    friend class DisplayGlCanvas;
-    bool usingGlCanvas() const { return m_glCanvas != nullptr && !m_borderlessMode; }
-    void ensureGlCanvasIfNeeded();
+    friend class DisplayD3D11RhiCanvas;
+    bool usingRhiCanvas() const;
+    void ensureRhiCanvasIfNeeded();
+    void updateRhiCanvasVisibility();
     void scheduleRepaint();
     QSize effectivePhoneSizeLocked() const;
     QRectF phoneRectLocked(const QSize& widgetSize) const;
@@ -66,21 +86,43 @@ private:
     QPoint mapToFramebuffer(const QPoint& pos) const;
     void onWheelScrollTick();
     void cancelWheelScroll();
-    void recordFpsSample();
+    void onGuestFrameArrived(bool zeroCopy);
+    void onOutputFramePresented();
+    void onFrameGenTick();
+    void updateFrameGenPacing();
+    void emitTelemetryIfDue(int totalFrames, bool force = false);
 
     QImage m_currentFrame;
     mutable QMutex m_frameMutex;
     int m_frameCount = 0;
+    int m_outputFrameCount = 0;
     bool m_lastUpdateOnWidgetThread = false;
     int m_fbWidth = 0;
     int m_fbHeight = 0;
     QSize m_targetSize = QSize(720, 1560);
     bool m_renderPaused = false;
     bool m_borderlessMode = false;
-    QOpenGLWidget* m_glCanvas = nullptr;
+    bool m_zeroCopyActive = false;
+    bool m_hasSharedD3dFrame = false;
+    FrameGenMode m_frameGenMode = FrameGenMode::Off;
+
+    DisplayD3D11RhiCanvas* m_rhiCanvas = nullptr;
+
     QElapsedTimer m_fpsClock;
-    int m_fpsWindowFrames = 0;
-    double m_currentFps = 0.0;
+    QElapsedTimer m_guestIntervalClock;
+    QElapsedTimer m_lastTelemetryClock;
+    int m_guestWindowFrames = 0;
+    int m_outputWindowFrames = 0;
+    double m_guestFps = 0.0;
+    double m_outputFps = 0.0;
+    double m_guestIntervalEwmaMs = 16.67;
+
+    QTimer* m_frameGenTimer = nullptr;
+    QElapsedTimer m_subframeClock;
+    int m_subframeIndex = 0;
+    int m_subframeCount = 1;
+    double m_currentAlpha = 1.0;
+
     QTimer* m_scrollTimer = nullptr;
     bool m_scrollActive = false;
     int m_scrollAnchorX = 0;

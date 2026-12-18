@@ -1,4 +1,5 @@
 #pragma once
+#include <QMap>
 #include <QObject>
 #include <QProcess>
 #include <QStringList>
@@ -16,6 +17,8 @@ public:
     void enableGdbStub(quint16 port, bool pauseGuest = true);
     quint16 gdbPort() const { return m_gdbPort; }
     bool isGdbEnabled() const { return m_gdbEnabled; }
+    void setExtraEnvironment(const QString& name, const QString& value);
+    void clearExtraEnvironment();
 
     bool start(const std::string& qemuPath, const QStringList& args);
     void stop();
@@ -40,5 +43,6 @@ private:
     quint16   m_gdbPort    = 1234;
     bool      m_gdbEnabled = false;
     bool      m_pauseGuest = true;
+    QMap<QString, QString> m_extraEnv;
 };
 

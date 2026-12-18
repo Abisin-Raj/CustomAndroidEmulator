@@ -2,6 +2,7 @@
 #include "core/logger.h"
 #include "core/runtime_asset_manifest.h"
 #include <QFileInfo>
+#include <QMap>
 #include <QProcessEnvironment>
 #include <QTextStream>
 
@@ -11,6 +12,16 @@ void QemuLauncher::enableGdbStub(quint16 port, bool pauseGuest) {
     m_pauseGuest = pauseGuest;
     LOG_QEMU_INFO("QemuLauncher: GDB stub enabled on :{}; initial pause={}",
                   port, pauseGuest);
+}
+
+void QemuLauncher::setExtraEnvironment(const QString& name, const QString& value) {
+    if (!name.trimmed().isEmpty()) {
+        m_extraEnv.insert(name.trimmed(), value);
+    }
+}
+
+void QemuLauncher::clearExtraEnvironment() {
+    m_extraEnv.clear();
 }
 
 QemuLauncher::QemuLauncher(QObject* parent)
@@ -64,6 +75,13 @@ bool QemuLauncher::start(const std::string& qemuPath, const QStringList& args) {
             pathEntries.prepend(directory);
     }
     environment.insert("PATH", pathEntries.join(';'));
+    for (auto it = m_extraEnv.constBegin(); it != m_extraEnv.constEnd(); ++it) {
+        if (it.value().isEmpty()) {
+            environment.remove(it.key());
+        } else {
+            environment.insert(it.key(), it.value());
+        }
+    }
     m_process->setProcessEnvironment(environment);
     m_process->start(QString::fromStdString(qemuPath), effectiveArgs);
     if (!m_process->waitForStarted(3000)) {
