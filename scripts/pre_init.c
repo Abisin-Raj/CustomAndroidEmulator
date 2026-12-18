@@ -27,6 +27,43 @@ static void kmsg(const char *msg) {
     }
 }
 
+static void log_preinit(FILE *flog, const char *msg) {
+    kmsg(msg);
+    if (flog) {
+        fprintf(flog, "%s", msg);
+    }
+}
+
+static int wait_for_block_device(const char *dev, int max_retries) {
+    for (int i = 0; i < max_retries; i++) {
+        int fd = open(dev, O_RDONLY | O_CLOEXEC);
+        if (fd >= 0) {
+            close(fd);
+            return i;
+        }
+        if (errno != ENXIO && errno != ENODEV && errno != ENOENT) {
+            return -1;
+        }
+        usleep(100000);
+    }
+    return -1;
+}
+
+static int read_ext4_super_state(const char *dev, uint16_t *state_out) {
+    int fd = open(dev, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return -1;
+    }
+    uint8_t buf[2] = {0, 0};
+    ssize_t n = pread(fd, buf, sizeof(buf), 1024 + 0x3a);
+    close(fd);
+    if (n != (ssize_t)sizeof(buf)) {
+        return -1;
+    }
+    *state_out = (uint16_t)buf[0] | ((uint16_t)buf[1] << 8);
+    return 0;
+}
+
 static int mount_with_retry(const char *src, const char *dst, const char *fstype,
                             unsigned long flags, const char *opts, int max_retries) {
     for (int i = 0; i < max_retries; i++) {
@@ -42,9 +79,11 @@ static int mount_with_retry(const char *src, const char *dst, const char *fstype
 }
 
 static int run_e2fsck(const char *dev, const char *flag) {
-    if (access("/system/bin/e2fsck", R_OK) != 0 ||
-        access("/system/bin/bootstrap/linker64", X_OK) != 0) {
-        kmsg("<4>[PRE_INIT] e2fsck or bootstrap linker64 unavailable\n");
+    int use_ramdisk_static = (access("/e2fsck", X_OK) == 0);
+    if (!use_ramdisk_static &&
+        (access("/system/bin/e2fsck", R_OK) != 0 ||
+         access("/system/bin/bootstrap/linker64", X_OK) != 0)) {
+        kmsg("<4>[PRE_INIT] e2fsck unavailable\n");
         return -1;
     }
     pid_t pid = fork();
@@ -55,19 +94,30 @@ static int run_e2fsck(const char *dev, const char *flag) {
             dup2(kfd, STDERR_FILENO);
             close(kfd);
         }
-        char *const argv[] = {
-            "/system/bin/bootstrap/linker64",
-            "/system/bin/e2fsck",
-            (char *)flag,
-            (char *)dev,
-            NULL
-        };
-        char *const envp[] = {
-            "PATH=/system/bin:/vendor/bin",
-            "LD_LIBRARY_PATH=/system/lib64/bootstrap:/system/lib64:/vendor/lib64",
-            NULL
-        };
-        execve("/system/bin/bootstrap/linker64", argv, envp);
+        if (use_ramdisk_static) {
+            char *const argv[] = {
+                "/e2fsck",
+                (char *)flag,
+                (char *)dev,
+                NULL
+            };
+            char *const envp[] = {"PATH=/sbin:/system/bin:/vendor/bin", NULL};
+            execve("/e2fsck", argv, envp);
+        } else {
+            char *const argv[] = {
+                "/system/bin/bootstrap/linker64",
+                "/system/bin/e2fsck",
+                (char *)flag,
+                (char *)dev,
+                NULL
+            };
+            char *const envp[] = {
+                "PATH=/system/bin:/vendor/bin",
+                "LD_LIBRARY_PATH=/system/lib64/bootstrap:/system/lib64:/vendor/lib64",
+                NULL
+            };
+            execve("/system/bin/bootstrap/linker64", argv, envp);
+        }
         _exit(127);
     }
     if (pid < 0) {
@@ -82,25 +132,44 @@ static int run_e2fsck(const char *dev, const char *flag) {
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
+static void repair_ext4_before_mount(const char *dev, FILE *flog) {
+    uint16_t s_state = 0;
+    int has_state = (read_ext4_super_state(dev, &s_state) == 0);
+    int fsck_rc = run_e2fsck(dev, "-p");
+    char msg[192];
+    snprintf(msg, sizeof(msg),
+             "<6>[PRE_INIT] pre-mount e2fsck -p %s rc=%d state=0x%x\n",
+             dev, fsck_rc, has_state ? s_state : 0xffffU);
+    log_preinit(flog, msg);
+
+    /* Escalate to full auto-yes repair if -p failed, hit unfixed errors, or left ERROR_FS set */
+    uint16_t post_state = 0;
+    int has_post_state = (read_ext4_super_state(dev, &post_state) == 0);
+    if (fsck_rc < 0 || (fsck_rc & 4) != 0 || fsck_rc >= 8 ||
+        (has_post_state && (post_state & 0x0002U) != 0)) {
+        int fy_rc = run_e2fsck(dev, "-fy");
+        snprintf(msg, sizeof(msg),
+                 "<4>[PRE_INIT] pre-mount e2fsck -fy %s rc=%d\n",
+                 dev, fy_rc);
+        log_preinit(flog, msg);
+    }
+}
+
 static int mount_ext4_with_recovery(const char *dev, const char *dst,
                                     const char *opts, int max_retries, FILE *flog) {
+    if (wait_for_block_device(dev, max_retries) >= 0) {
+        repair_ext4_before_mount(dev, flog);
+    }
     int rc = mount_with_retry(dev, dst, "ext4", MS_NOATIME | MS_NOSUID | MS_NODEV, opts, max_retries);
     if (rc >= 0) {
         return rc;
     }
     int first_err = errno;
     if (first_err == EIO || first_err == EINVAL) {
-        int fsck_rc = run_e2fsck(dev, "-p");
+        int fy_rc = run_e2fsck(dev, "-fy");
         char msg[192];
-        snprintf(msg, sizeof(msg), "<4>[PRE_INIT] e2fsck -p %s rc=%d\n", dev, fsck_rc);
-        kmsg(msg);
-        if (flog) fprintf(flog, "%s", msg);
-        if (fsck_rc < 0 || (fsck_rc & 4) != 0 || fsck_rc >= 8) {
-            int fy_rc = run_e2fsck(dev, "-fy");
-            snprintf(msg, sizeof(msg), "<4>[PRE_INIT] e2fsck -fy %s rc=%d\n", dev, fy_rc);
-            kmsg(msg);
-            if (flog) fprintf(flog, "%s", msg);
-        }
+        snprintf(msg, sizeof(msg), "<4>[PRE_INIT] fallback e2fsck -fy %s rc=%d\n", dev, fy_rc);
+        log_preinit(flog, msg);
         rc = mount_with_retry(dev, dst, "ext4", MS_NOATIME | MS_NOSUID | MS_NODEV, opts, 10);
         if (rc >= 0) {
             return rc;
